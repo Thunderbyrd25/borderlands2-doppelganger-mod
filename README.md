@@ -1,0 +1,1430 @@
+# Doppelganger Import (BL2 mod)
+
+Goal: bring Jack the Doppelganger (playable character from Borderlands: The Pre-Sequel)
+into Borderlands 2 as a playable Vault Hunter, via a PythonSDK mod.
+
+## Status
+
+willow2-mod-manager is installed, TPS is downloading. First test attempt (Krieg, action
+skill ended) produced no log line — traced to a bug: the hook string used the old legacy
+dot-separated format (`WillowGame.ActionSkill.OnActionSkillEnded`) instead of the current
+`pyunrealsdk` format, which requires a colon before the function name
+(`Package.Class:Function`). Fixed to `WillowGame.ActionSkill:OnActionSkillEnded` and
+**confirmed working** — console shows `[DoppelgangerImport] action skill ended -> laser
+cone (placeholder, no damage yet)` when Krieg's action skill ends.
+
+`obj.Outer` turned out wrong — it resolved to `Level:PersistentLevel`, not a controller.
+Ran `obj dump BuzzaxeActionSkill_0` in-game and found the real property: ActionSkill
+instances carry `MyWillowPC` (a WillowPlayerController) and `MyWillowPawn`/
+`MyWillowPlayerPawn` (a WillowPlayerPawn) directly. Switched `_on_action_skill_ended` to
+`obj.MyWillowPC` — not yet re-tested after the switch, but high confidence given it's a
+direct property read off the real dumped instance, not a hierarchy guess.
+
+Also noted from the dump, for later reference: Krieg's skill objects live under
+`GD_Lilac_Skills*` packages (`GD_Lilac_SkillsBase.ActionSkill.ActionSkill_BuzzaxeBarrage`,
+`GD_Lilac_Skills_Mania.Skills.ReleaseTheBeast`) — confirms each BL2 class has a
+codename-prefixed package (Krieg = Lilac). Worth checking what Jack/Doppelganger's TPS
+codename is once we're extracting his assets, same convention likely applies there.
+
+## Toolchain (to install)
+
+- [willow2-mod-manager](https://github.com/bl-sdk/willow2-mod-manager) — current PythonSDK
+  mod manager for BL2/TPS/AoDK (the old `bl-sdk/PythonSDK` repo is superseded by this +
+  `unrealsdk`/`pyunrealsdk`/`mods_base`).
+- [borderlandsmodding.com](https://borderlandsmodding.com/bl2tps/) — install/setup guide.
+- UModel (umodel) — extracts meshes/animations/textures from TPS's package files.
+- UE Explorer — decompiles UnrealScript, lets you browse SkillDefinition/Behavior objects.
+- In-game console commands `obj dump <ClassName>` / `obj dump <ObjectName>` — the actual
+  way to find real object paths (SkillDefinition names, Behavior graphs, etc). Anything in
+  this repo marked `TODO: verify` needs to be looked up this way — do not trust a guessed
+  object path.
+
+### Install steps (Steam, Windows)
+
+1. Install the latest **Microsoft Visual C++ Redistributable** if you don't already have it.
+2. Grab the latest release from
+   [willow2-mod-manager/releases/latest](https://github.com/bl-sdk/willow2-mod-manager/releases/latest)
+   (the packaged zip, not a "Source code" archive).
+3. Find the BL2 install folder: Steam → right-click Borderlands 2 → Manage → Browse Local
+   Files (typically `...\Steam\steamapps\common\Borderlands 2`).
+4. Unzip the SDK release **directly into that game folder**, allowing overwrites.
+5. Launch BL2 normally. Confirm it worked: the main menu should now show a **MODS** option.
+6. Copy this project's `Mods/DoppelgangerImport` folder into the game's new `sdk_mods`
+   folder (created by step 4), so you end up with
+   `...\Borderlands 2\sdk_mods\DoppelgangerImport\__init__.py`.
+7. Restart BL2, open MODS from the main menu, and enable "Doppelganger Import" if it's
+   not auto-enabled. Look for the `[DoppelgangerImport] action skill ended -> laser cone`
+   line in the SDK's console/log when any character's action skill ends.
+8. Repeat steps 2-5 for the TPS install once you're ready to extract Doppelganger's
+   assets from it (same mod manager repo covers TPS and AoDK too).
+
+## Movement-mechanic research
+
+Full skill list now pulled straight from TPS's own localization files — see
+`reference/doppelganger-skills.md`. This superseded the earlier secondhand wiki/MentalMars
+citations. Confirmed by reading every skill description directly: **LaserSurplus** (Free
+Enterprise) is the *only* skill in the entire kit tied to the Oz Kit slam mechanic
+("Slam Augment. When you Slam, you shoot a Cone of Lasers in front of you."). Everything
+else in all three trees only touches action-skill state, kills, damage taken, grenades,
+weapon swaps, or money pickups — all things BL2 already has natively.
+
+Decision stands: **cheap retarget**, not a full Oz Kit port. Currently firing
+LaserSurplus's payout off `ActionSkill.OnActionSkillEnded` instead of a real slam — see
+`Mods/DoppelgangerImport/__init__.py`.
+
+## Character build
+
+**Architecture decision:** BL2's class-select system is a fixed enum baked into UI and
+network replication — modding can't add a genuinely new 7th slot. Every known precedent
+(the Torgue playable-character mod, the "Lilith in BL2" mod — its own description says
+"this is not a new character, but a rather extensive rework of Maya") works by **reworking
+an existing class's slot**: swap its skeletal mesh/animations/skill trees for the new
+character's, while it's still technically that class under the hood.
+
+**Host class: Axton.** His action skill (deployable turret ally) parallels Digi-Jack
+summons, and his kit is already built around weapon-swapping, which mirrors the "Free
+Enterprise" tree. We inherit his base skeleton, weapon-hold animations, and action-skill
+spawn/despawn/AI-controller scaffolding — Doppelganger effectively becomes a total
+conversion of Axton, not a new slot.
+
+### Asset pipeline
+
+**Codenames confirmed** (found via UModel package browser + direct filesystem search of
+the TPS install): DLC pack = **Quince**, character = **Doppel**. Base game characters
+follow the same scheme: Wilhelm=Enforcer, Nisha=Lawbringer, Athena=Gladiator,
+Fragtrap=Prototype.
+
+Real files, found at `D:\Steam\steamapps\common\BorderlandsPreSequel\DLC\Quince\`:
+
+- `Compat\Content\Quince_Doppel_Streaming_SF.upk` (3 MB) — the core package. No separate
+  `GD_Doppel_Skills*.upk` exists at the DLC root, so his skeletal mesh, animset, and skill
+  BehaviorProviderDefinitions are almost certainly all bundled in here (TPS-era seekfree
+  cooking bundles a character's whole kit into one streaming package, vs. BL2/Krieg's many
+  small `GD_Lilac_*` files — different cook settings between the two games).
+- `Compat\Content\CD_Doppel_Head_*_SF.upk` / `CD_Doppel_Skin_*_SF.upk` — cosmetic head and
+  skin packages, ~130 heads/skins worth. Not needed for the first pass.
+- `Compat\Content\Quince_Startup_SF.upk` — likely character-select UI text/icon.
+- `Compat\Content\GD_Quince_Dialog_SF.upk` — dialog/voice-line behavior hooks.
+- `Compat\Localization\INT\*.int` — plain-text skill descriptions, already extracted to
+  `reference/doppelganger-skills.md`. `.int` files elsewhere in the tree (`GD_Doppel_Items_Quince.int`,
+  `Quince_Doppel_Skills.int`) aren't pulled yet — item flavor text and tree/cost UI text,
+  not blocking.
+
+**Done:** exported `Skel_Doppel_Body`, `Skel_Doppel_Head`, and `Skel_HJBD_Arms` (plus their
+materials/textures) via `umodel -export`, into `extracted-assets/`. Command needed
+`-path` scoped to `DLC\Quince\Compat` (not just `Compat\Content`) — the actual texture
+pixel data lives in sibling `.tfc` files under `Compat\Textures\`
+(`CharTextures_quince.tfc`, `Textures_quince.tfc`), which umodel couldn't find until the
+scan root covered both folders. All three meshes exported clean (`.psk`, ActorX format,
+100-300KB each) with no missing-texture errors on the second attempt.
+
+Full skill/mesh/animset/action-skill inventory (real object names, not guesses) is now in
+`reference/doppelganger-skills.md`.
+
+### Direct-reference experiment: ruled out
+
+Tested whether BL2 could load `Quince_Doppel_Streaming_SF.upk` straight from TPS without
+any reimport, via `unrealsdk.load_package()` + `obj dump` in-game. Result: **no** — three
+clean tests all failed:
+
+1. Copied the `.upk` + its `.tfc`s into a new `DLC\Quince\Compat\Content` folder in BL2
+   (mirroring TPS's own structure) → `obj dump Skel_Doppel_Body` found nothing.
+2. Control test to isolate the cause: `unrealsdk.load_package("GD_Lilac_Psycho_Streaming_SF")`
+   (Krieg's real, Steam-owned package) + `obj dump GD_Lilac_Skills_Mania.Skills.ReleaseTheBeast`
+   **worked** — confirms `load_package`/`obj dump` function correctly in general.
+3. Moved the Quince package into BL2's base `WillowGame\CookedPCConsole` folder instead
+   (not gated by DLC/Steam entitlement at all) → still failed. `print(unrealsdk.load_package(...))`
+   returned `None` directly — the load itself fails, not just the subsequent `obj dump`.
+
+Conclusion: BL2 needs a package to be registered somewhere beyond just being present on
+disk in a scanned folder — likely tied to `WillowGame\CookedPCConsole\GuidCache.upk` (a
+base-game master package registry we found, though its exact role is normally
+network-replication GUID mapping in stock UE3, so this is a plausible but not fully
+confirmed mechanism). Chose not to poke at that file directly — modifying a core engine
+cache for uncertain payoff is a bad risk/reward trade, especially since every actual BL2
+modding guide we found only ever describes **editing the contents of an
+already-registered package**, never registering a brand-new one from scratch.
+
+**Real next step:** since our architecture is "rework Axton" anyway, we don't need a new
+package name recognized at all — inject Jack's mesh/texture objects directly into Axton's
+own existing, already-loadable package instead. Confirmed via filesystem:
+`WillowGame\CookedPCConsole\GD_Soldier_Streaming_SF.upk` is Axton's real package (Soldier
+= his archetype name, same naming convention as Krieg=Lilac/Psycho). This requires an
+actual package editor capable of cross-package object injection (UE Explorer or similar,
+not yet set up) — the "proper reimport" pipeline we always suspected might be necessary,
+now confirmed necessary rather than assumed.
+
+### Cross-package mesh injection: working (in-place replacement, not new objects)
+
+Used **UPK Explorer** (Advanced mode) for the actual injection — same tool believed to be
+behind the existing LJBreeze Nisha-in-BL2 mod, so its capability here isn't in question.
+First attempt added Jack's mesh as a **new sibling object** (`Skel_Doppel_Body`, alongside
+Axton's untouched `Skel_SoldierBody`) via the "Import as child" wizard. This failed in a
+very specific way worth recording in detail:
+
+- The saved file genuinely contained the new object (confirmed by reopening it fresh).
+- `unrealsdk.load_package("GD_Soldier_Streaming_SF")` succeeded (non-`None`).
+- `obj dump Char_Soldier.Mesh.Skel_Doppel_Body` in-game **succeeded** — full property dump.
+- But `unrealsdk.find_object(...)` and even an unfiltered `unrealsdk.find_all("Object")`
+  scan by exact name **both came up empty** — confirmed this isn't a path-syntax issue,
+  since the identical call pattern (`find_object("SkeletalMesh", "Char_Soldier.Mesh.Hands_Soldier")`)
+  works fine for a real, original object.
+- Ruled out via direct comparison against a working object: ObjectFlags (blank on both,
+  not a real signal), class mismatch (none), raw Object Exports table metadata (identical
+  format/storage pattern), Name Table (single clean entry, no duplicates). `obj garbage`
+  and the `obj mark`/`obj markcheck` pair didn't change anything either (the latter pair
+  produced no output at all — likely unsupported in this BL2 build).
+- Conclusion: a **brand-new, never-referenced object** added this way gets written into
+  the package's export table (which is why the file-level tools and `obj dump` can all see
+  it) but never gets promoted into the engine's live, registered object graph — nothing in
+  BL2's existing code points at it, so it's never actually constructed as a usable
+  `UObject`. `obj dump` apparently reads export data more directly/permissively than the
+  engine's real `StaticFindObject`/`GObjects` machinery that everything else (including
+  actual gameplay code) relies on.
+
+**Fix: don't add a new object — replace an existing, already-referenced one's data
+in-place**, keeping its original name/identity. Redid the injection targeting
+`Skel_SoldierBody` directly (its own Import icon, not "Import as child" on the Mesh
+group), overwriting Axton's body mesh with Jack's while keeping the `Skel_SoldierBody`
+name. **This worked immediately** — no console commands needed at all; Axton's model is
+visibly Jack's geometry in normal gameplay, confirmed by screenshot (clearly different
+silhouette and head shape). Colors looked mismatched (a skin's material applied to Jack's
+different UV layout) — cosmetic, not a sign of a real problem, and expected until his own
+materials/textures get the same in-place-replacement treatment.
+
+**Established technique for the rest of the port:** every asset (head, arms, animsets,
+materials/textures) should replace the *existing* corresponding Axton object in-place,
+never get added as a new object. Given the extensive live-debugging already done to reach
+this, treat this as settled rather than re-litigating it per-asset.
+
+### Head swap: crashes, unresolved
+
+Tried the same in-place-replacement technique on the head — separate package
+(`CD_Soldier_Head_Default_SF.upk`, real object name `CD_Heads_Soldier_MainGame\Skel_Soldier000`,
+found by checking rather than guessing; heads are a swappable cosmetic system independent
+of the main body package, same pattern as Jack's own `CD_Doppel_Head_*` files). Result:
+**reproducible fatal crash** on the character customization screen, confirmed independent
+of which head skin was equipped beforehand (retested with Default explicitly). Reverted
+both attempts (`.upk.broken` / `.upk.broken2` sit next to the restored original in
+`CookedPCConsole` if useful for later comparison).
+
+Ruled out: the crash isn't from the material-null step (step 2 of the wizard showed the
+exact same single `MaterialInstanceConstant` unresolved reference as the body did, and
+that didn't cause a crash there). No crash log available to dig further — this game has no
+native UE3 `Logs\Launch.log` (stripped in the shipping build), and the SDK's own logs only
+capture Python-level activity, not native engine crashes; a Windows minidump was generated
+but we have no debugger tool installed to symbolicate it. Leading theory: something
+specific to how a head mesh attaches to the body skeleton via bone socket (heads aren't
+their own skeleton root the way a body is), but this is speculation, not confirmed.
+Posted to the community Discord along with the mesh-injection findings above — no answer
+on this specific part yet. **Head/arms swap is on hold pending that, or someone with
+deeper engine-internals knowledge.** Not blocking the rest of the port.
+
+### Skills: retexting technique confirmed working
+
+Axton's skills live in the same `GD_Soldier_Streaming_SF.upk`, under
+`GD_Soldier_Skills\<TreeName>\<SkillName>` (trees: `Guerrilla`, `Gunpowder`, `Survival` —
+~11 real pickable skills each, ~33 total, close enough to Doppelganger's 35 across his
+three trees for a near one-to-one mapping). Each skill's actual mechanics live in a
+`BehaviorProviderDefinition` — a hand-built Kismet-style behavior graph, not something we
+have tooling or expertise to port from TPS's completely different logic.
+
+**Working approach (hybrid):** keep Axton's existing mechanical behavior for now, but
+retext the skill to display as the correct Doppelganger skill — real mechanical porting
+happens later, per-skill, via Python hooks (extending the Laser Surplus pattern already
+built). Confirmed technique, tested end-to-end on `LaserSight` → `LaserSurplus`:
+
+1. **Not needed, skip:** renaming the object's own internal name (Names tab) — this
+   doesn't affect the displayed skill name at all. Tried it first, wasted a step: it also
+   grows the file's Name Table by the byte-length difference, which the tool explicitly
+   warned "might not be supported by the game" — didn't cause a problem in this case, but
+   avoid it if there's no reason to touch it.
+2. **The actual fix:** the display name and tooltip are separate string *properties*
+   directly on the `SkillDefinition` object — `SkillName` and `SkillDescription` — editable
+   directly in UPK Explorer's Objects tab. Changed both to Doppelganger's real text (from
+   `reference/doppelganger-skills.md`), left `SkillIcon` alone (still shows Axton's laser
+   icon — reasonable placeholder; real icon swapping needs JPEXS Flash Decompiler, not set
+   up yet). Saved as copy, swapped in — **worked immediately**, confirmed in-game: correct
+   name, correct tooltip, no crash.
+3. Also confirmed: some skills have a *localization override* in
+   `WillowGame\Localization\INT\GD_Soldier_Skills.int` (keyed `[TreeName.SkillName
+   SkillDefinition]`, `SkillDescription=...`) — but this is optional set-dressing on top of
+   the object's own baked-in default, not required. `LaserSight` had no such entry and
+   still worked fine editing just the object property.
+
+**Status: all three trees done.** Guerrilla/Gunpowder/Survival all successfully retexted
+with Doppelganger's names, descriptions, point costs, and tree placement — confirmed
+working in-game, no crashes, across all three trees simultaneously.
+
+### The corruption saga: root causes, for future reference
+
+Getting here took a long debugging detour (multiple boot crashes and Skills-menu crashes
+across many hours). Worth recording clearly since it'll matter for every future asset:
+
+1. **Cross-file imports are fundamentally unreliable in UPK Explorer** — every crash this
+   session traced back to using the "Import"/"Import as child" wizard to bring an object in
+   from a *different* file, whether that was foreign TPS behavior graphs
+   (`HighFrequencyTrading`, abandoned) or native BL2 objects moved between two separate BL2
+   file copies (re-importing an already-good Guerrilla tree from one file into another —
+   also produced corruption, confirming it's the cross-file mechanism itself, not the data).
+   **Every success was an in-place edit within a single open file**: property edits
+   (`SkillName`/`SkillDescription`), or an object's own "Import" icon replacing its own data
+   in place (the mesh swap). Lesson: avoid cross-file imports entirely; do multi-skill work
+   in one continuous UPK Explorer session against one file when possible.
+2. **`SkillTreeBranchLayoutDefinition` (`Layout_Guerrilla` etc.) contains binary data UPK
+   Explorer cannot read or write** — opening one shows "Empty object" with an explicit tool
+   warning: *"This object contains 30B of unsupported data. Export/Import might only work
+   within this package."* Touching these (via cross-file import, or direct edit trying to
+   fix a visual glitch) reliably produced either a cosmetic layout glitch or an outright
+   crash. **Fix: never touch `Layout_*` objects at all.** Leave the tree's positional data
+   exactly as Axton's original — only rename/retext the individual `SkillDefinition`
+   objects sitting in those same original slots. Result: skills render in Axton's original
+   grid shape (not Doppelganger's true tree shape) but text/points/placement all work
+   correctly and reliably. This is the one open cosmetic compromise from this whole saga.
+3. Also found and fixed along the way, real but not the main cause: two duplicate
+   `SkillDefinition`-derived objects whose `Class` property had been corrupted to `None`
+   (an artifact of repeated edit/save cycles) — genuinely broken, correctly identified and
+   deleted, but not sufficient on its own to fix the crash (root cause was #2).
+
+### Next steps
+
+1. Reimplement each skill's actual mechanical effect via Python hooks (per the Laser
+   Surplus pattern), replacing Axton's original behavior graph logic underneath the
+   retexted names — not started beyond Laser Surplus's own placeholder. Numbers currently
+   shown in-game are Axton's original values, not Jack's real ones.
+2. Community resources for later, not needed yet: **UE-Explorer** (decompiler — for
+   understanding `SkillTreeBranchDefinition` if we ever revisit true tree-shape accuracy)
+   and **JPEXS Flash Decompiler** (real skill icons, Scaleform/Flash-based — currently
+   showing Axton's original icons as placeholders).
+3. Fill remaining reference-doc gaps: `SponsoredBy` and `Diversify` still need their real
+   `SkillName`/`SkillDescription` text pulled from the TPS package directly (no
+   localization entry for either) before they get proper text instead of a leftover Axton
+   name.
+4. Separately, still pending: bring over Jack's materials/textures (fixes the body's
+   cosmetic color mismatch), pull the `Anim_Co_Doppel_*` animsets, retry the head swap
+   (parked earlier on an unrelated crash — bone/socket attachment issue, not the
+   Layout-object issue found above), and clone Axton's CharacterClassDefinition
+   (name/description shown at character select, starting skills).
+5. The action skill (Sabre Turret → Digi-Jack summons) remains its own large, separate
+   undertaking — a real AI companion pawn/controller rework, not a text or property edit.
+   Most of Hero of This Story/Greater Good's real mechanics (per step 1) depend on
+   Digi-Jacks existing to reference, so that work and the action-skill rework are linked.
+
+## Action skill research: Sabre Turret → Digi-Jacks
+
+Set up **UE-Explorer** (github.com/UE-Explorer/UE-Explorer, v1.6.2, MSI installer) to read
+actual decompiled UnrealScript — needed because the answer to "what spawns the turret"
+turned out to require reading compiled class logic, not just data properties.
+
+**Getting BL2 packages to open in UE-Explorer:** it can't read compressed packages
+directly ("Compressed packages are not supported"). Fix: Gildor's separate **Unreal
+Package Decompressor** tool (`decompress.exe`, from gildor.org/downloads — not the same
+tool as umodel, download it separately). Usage:
+```
+decompress.exe -path="<CookedPCConsole folder>" -lzo -out="<output folder>" WillowGame.upk
+```
+Produces an uncompressed copy UE-Explorer can open normally. `WillowGame.upk` (in BL2's
+own `CookedPCConsole`, ~13MB uncompressed) holds the core native gameplay classes
+including character action skills — decompressed copy saved to
+`extracted-assets/decompressed/WillowGame.upk`.
+
+**Finding `ScorpioActionSkill`** (Axton's action skill class): opened `WillowGame.upk` →
+Classes tab → searched by name. Full decompiled source pulled and read. Key finding:
+**the actual turret-spawning logic is native (compiled C++), not UnrealScript.** The class
+is declared `native`, several of its functions are explicit `native function` stubs with
+no visible body, and `DeployScorpio()` — the function that conceptually "deploys" the
+turret — only plays a throw animation and does state bookkeeping; it never actually
+constructs anything. `SetInstanceData`/`GetInstanceData` only *receive* a reference to an
+already-spawned `DeployableTurretActor` (`ScorpioSpawnedActor = DeployableTurretActor(InstanceData.Object)`)
+— the spawn call itself happens in engine-native code we have no access to edit.
+**Conclusion: there is no "change what class gets spawned" property or reference to edit,
+anywhere, with any tool we have.** Binary-patching the executable is out of scope.
+
+One genuinely reusable finding from this same class: the turret marks itself as friendly
+to the player via `Class'Engine.PawnAllegiance'.static.SetParent(ITargetable(MyWillowPawn), ITargetable(ScorpioSpawnedActor))`
+— a generic engine-level allegiance API, not turret-specific. This is directly reusable
+for a custom companion via Python.
+
+**Real plan: build the Digi-Jack ourselves in Python, bypassing BL2's native turret
+system entirely**, rather than trying to reconfigure it:
+
+1. Hook `OnActionSkillStarted` (a normal, hookable UnrealScript function visible in
+   `ScorpioActionSkill`'s own source — same pattern already used for `OnActionSkillEnded`
+   in the Laser Surplus hook).
+2. Spawn our own actor via `unrealsdk.construct_object()`.
+3. Call `PawnAllegiance.SetParent()` on it to mark it friendly (confirmed real API, see
+   above).
+4. Drive its behavior ourselves via Python, since native AI code isn't ours to edit either.
+
+**Researched `WillowAIPawn`** (base class for every AI-controlled pawn in the game, hostile
+or friendly — confirmed via class list search, alongside other candidates: `Behavior_AIFollow`,
+`Behavior_ToggleNPCAlly`, `WillowSeqAct_AIScriptedFollow` exist as reusable engine
+behaviors/utilities, though none of these were dug into in depth yet). Read most of its
+decompiled source (very large class, cut off mid-read by tooling limits — more to read if
+needed later). Confirmed reusable pieces:
+
+- **`PlayerMaster` / `PlayerMasterPRI`** — built directly into the base class itself, not
+  turret-specific. This is the exact mechanism `ScorpioActionSkill` uses
+  (`ScorpioSpawnedActor.PlayerMasterPRI = MyWillowPC.PlayerReplicationInfo`) — confirms any
+  `WillowAIPawn` can be "assigned" to a specific player via this same generic field.
+  `UpdatePlayerMaster()` shows the pattern: sets both fields from the pawn's `Owner`.
+- **`AIClassDefinition AIClass`** — the main template/config object: default weapon
+  (`AddDefaultWeapon()` reads `AIClassDefinition.DefaultWeapon`, spawned through the normal
+  item-pool balance system — same system loot uses), turret-vs-mobile flag (`AIClass.bIsTurret`),
+  physics/audio/death behavior. This is very likely where a Digi-Jack's "template" would
+  need to live — either a new `AIClassDefinition` or a clone of an existing humanoid one.
+  Weapon-mimicking the player's *current* gun (not a fixed default) isn't handled by this
+  system as-is — would need a Python hook watching the player's equipped weapon and
+  updating the companion's inventory to match in real time.
+- **`MyWillowMind`** (type `WillowMind`) — the actual AI controller/"brain" driving
+  movement, targeting, and combat decisions for every AI pawn in the game. Referenced
+  everywhere (`NotifyAttackedBy`, `ActivateEventRule`, `CleanSpawnFamily`, etc.) but not
+  yet dug into directly — this is where "follow the player and shoot nearby enemies"
+  behavior would actually need to be configured or hooked. Not yet researched in depth.
+
+**Read `WillowMind`'s decompiled source — this is the breakthrough.** Found
+`OnAIScriptedFollow(WillowSeqAct_AIScriptedFollow Action)`:
+```
+FollowActor = Action.ToFollow;
+FollowMinDist = Action.HoldStillDistance;
+FollowMaxDist = Action.CatchupDistance;
+bScriptedCanAttack = Action.bCanShoot;
+ScriptedStance = Action.Stance;
+```
+`WillowMind` has **native, built-in support for "follow an actor within a distance range,
+optionally attacking while doing so."** Normally triggered by a Kismet sequence action
+(used for scripted mission moments, e.g. an NPC escort briefly fighting alongside you) —
+but the actual mechanism underneath is just plain controller variables
+(`FollowActor`/`FollowMinDist`/`FollowMaxDist`/`bScriptedCanAttack`), settable directly via
+Python with no need to trigger any Kismet sequence at all. This is very likely the actual
+mechanism to use for "Digi-Jack follows the player and shoots nearby enemies" — a
+data-only configuration, not custom AI code.
+
+Also confirmed the exact controller/pawn pairing sequence from `Possess()`:
+```
+MyWillowPawn = WillowAIPawn(inPawn);
+AIClass = MyWillowPawn.AIClass;
+MyWillowPawn.UpdatePlayerMaster();
+super.Possess(inPawn, bVehicleTransition);
+MyWillowPawn.MyWillowMind = self;
+CharacterClass = MyWillowPawn.AIClass;
+InitializeCharacterClass();
+MyWillowPawn.InitializeBehaviorProviders();
+MyWillowPawn.PostSpawn();
+```
+This is essentially the setup checklist for spawning a controlled AI pawn from Python:
+spawn pawn → spawn/assign a `WillowMind` controller → possess → this sequence runs.
+
+**Confirmed working end-to-end.** Rather than spawning a new pawn (more complex, not
+needed to test the core mechanic), grabbed an already-existing live enemy in the level and
+set its existing `WillowMind` controller's `Follow*` properties directly via Python
+(`Mods/DoppelgangerImport/test_follow.py`, run via `pyexec` — the in-game console has an
+input-length limit that truncates long one-liners, so a file was necessary):
+```python
+mind.FollowActor = player
+mind.FollowMinDist = 150.0
+mind.FollowMaxDist = 400.0
+mind.bScriptedCanAttack = True
+```
+**Result: the enemy pawn started following the player in real time.** Confirms the core
+"follow the player" mechanic is real and controllable via simple property writes, no
+spawning, no native code, no Kismet sequence needed.
+
+Two real bugs hit and fixed along the way, useful for future SDK work in this project:
+- `unrealsdk.find_all("WillowAIPawn")` includes dead pawns (no `Controller` once dead) —
+  filter with `p.Controller is not None`.
+- `unrealsdk.find_all("WillowPlayerController")` includes the class's **default/template
+  object** (`WillowGame.Default__WillowPlayerController`) alongside the real live
+  controller — filter with `c.Pawn is not None` to get the actual player.
+
+Tested: `bScriptedCanAttack=True` did **not** make the pawn fight for the player — it
+just follows, doesn't attack anything. Allegiance was never touched in this test
+(`PawnAllegiance.SetParent()` not called), so this is inconclusive on its own — but see
+below, this whole line of research may be moot.
+
+### Correction: Digi-Jacks are stationary, not mobile companions
+
+Important correction from the user (who's actually played TPS): **Digi-Jacks don't move
+once deployed** — they're stationary, closer in spirit to a turret/sentry than a mobile
+following companion. This was **my own unverified assumption**, not something confirmed
+by anything we'd actually extracted — none of Doppelganger's skill text we pulled earlier
+says "follow," I just defaulted to a generic "companion summon" mental model. Worth
+flagging as a reminder to verify gameplay assumptions the same rigorously as everything
+else in this project, not just data/technical claims.
+
+**This significantly simplifies the whole action-skill problem.** If Digi-Jacks are
+stationary, Axton's existing native turret system — deploy at a fixed point, auto-target
+nearby enemies, stay put — may already be mechanically very close to correct. The
+`WillowAIPawn`/`WillowMind` mobile-follow research above is still valid, reusable
+knowledge (confirmed real, working mechanism) but may not be the right tool for *this*
+specific job. The real remaining gap shrinks to: **visual appearance** (turret machine →
+Jack-shaped hologram) and **weapon-mimicking** (turret has a fixed weapon; Digi-Jacks
+reportedly mimic the player's current gun) — not building custom companion AI from
+scratch.
+
+**Confirmed: `DeployableTurretActor extends WillowAIPawn` directly** — not a separate,
+unrelated actor type. It's the exact same base pawn class already researched above, with
+turret-specific effect/damage-threshold properties layered on. This means it has a normal
+`Mesh` component reference, same as any other pawn (Axton included).
+
+**Found and swapped the turret's mesh.** `GD_Soldier_Streaming_SF.upk` →
+`Weap_SoldierTurret\Mesh\Weap_SoldierTurret` (3974 vertices, 3323 faces, 31 bones, 32
+effect-attachment sockets) — same in-place-Import technique as the body swap, targeting
+`Skel_Doppel_Body`. Before doing this, checked whether Digi-Jacks have their own dedicated
+mesh in `Quince_Doppel_Streaming_SF.upk` (they might, since we'd found a separate
+`Anim_JackClone` animset) — confirmed via the full package listing that only three real
+meshes exist there (`Skel_Doppel_Body`/`Skel_Doppel_Head`/`Skel_HJBD_Arms`), no separate
+Digi-Jack model. Makes sense: Digi-Jacks are holographic clones *of Jack*, so they reuse
+his own body mesh — the separate animset is very likely just different animation *data*
+(simpler AI combat loops) applied to that same mesh, not a different visual model.
+
+**Result: confirmed working in-game.** The deployed turret now visually renders as a
+standing, stationary, Jack-shaped humanoid figure (screenshot confirmed) instead of the
+mechanical turret — and critically, **it still targets and fires at enemies correctly**,
+confirming the gameplay logic is fully intact and independent of the mesh swap.
+
+**Known remaining issues, all animation-related (not mechanic-related):**
+- No visual rotation to track targets — still fires and makes rotation audio, just doesn't
+  visually turn. The turret's original rotation animation was built for its own 31-bone
+  mechanical rig; Jack's skeleton doesn't have matching bones for it to drive.
+- Appears to "fall over" briefly during the deploy/setup animation, before settling into a
+  static idle stance — same root cause, the deploy animation can't correctly pose bones
+  that don't exist in the same configuration on the new skeleton.
+- The turret's deploy box (thrown before the turret assembles) still shows the original
+  visual — very likely a separate static mesh/particle effect unrelated to the
+  `SkeletalMesh` that was swapped, not yet investigated.
+
+**Most likely fix for the animation issues:** swap the **animset** too, not just the mesh
+— use Jack's own `Anim_Co_Doppel_Base` (or whichever of his animsets is appropriate)
+instead of the turret's original animation data, since Jack's real animations reference
+bone names that actually match his own skeleton. Ties directly into "pull the
+`Anim_Co_Doppel_*` animsets," already on the backlog from earlier — now with a concrete
+reason to prioritize it. Materials/textures (the color-mismatch issue from the body swap)
+apply here too, and the deploy-box mesh is a small separate loose end.
+
+**Overall: this is now a functional, damage-dealing, stationary companion in-game.** A
+genuinely major milestone — the action-skill problem, originally scoped as "build a
+custom AI companion system from scratch," turned out to be almost entirely solvable with
+the same mesh-reskin technique already proven earlier in the project, once the (corrected)
+understanding that Digi-Jacks are stationary was in place. Remaining work is animation
+polish and (separately, still unstarted) weapon-mimicking — not core architecture.
+
+## Real mechanics spec (user-provided, from actual TPS gameplay knowledge)
+
+User supplied a corrected, authoritative mechanics writeup for "Expendable Assets"
+(`reference/doppelganger-skills.md` territory, effectively) that overrides several of my
+own earlier assumptions:
+
+- **No weapon-mimicking.** Digi-Jacks fire fixed homing wrist-laser blasts, not a copy of
+  the player's equipped weapon (some skills change this, e.g. `Diversify` → shotgun laser,
+  `On My Mark` → throws the player's grenade once). My earlier "weapon-mimicking" framing
+  in this doc was wrong — corrected here.
+- **Two clones, not one**, alive at once — hard cap, no skill raises it.
+- **Core loop is decay + auto-respawn, not "deploy and it stays until killed."** Clones
+  passively drain their own HP every tick regardless of combat, and die from that alone if
+  nothing else kills them first. Whenever a clone dies (self-decay, enemy damage, or the
+  leash — see below), a replacement spawns immediately next to the player.
+- **Leash, not follow.** Clones are stationary and never pathfind/chase — if the player
+  moves too far too fast, the current clone self-destructs and a fresh one appears at the
+  player's new position. This looks like "following" but is actually destroy-and-respawn.
+- **Clone kills don't count as player kills by default** — only the `Leadership` capstone
+  routes clone kills into the player's kill-skill triggers.
+- Duration 40s / cooldown 40s, confirmed safe to use as-is. HP decay rate, leash distance,
+  clone base HP/damage, and early-end cooldown refund % are explicitly *not* reliably
+  documented anywhere — must be tuned empirically in-game, not hardcoded from a wiki guess.
+- User explicitly said not to worry about which existing Axton skill got renamed to what
+  during the earlier skill-tree retext pass (e.g. any hardcoded native reference like
+  `ActionSkill_Scorpio`'s presumed `Gemini`/second-turret check pointing at whatever skill
+  now displays as something else) — not a concern worth spending time on.
+
+### Functionality-first pivot
+
+User explicitly deprioritized textures/animations/models in favor of action skill
+*functionality* — the deploy-box visual, turret rotation, and fall-over-on-deploy issues
+documented above are parked, not abandoned.
+
+**Resolved: the "second turret" lead paid off.** User pulled the actual decompiled
+`ScorpioActionSkill` source in UE-Explorer. Full picture:
+
+```
+var DeployableTurretActor ScorpioSpawnedActor;
+var DeployableTurretActor GeminiSpawnedActor;
+var WillowProjectile ActiveProjectile;
+var(Skills) const SkillDefinition GeminiSkill;
+
+simulated function StartActionSkillActiveAbility(...)
+{
+    ...
+    if (GeminiSkill != none
+        && skillManager.GetActiveSkillForInstigatorByDefinition(MyWillowPC, GeminiSkill).GetGrade() > 0
+        && GeminiSpawnedActor == none && MyWillowPC != none && !MyWillowPC.bThrowingGrenade)
+    {
+        DeployScorpio();
+    }
+}
+
+simulated function DeployScorpio()
+{
+    if (((ScorpioSpawnedActor == none) || GeminiSpawnedActor == none) && ActiveProjectile == none)
+    {
+        ... // native spawn happens here; result comes back through SetInstanceData
+    }
+}
+
+function NotifySkillActorDied(Actor SkillActor)
+{
+    if (SkillActor == GeminiSpawnedActor) RemoveInstanceData('Gemini');
+    else if (SkillActor == ScorpioSpawnedActor) RemoveInstanceData('Scorpio');
+    if (GeminiSpawnedActor == none && ScorpioSpawnedActor == none && MyWillowPC != none
+        && MyWillowPC.PlayerSkillTree != none)
+    {
+        MyWillowPC.ServerDeactivateSkill(MyWillowPC.PlayerSkillTree.GetActionSkill());
+    }
+}
+```
+
+**`DeployScorpio()` is a generic "fill whichever turret slot is empty" function, not a
+"spawn the first/second turret" function.** The only place vanilla gameplay gates the
+second slot behind the `Gemini` skill's grade is in `StartActionSkillActiveAbility` — a
+check that lives *outside* `DeployScorpio()` itself. So instead of forcing a skill grade
+(the original plan), **we just call `skill.DeployScorpio()` directly from Python and skip
+the gate entirely.** Since the same function fills *whichever* slot is open, this one call
+uniformly covers both "spawn the 2nd clone at activation" and "respawn a replacement after
+any death" — no hand-rolled `unrealsdk.construct_object()` spawn needed after all, the
+"Real plan" fallback from earlier in this doc turned out to be unnecessary.
+
+One real hazard visible in the source: `NotifySkillActorDied()` auto-deactivates the whole
+action skill if both `ScorpioSpawnedActor` and `GeminiSpawnedActor` are `none` at the same
+time. Since our own decay/leash logic is what kills clones now, it must never empty both
+slots in the same tick, or the skill would end early — 40s duration should hold regardless
+of how many times clones cycle through.
+
+**Implemented (untested in-game yet): full decay + leash + respawn loop.**
+`Mods/DoppelgangerImport/digijack.py`, wired into `__init__.py`:
+- Hooks `OnActionSkillStarted`/`OnActionSkillEnded` to capture the `ScorpioActionSkill`
+  instance itself (not just the player controller — needed to read
+  `ScorpioSpawnedActor`/`GeminiSpawnedActor` and call `DeployScorpio()`/
+  `NotifySkillActorDied()` directly) and arm/disarm the tick loop.
+- Hooks `WillowGame.WillowPlayerController:PlayerTick`, throttled to a 0.5s accumulator,
+  to: decay each live tracked clone's `Health`, leash-kill any clone beyond
+  `LEASH_DISTANCE` from the player, guard against killing both in the same tick, and call
+  `DeployScorpio()` whenever a slot is open (covers both initial double-spawn and every
+  later respawn uniformly).
+- On a kill (decay or leash), calls `skill.NotifySkillActorDied(c)` explicitly rather than
+  relying on a bare `Health = 0` write to get noticed and routed there on its own — this
+  was flagged as an untested assumption previously; driving the bookkeeping call directly
+  removes that uncertainty for the *bookkeeping* side (slot clearing, respawn unlock).
+- `HP_DECAY_PER_SEC` and `LEASH_DISTANCE` are explicit placeholders pending in-game tuning,
+  per the spec's own caution against hardcoding these from guesses.
+- **Still open / to verify in-game**: does `Health = 0` alone make the pawn *visually* die
+  properly (ragdoll/despawn/death fx), or does it just sit there as an inert corpse since
+  we're bypassing the normal `TakeDamage` chain? This is the one remaining piece of the old
+  concern — now purely cosmetic/secondary (the game-logic bookkeeping is handled
+  explicitly regardless), so it's fine to test and iterate on rather than block on.
+- Not yet implemented: homing wrist-laser attack (still fires the turret's original
+  weapon), `Diversify`/`On My Mark`/`Leadership` kill-skill-routing and other skill-tree
+  modifiers from the spec — deliberately out of scope for this first functional pass.
+
+### Two real bugs hit getting `digijack.py` running at all
+
+**Bug 1 — two separate copies of the mod exist on disk.** This project's
+`Mods/DoppelgangerImport/` (where all edits happen) is *not* what the game loads — BL2
+loads from `<BL2 install>/sdk_mods/DoppelgangerImport/`, a separate, independent copy.
+Editing files here and restarting the game does nothing until they're also copied to the
+live `sdk_mods` folder. Cost a full debugging cycle (restart, check console, "still
+nothing") before this was caught by directly diffing the two folders. **Going forward:
+any edit to files under `Mods/DoppelgangerImport/` must be copied to
+`sdk_mods/DoppelgangerImport/` before testing in-game** — a symlink would remove this step
+but hasn't been set up yet (open question, not yet decided).
+
+**Bug 2 — `build_mod()`'s hook auto-discovery doesn't cross module boundaries.**
+Read the actual `mods_base` source (unpacked from `sdk_mods/mods_base.sdkmod`, a zip
+archive) to confirm: `build_mod()` finds hooks by calling `inspect.getmembers()` on the
+*calling* module only (`__init__.py`) and picking out `HookType` instances directly in its
+namespace. `from . import digijack` binds the name `digijack` — a module object — into
+`__init__.py`'s namespace; it does not expose the individual `@hook`-decorated functions
+living inside `digijack.py` as top-level attributes there, so they were never found, never
+enabled, and never fired, silently, no error anywhere. This is why the Laser Surplus hook
+(defined directly in `__init__.py`) kept working throughout while every hook in
+`digijack.py` stayed completely dead regardless of restarts or file syncing.
+**Fix: pass every hook explicitly via `build_mod(hooks=(...))`** rather than relying on
+auto-discovery once a mod's code is split across multiple files — done in `__init__.py`,
+now explicitly listing `_on_action_skill_ended` plus all three `digijack` hooks. General
+lesson for this project going forward: **any future multi-file split needs the same
+explicit `hooks=` treatment**, auto-discovery only ever covers `__init__.py` itself.
+
+**Bug 3 — `UObject` equality (`==`) is not reliable for identity comparison.** With bugs
+1 and 2 fixed, hooks finally fired (`heartbeat: PlayerTick firing` and
+`action skill started -- digi-jack lifecycle armed` both confirmed in-game), but the tick
+loop still never actually ran its body — heartbeat showed `_active=True, _pc_match=False`
+every single time. The `_on_tick` hook was gating on `obj != _pc`, comparing the
+`WillowPlayerController` currently ticking against the one captured earlier via
+`obj.MyWillowPC` in `_on_started` — these should be the exact same underlying object in
+singleplayer, but `==` returned `False` regardless. Root cause not fully dug into (likely
+`UObject.__eq__` isn't overridden to compare the underlying native pointer, so Python falls
+back to identity-per-wrapper-instance) — worth remembering for any future code that tries
+to compare two separately-fetched `UObject` references. **Fix: dropped the equality check
+entirely** — singleplayer only ever has one real ticking player controller, so gating on
+`_active` alone is sufficient. **General lesson: don't compare two `UObject` handles with
+`==` expecting identity semantics — untested/unreliable in this SDK.** If a future feature
+genuinely needs to tell two objects apart, compare `.Name` (unique per instance) instead.
+
+**Bug 4 — `obj.MyWillowPC` reads back `none` inside a PRE-hook on `OnActionSkillStarted`.**
+With bug 3 fixed, the tick loop still silently did nothing (`_accum` stuck at exactly
+`0.0` forever, confirmed by adding it to the heartbeat log). Traced to `_pc` itself being
+`None` — `obj.MyWillowPC` isn't populated yet at the point our hook fires, almost certainly
+because it only gets set inside `super.OnActionSkillStarted()`'s own native body, which
+hasn't run yet when a PRE-hook (the default `@hook` type) intercepts the call. **Fix**:
+the decompiled signature (`OnActionSkillStarted(WillowPawn TheWillowPawn, Controller
+TheController, ...)`) already hands us the controller directly as a function argument —
+read `args.TheController` instead of `obj.MyWillowPC`. Confirmed working: `_pc` now
+resolves to the real `WillowPlayerController`, `_accum` climbs normally, and
+`_tick_lifecycle()` finally runs every 0.5s as intended.
+
+**Bug 5 — calling `DeployScorpio()` every tick re-triggers the throw animation before it
+can ever resolve.** Once the tick loop actually ran, the player got stuck perpetually
+replaying the turret's throw-out animation, with `ScorpioSpawnedActor`/`ActiveProjectile`
+staying `none` forever. Root cause: `DeployScorpio()`'s own body only plays a throw
+special-move animation (`PlayThrowAnimation()` → `SMComponent.Play(ThrowScorpioSMD)`) — the
+actual spawn resolves asynchronously, natively, sometime after, presumably as that special
+move completes. Calling `DeployScorpio()` again every 0.5s (our original "keep slots
+filled" logic) restarted that special move before it ever got the chance to finish and
+resolve into `SetInstanceData('ActiveProjectile', ...)` /
+`SetInstanceData('Scorpio', ...)`. **Fix**: added `DEPLOY_RETRY_COOLDOWN = 5.0` seconds —
+`_tick_lifecycle()` now only calls `skill.DeployScorpio()` if that long has passed since
+the last attempt, giving the throw animation room to actually complete.
+`_time_since_deploy_attempt` starts at 0 (not "ready") when the skill arms, so the native
+automatic first deploy also gets a full cooldown window undisturbed before our own retry
+logic would ever attempt a redundant call. Not yet confirmed in-game whether 5s is the
+right number — pure guess pending an actual timed observation of how long the vanilla
+throw+deploy sequence takes. **Confirmed working**: with this fix, both slots filled in
+(`Scorpio=DeployableTurretActor_0`, `Gemini=DeployableTurretActor_1`) and the throw
+animation completed normally — no more getting stuck.
+
+**Bug 6 — `DeployableTurretActor` has no plain `.Health` property.** Reading `.Health`
+raised `AttributeError` in-game. Rather than guess a replacement name blind, used
+`dir(obj)` directly from Python (confirmed `UObject.__dir__()` lists real UE fields, not
+just Python attributes — see `.stubs/unrealsdk/unreal/_uobject.pyi`) to print every
+attribute name containing `"health"` the instant the error was caught, avoiding the need
+to race the console trying to `obj dump` a turret that dies and gets replaced within
+seconds of real combat. Confirmed: no `Health` field at all, but a `GetHealth()`/
+`SetHealth()` function pair exists (Gearbox's usual attribute-based health system for
+anything that interacts with resistances/shields, rather than a raw int field). **Fix**:
+`digijack.py` now calls `c.GetHealth()`/`c.SetHealth(x)` instead of reading/writing
+`.Health` directly — same calling convention already proven for `skill.DeployScorpio()`
+and `skill.NotifySkillActorDied()`. **General lesson for this project**: when a property
+read raises `AttributeError` on an unfamiliar Willow class, `dir(obj)` from Python is a
+faster and non-racy alternative to `obj dump` in console for narrowing down the real name
+— especially for anything that dies/respawns quickly enough to make console commands miss
+the window.
+
+**Also observed, unprompted, while debugging the above**: real enemy combat damage
+(an "Impact Rifleman" shooting the turret) already killed a tracked clone and the
+`DeployScorpio()` retry logic correctly refilled the slot once its cooldown elapsed —
+confirming the "respawn on death" half of the spec works via the game's own native
+death-handling path, independent of whether our own decay logic is functioning.
+
+**Bug 7 — `GetHealth()` operates on a vastly different scale than expected.** With the
+`GetHealth()`/`SetHealth()` fix in place, the tick log finally showed real numbers — but
+the value was ~6,944,824 on a level 31 character, decrementing by exactly 1.0 per tick
+(matching `HP_DECAY_PER_SEC=2.0 * TICK_INTERVAL=0.5` precisely — the math itself was
+correct). At that scale, draining to 0 via a flat `2.0`/sec would take **weeks**, making
+decay completely imperceptible in practice. **Fix**: switched to
+`HP_DECAY_PERCENT_PER_SEC = 0.10`, computing actual decay as
+`GetMaxHealth() * HP_DECAY_PERCENT_PER_SEC * TICK_INTERVAL` each tick — a full-health
+clone now drains in ~10 seconds (itself just a placeholder pace, needs in-game feel-tuning
+like everything else in this section) regardless of whatever huge internal scale this
+particular attribute uses. **General lesson: don't assume any Willow attribute-based stat
+(anything behind a `Get*()/Set*()` pair rather than a plain property) is a "normal-sized"
+number — always print and sanity-check the actual value in-game before picking a rate to
+apply to it.**
+
+### Round 2 of user feedback after the lifecycle loop first ran successfully
+
+Three issues reported after actually playing with the working decay/leash/respawn loop:
+
+1. **A decayed/leashed clone's corpse stays there forever.** Root cause: we only call
+   `SetHealth(0)` + `skill.NotifySkillActorDied(c)` — the latter is pure `ScorpioActionSkill`
+   bookkeeping (clearing its slot pointer), not an actual death trigger on the pawn itself.
+   We're bypassing the normal damage/`TakeDamage` chain entirely, so nothing ever tells the
+   pawn to ragdoll/despawn. **Attempted fix**: `HandleHealthDepleted()` showed up in the
+   `dir(c)` health-property dump from Bug 6 and sounds like the real "health hit zero, now
+   die" trigger — now called (with a `dir()` fallback search for death/kill/destroy-named
+   members if it raises `AttributeError`) right after `SetHealth(0)`. **Not yet confirmed
+   in-game** whether this actually fixes the corpse, or what the fallback search turns up if
+   not.
+2. **Duration measured at ~24s in-game, not the spec's 40s.** This is a leftover from
+   reusing Axton's original Sabre Turret `SkillDefinition`/grade values wholesale during the
+   skill-tree retext, not something `digijack.py`'s own logic controls. Rather than risk
+   another UPK edit (the whole earlier skill-tree corruption saga was about avoiding exactly
+   that), tried overriding it from Python instead: the decompiled
+   `StartActionSkillActiveAbility` signature has a float parameter literally named
+   `ActionSkillDuration`, suggesting the base `ActionSkill` class tracks a same/similarly
+   named property. `_on_started` now does a `dir(obj)` search for `"duration"` (logged for
+   visibility) and tries `ActionSkillDuration`/`SkillDuration`/`Duration` in turn, setting
+   whichever one exists to `40.0`. **Not yet confirmed in-game** whether any of these names
+   actually exist or whether setting one this way (at PRE-hook time, before
+   `super.OnActionSkillStarted()` runs) actually takes effect for that activation.
+3. **Both clones should appear together at activation, not one 5 seconds after the other.**
+   `DEPLOY_RETRY_COOLDOWN=5.0` (chosen only to be "safely large enough" to avoid Bug 5's
+   stuck-throw-animation loop) was overly conservative, delaying the 2nd clone's *initial*
+   spawn by a very noticeable margin instead of it appearing alongside the first. Tightened
+   to `2.0` — **not yet confirmed in-game** whether this is still safely above whatever the
+   real throw-animation resolve time is, or whether it reintroduces the Bug 5 stuck-throw
+   loop. If it does, needs to go back up (or ideally, replaced with an actual signal for
+   "the throw resolved" instead of a guessed flat cooldown, if one can be found).
+
+### Round 2 test results and follow-up fixes
+
+Tested the three attempts above:
+
+1. **Corpse fix**: no visible change — clone still doesn't disappear. Added a success-path
+   log (`{c}.HandleHealthDepleted() called without error`) so the next test can tell whether
+   the function runs without error but just doesn't trigger visible death, versus hitting
+   the `AttributeError` fallback — that distinction wasn't captured this round.
+2. **Duration fix**: `dir()` search for `"duration"` came back **completely empty** — none
+   of `ActionSkillDuration`/`SkillDuration`/`Duration` exist on this object at all, so the
+   real duration value must live elsewhere (`SkillDefinition` grade data, a differently
+   named field, or computed rather than stored) — not a simple property override.
+   **Broadened the search**: `_on_started` now scans `dir(obj)` for `"duration"`, `"time"`,
+   `"active"`, and `"cooldown"` as separate keyword passes, logged individually, to gather
+   more candidates in one shot next test rather than guessing more names blind.
+3. **Simultaneous spawn**: closer than the original 5s gap, but still visibly staggered —
+   user wants both spawned from what feels like one throw. Root cause of the remaining gap:
+   `DEPLOY_RETRY_COOLDOWN` was a flat guessed wait with no relation to how long a throw
+   actually takes to resolve. Confirmed in-game that `skill.ActiveProjectile` reliably
+   reflects "a throw is in flight" (it showed a real `WillowProjectile` reference, then
+   cleared back to `None` exactly as the slot filled) — so **replaced the flat cooldown
+   with a reactive check**: retry as soon as `ActiveProjectile is None` (the real "previous
+   throw resolved" signal), using a small `MIN_DEPLOY_RETRY_GRACE=1.0`s only as a safety
+   floor against retrying in the brief window before `ActiveProjectile` gets set in the
+   first place. Should make the 2nd clone appear as soon as the game genuinely allows,
+   rather than after an arbitrary guessed delay — not yet confirmed in-game. A literal
+   single-throw-spawns-both-clones effect isn't achievable through `DeployScorpio()` at all
+   (each call is one throw → one spawn); getting closer than "as fast as two consecutive
+   throws can resolve" would require abandoning the native spawn path for a hand-built
+   `unrealsdk.construct_object()` duplicate (the original "Real plan" fallback from early
+   in this research) — a much bigger lift, not undertaken yet.
+
+**Bug 8 — cross-tick both-slots-empty race ends the skill early.** Playtest hit this
+directly: `Scorpio` decayed to death and its slot went to `none` (a `DeployScorpio()` retry
+already in flight, throw not yet resolved); before that throw landed, `Gemini` *also*
+decayed to 0 in a later tick. At that moment both slots were `none` simultaneously →
+`NotifySkillActorDied()`'s auto-deactivate condition fired → the whole action skill ended
+early, exactly contradicting the spec ("at most 2 alive... but never [ends] because of
+this — runs the full duration regardless of cycling"). The existing `killed_one_this_tick`
+guard only covered two clones dying *in the same tick*; it didn't cover one already being
+mid-respawn (empty slot, throw not yet resolved) when the other separately decays out in a
+later tick. **Fix**: `_tick_lifecycle()` now snapshots which clone occupies the *other*
+slot at the start of each tick (`other_slot_occupant`), and a clone is only allowed to
+actually finalize a death if that other slot currently holds a live clone. Otherwise it's
+held at 1 HP and re-checked next tick, once the other slot has refilled. Combined with the
+existing same-tick guard, this should make it structurally impossible for our own
+decay/leash logic to ever empty both slots at once — not yet confirmed in-game.
+
+**Duration search came back empty-handed via live Python properties.** Broadened
+`dir(obj)` scan for `"time"`/`"active"`/`"cooldown"` turned up a lot of generic timer
+machinery (`ActionSkillTimers`, `SetTimer`/`GetRemainingTimeForTimer`,
+`ActiveSkillMeaningfulCompletionTime`) but nothing resembling a flippable "duration in
+seconds" field. Conclusion: duration is very likely pulled from the `SkillDefinition`'s
+`GradeUpgrades` array (the same per-grade scaling data every BL2 skill uses) by native code
+at activation time, not stored as a settable property on the live `ActionSkill` instance.
+**Next step, not yet done**: check the Sabre Turret's `SkillDefinition` in UPK Explorer for
+a `Duration`/`Cooldown`-named `GradeUpgrades` entry — the same proven-safe in-place-edit
+technique already used for `SkillName`/`SkillDescription` earlier in this project, rather
+than continuing to guess live object property names from Python.
+
+**Duration found and fixed via UPK Explorer, not Python.** User opened `Skill_Scorpio`
+(the `SkillDefinition`, not the `ScorpioActionSkill` class instance) directly and found
+`InitialDuration = 24` — an exact match for the measured ~24s, confirming this (not
+anything on the live `ActionSkill` object) is the real source. Set to `40` via the same
+proven in-place-edit technique already used for `SkillName`/`SkillDescription`. No
+`Cooldown` field visible on the same screen — may live inside one of the 4
+`SkillEffectDefinitions` items instead; not yet checked, not blocking.
+
+**Bug 9 — Bug 8's fix didn't cover real combat deaths.** Tested Bug 8's per-tick
+"don't finalize a kill unless the other slot is occupied" guard: the skill *still* ended
+immediately when both clones died at the same time. Root cause: that guard only wraps our
+own decay/leash-triggered kills inside `_tick_lifecycle()` — it has no effect when the
+game's own native combat/damage system kills both clones directly (e.g. an explosion or
+enough enemy fire hitting both at once), since that death path never goes through our
+Python tick loop at all, only through the engine's own `TakeDamage` → death →
+`NotifySkillActorDied()` chain.
+
+**Fix: intercept `NotifySkillActorDied()` itself**, rather than trying to prevent the
+triggering condition from ever occurring. It's a normal (non-native) UnrealScript function
+per the decompiled source, so it's hookable and blockable regardless of who/what triggers a
+clone's death. New hook `WillowGame.ScorpioActionSkill:NotifySkillActorDied` in
+`digijack.py` (`_on_skill_actor_died`) now runs on *every* call to this function — ours or
+the game's own — manually replicates its slot-clearing job
+(`obj.RemoveInstanceData('Gemini'/'Scorpio')` depending on which spawned actor died) and
+then unconditionally returns `Block`, preventing the real function (and its
+both-slots-empty auto-deactivate check) from ever running at all. This should make it
+structurally impossible for *any* death path — ours or the native combat one — to end the
+skill early; the skill should now only end from its own duration/cooldown or the player
+releasing it. **Not yet confirmed in-game.**
+
+**Reminder applied**: per the Bug 2 lesson, this new hook was added to `__init__.py`'s
+explicit `hooks=(...)` list (`digijack._on_skill_actor_died`) — easy to forget again since
+hooks defined in `digijack.py` never auto-register just by existing there.
+
+## Round 3: full 40s duration confirmed, two remaining asks
+
+After deploying the `InitialDuration=40` UPK edit to the live game directory (it had only
+been saved to a copy in `extracted-assets/`, same class of "edited the wrong file" mistake
+as the mod-folder sync issue earlier — caught because the user asked "did you not swap in
+the new file") and the `_on_skill_actor_died` interception, the skill now runs its full
+duration regardless of how clones cycle. Two things remain:
+
+1. **Corpse still persists** after `HandleHealthDepleted()` — confirmed it ran without
+   error but didn't make the corpse disappear (we're bypassing the normal damage chain
+   entirely, so whatever internal state that function expects isn't there). **Fix**: call
+   `c.Destroy()` directly instead — unconditionally removes the actor from the world, no
+   dependency on reverse-engineering the "real" death sequence. Thematically fits better
+   too (a digi-clone should wink out of existence, not fall over dead). Not yet confirmed
+   in-game.
+2. **User's stated ideal**: clones should summon/digistruct in place, with no throw
+   animation or thrown box at all — not just a faster/synced version of the existing throw.
+   Asked the user to choose between (a) trying to shrink/hide `ThrowScorpioSMD`'s animation
+   via the same proven UPK-edit technique, cheap but might only reduce rather than eliminate
+   it, since the native spawn is very likely triggered by that special move completing, or
+   (b) building a full custom Python spawn path, bypassing `DeployScorpio()`/the throw
+   entirely. **User chose (b)** — the bigger, more thorough option.
+
+### Building a custom spawn path (in progress)
+
+This revives the original "Real plan" fallback from early in this doc's Action Skill
+research section (construct a pawn via `unrealsdk.construct_object()`, mark it friendly via
+`PawnAllegiance.SetParent()`, drive it via a `WillowMind`-style controller) — abandoned at
+the time once `DeployScorpio()`'s dual-slot support was discovered, now needed after all
+since the ask is specifically "no throw at all," not just "faster."
+
+Rather than write this blind, added a one-time diagnostic (`_dump_reference_turret()` in
+`digijack.py`, fires once the first time any clone exists) that captures everything needed
+before disabling the native path: the native-spawned turret's `Controller`/
+`Controller.Class` (need to know the real controller class to replicate, may not be generic
+`WillowMind` — turrets might use a specialized stationary-AI controller subclass), `AIClass`
+and `Mesh` (template data), `Location`/`Rotation`/`PlayerMasterPRI`, plus `dir()` scans on
+both the controller (for `Possess`/`Spawn`-related functions) and the pawn (for
+`Spawn`-related helpers) to find the right calling convention. **Not yet run** — next step
+is to trigger the action skill once more with this diagnostic in place, read the dump, then
+design the actual construct/possess/allegiance sequence from real data instead of guessing.
+Only once that works should `DeployScorpio()` get permanently blocked (via a new PRE hook
+returning `Block` unconditionally) to fully remove the native throw path.
+
+**Reference dump results**: `Controller` is a plain `WillowMind` (confirmed generic, not a
+turret-specific controller subclass). `Class.ClassDefaultObject.AIClass` came back `None`
+— confirming `AIClass` is **not** a compile-time class default, it's assigned per-instance
+during the native spawn (to `AIClassDefinition'GD_Scorpio.Character.CharClass_Scorpio'`,
+read straight off the live reference instance). `SpawnDefaultController` and `Spawn` both
+exist and are callable.
+
+**Implemented `_spawn_clone(skill, slot)`** in `digijack.py`: `player.Spawn(DeployableTurretActor, ...)`
+directly (no throw), explicitly sets `AIClass` to the value found above (since it's not a
+class default), calls `SpawnDefaultController()` to create+possess an AI controller the
+same way the native path does, sets `PlayerMasterPRI`/`bHideInfoOnHud`, calls
+`PawnAllegiance.ClassDefaultObject.SetParent(player, new_pawn)` to mark it friendly, and
+assigns the result directly into `skill.ScorpioSpawnedActor`/`GeminiSpawnedActor`.
+Every step wrapped in its own try/except with a full traceback logged on failure, so a
+partial failure is diagnosable rather than an opaque crash.
+
+**Staged rollout, not a full swap**: only the *refill* path (`_tick_lifecycle`'s "open slot"
+logic) was switched to call `_spawn_clone()` — the very first clone at activation still goes
+through the native `DeployScorpio()` throw (triggered automatically inside
+`OnActionSkillStarted`, before any of this code runs). This is deliberate: if the custom
+spawn path has problems, there's still a known-working path for at least one clone, rather
+than risking total spawn failure. `DeployScorpio()` itself is not blocked yet — that's the
+next step, only once `_spawn_clone()` is confirmed reliable. **Not yet tested in-game.**
+
+**First in-game test: spawn/AI/allegiance all working, but invisible.** Backend fully
+functional — `Spawn()` succeeds, `SpawnDefaultController()` correctly assigns a `WillowMind`,
+`PlayerMasterPRI`/`PawnAllegiance` didn't error, and the decay/respawn loop kept cycling
+through custom-spawned actors indefinitely exactly as designed. But the reference dump (this
+run happened to capture one of our *own* custom spawns) showed `Mesh = None` — the pawn has
+no mesh component at all, making it completely invisible. Explains the user's report of
+"only one clone ever spawns": the first (native-throw) clone is visible as always, every
+custom-spawned replacement after it is functionally alive but invisible, so visually it
+looks like nothing replaces the first one. **Fix attempted**: `Spawn()` was called with no
+`ActorTemplate` (passed `None`) — likely the reason no default components got instanced.
+Now passes a template: an existing live clone (whichever slot is occupied, guaranteed
+correct `Mesh`) if one exists, otherwise `DeployableTurretActor`'s class default object.
+**Not yet confirmed in-game.**
+
+**Second in-game test: mesh fix worked, three new issues surfaced.** Custom-spawned
+clones are now visible for the first time — confirms the mesh/template fix. New reports:
+custom-spawned clones float (not grounded), have no health bar, and two appeared close
+together after the first clone died (read as "simultaneous", though the refill logic only
+fills one empty slot per tick with a full `MIN_DEPLOY_RETRY_GRACE` reset between attempts —
+most likely both slots were empty at once after the first death and got filled ~1s apart,
+perceived as instant rather than a real double-spawn bug; not yet independently confirmed).
+
+- **Floating fixed (attempted)**: `player.Location` is the center of the collision capsule,
+  not the feet — spawning at that exact Z put the clone floating roughly chest-height off
+  the ground. Now subtracts `player.CylinderComponent.CollisionHeight` (with an untested
+  44.0 fallback guess if that property doesn't exist) to approximate ground level.
+- **No health bar**: `bHideInfoOnHud=False` is already being set, same as native spawn, so
+  the health bar UI must be registered somewhere else too. Added a `dir()` scan for
+  `healthbar`/`hud`/`infoonhud`-named members on the spawned pawn to find the real
+  mechanism next test, rather than guessing blind.
+
+Both fixes/diagnostics **not yet confirmed in-game.**
+
+**Bug 10 — using a live actor as `Spawn()`'s `ActorTemplate` kills it.** Third in-game
+test: user reported behavior looked unchanged from before this whole rewrite. Log analysis
+found why — a serious, reproducible side effect: every time `_spawn_clone()` used the
+*other* live clone as its `Spawn()` template (to get a correct `Mesh`), that other clone's
+health got zeroed and it died immediately afterward, regardless of its actual decay state.
+Confirmed twice in the same log (`DeployableTurretActor_1` died right after being used as
+`_2`'s template; `_2` died right after being used as `_3`'s template) — a genuine engine
+side effect of passing a live, actively-simulated Pawn as `ActorTemplate`, not a bug in our
+own decay logic. This created a cascading kill-and-respawn loop that looked, from the
+outside, similar to the churn the mesh-fix was supposed to eliminate — explaining "behavior
+seems entirely the same as before."
+
+Presented the user with three options: push further into manual component construction, fall
+back to shrinking the native throw instead, or accept invisible clones for now and move on.
+**User chose to keep pushing.**
+
+**Fix**: never use a live actor as `Spawn()`'s `ActorTemplate` again — always use
+`DeployableTurretActor`'s class default object there (confirmed side-effect-free, since
+nothing "lives" to be harmed). Since the CDO's own `Mesh` is `None` (confirmed earlier),
+this alone still leaves clones invisible — so a `SkeletalMeshComponent` is now built
+separately, at the *component* level rather than the whole-actor level:
+`_cache_mesh_component_if_needed()` grabs a real `Mesh` component reference from any
+currently-live clone once (called every tick, cheap no-op once cached — the very first
+clone still comes from the native throw, so it should have a valid `Mesh` to seed this from
+before anything can happen to it), then `_spawn_clone()` calls
+`unrealsdk.construct_object("SkeletalMeshComponent", new_pawn, "Mesh", 0, cached_component)`
+using that cached reference as the template — a component-level `construct_object()`,
+untested whether it carries the same live-template side effect `Spawn()` had (expected not
+to, since nothing is being "spawned" as a live actor here, but not yet confirmed) — assigns
+it to `new_pawn.Mesh`, and tries `new_pawn.AttachComponent(new_mesh)` to actually register it
+(with a `dir()` fallback search for `attach`/`component`-named members if that function
+doesn't exist). **Not yet tested in-game** — this is the least-proven part of the whole
+night's work; expect it may need another round or two given how many small gaps have shown
+up in each previous attempt.
+
+**Result: hard engine crash.** Confirmed the risk flagged when this path was chosen — the
+game crashed with a native fault (raw engine stack trace, no Python traceback, nothing
+catchable) the moment `_spawn_clone()`'s new mesh-construction code ran for the first time
+(refilling the Scorpio slot after the first clone's death). Implicates either
+`construct_object("SkeletalMeshComponent", ..., template_obj=<live, already-attached
+component>)` or `AttachComponent()` on an already-spawned, already-ticking pawn — most
+likely conclusion: this engine does not safely support attaching/replacing a Pawn's Mesh
+component after the fact, only at initial construction. **Pulled the mesh-construction code
+out entirely** (reverted to no mesh at all on custom spawns) to stop risking further
+crashes — this is now the live, deployed state. Custom-spawned clones are functionally
+correct (targeting, decay, respawn, allegiance, no more cascading kills) but invisible
+again, same as right before the component-construction attempt.
+
+This crash is a materially bigger signal than anything else hit tonight — every previous
+bug was recoverable (a traceback, a log line, a graceful failure); this one wasn't.
+Re-raised the three-way choice from earlier with the user, now with this new information in
+hand, rather than unilaterally picking a direction.
+
+**User chose to try once more, avoiding the specific thing that crashed**: instead of
+attaching a component to an already-live pawn, do the mesh setup on an object that's never
+brought to life in the first place. New `_get_mesh_template()`: builds (once, cached) a
+throwaway `DeployableTurretActor` via `construct_object()` directly — critically, **never**
+`Spawn()`'d, meaning never possessed, ticked, or registered with the level, unlike either
+prior crash point — assigns it a real `Mesh` component (built the same
+`construct_object("SkeletalMeshComponent", ...)` way as before, but this time on an object
+that was never live to begin with), and uses *that* holder as the real `Spawn()` call's
+`ActorTemplate`. This is really just the class-default-object pattern already proven safe
+all night (the CDO is itself a `construct_object()`-only, never-`Spawn()`'d instance) —
+just with a `Mesh` added onto an equivalent throwaway object before using it as a template.
+**Not yet tested in-game** — reasoned to be safer than either prior attempt, but this is
+still genuinely new ground.
+
+**Result: mesh fix confirmed working, no crash, but two new bugs found.** Good news first:
+the never-`Spawn()`'d template holder worked exactly as reasoned — custom-spawned clones
+got real `Mesh` values (`SkeletalMeshComponent_183`/`_184` etc.) and the game stayed stable
+through a full decay/respawn cycle. No crash.
+
+**Bug 11 — race condition with the still-unblocked native first-throw.** A second test
+showed the *first* clone getting filled by our custom spawn (`Mesh=None`, no cache existed
+yet) while the *native* throw's turret ended up in the Gemini slot instead
+(`hp=6944824`, real mesh). Root cause: switching refills from `DeployScorpio()` to
+`_spawn_clone()` dropped the `skill.ActiveProjectile is None` check, which was still needed
+as a guard against the native automatic first-throw (never blocked, still fires inside
+`OnActionSkillStarted`) — not just against our own retries as originally reasoned. Our
+refill logic saw "Scorpio empty" while the native throw was still mid-flight and jumped in
+with a competing custom spawn, stomping the native throw's eventual slot assignment; it
+fell through to Gemini per `DeployScorpio()`'s own "assign to whichever's still open" logic.
+**Fix**: re-added `and skill.ActiveProjectile is None` to the refill gate.
+
+**Bug 12 — custom-spawned clones have wildly under-scaled health.** A freshly `Spawn()`'d
+pawn's default health (~100) is nowhere near a native-spawned turret's scaled value
+(millions, presumably computed by native code from player level/game stage that we never
+call) — meaning any custom-spawned clone would get one-shot by real combat damage almost
+instantly, regardless of the decay system. **Fix**: `_cache_reference_values_if_needed()`
+(renamed from the mesh-only version) now also caches a real max-health value from any live
+clone (threshold >1000, safely above any `Spawn()` default and below the native scale), and
+`_spawn_clone()` calls `SetMaxHealth()`/`SetHealth()` with it after spawning. Both fixes
+**not yet confirmed in-game.**
+
+**Test result: race and health-scale fixes both worked, but a new (5th) serious bug
+appeared.** Native first-throw now correctly lands in Scorpio, custom spawn correctly
+picked up the cached max-health scale — but partway through a refill, the *other* live
+clone's health silently dropped to 0, without `_spawn_clone()` ever touching that actor
+directly. Not the earlier "live actor as Spawn() template" bug (not doing that anymore) —
+something about the setup calls themselves (`SetMaxHealth`/`SetHealth`,
+`SpawnDefaultController`, or `PawnAllegiance.SetParent`) apparently reaches into shared
+state between same-class pawns rather than being purely per-instance. Given this is the
+fifth serious problem in a row on this path (one a hard crash), explicitly checked with the
+user whether to keep going — **user chose to continue**.
+
+Rather than guess again, added per-step diagnostics: `_spawn_clone()` now logs the *other*
+slot's live clone's health after each individual setup call (`SetMaxHealth/SetHealth`,
+`AIClass`, `SpawnDefaultController`, `PlayerMasterPRI`/`bHideInfoOnHud`,
+`PawnAllegiance.SetParent`), so the next test should pinpoint exactly which call is
+responsible instead of continuing to guess blind. **Not yet run.**
+
+**Diagnostic result — major reframe of the bug.** The very *first* checkpoint ("before any
+setup calls", logged immediately after `Spawn()` returns) already showed the other clone's
+health at `0.0`. This means the corruption happens inside `Spawn()` itself, before any of
+`_spawn_clone()`'s own setup calls run — and critically, this test used the never-`Spawn()`'d
+mesh template holder (not a live actor) as `ActorTemplate`, yet the same corruption still
+happened. **Conclusion: this isn't about which template is used at all — calling `Spawn()`
+for a new `DeployableTurretActor` appears to zero the health of any other already-alive
+instance of the same class, as an inherent side effect**, regardless of template choice.
+The native `DeployScorpio()` path clearly doesn't have this problem (two natively-spawned
+turrets tracked independent health all night before custom spawning was introduced), so it
+must perform some additional per-instance initialization step our raw `Spawn()` call skips.
+
+Leading candidate from the earlier `dir()` dump: `SetHealthResourcePoolDefinition` (and a
+plain `HealthPool` property) — naming that suggests health might be tracked via a shared
+pool *definition* object rather than a purely per-instance value, and that pool needs to be
+explicitly instanced per-pawn (a step the native path presumably takes, that we don't).
+Added a one-time diagnostic dumping `HealthPool`'s value/type from a live reference to
+inform whether it can be copied directly or needs a dedicated per-instance setup call.
+**Not yet run.**
+
+**`HealthPool` dumped — confirms the theory.** `{PoolManager: ResourcePoolManager_7,
+PoolIndexInManager: 0, PoolGUID: 0, Data: HealthResourcePool_5}` — a `WrappedStruct`. Health
+is tracked via a level-wide `ResourcePoolManager` actor handing out indexed pool slots, not
+a purely per-pawn value. A raw `Spawn()`'d pawn that's never registered for its own slot
+almost certainly defaults to (or collides with) slot 0 — the same slot the other live clone
+already owns — meaning they end up sharing one literal `HealthResourcePool` object, which
+is exactly why setting one's health affects the other.
+
+**Tried**: `new_pawn.PostSpawn()`, called right after `Spawn()` and before touching health
+at all. Named candidate from two independent sources: tonight's own `dir()` dump (listed
+under spawn-related pawn functions) and the `WillowMind.Possess()` sequence documented much
+earlier this project (`MyWillowPawn.PostSpawn()` is called as part of normal AI pawn setup,
+alongside `InitializeBehaviorProviders()`) — never previously called anywhere in
+`_spawn_clone()`, a real gap. Wrapped carefully given the prior hard crash. **Not yet tested
+in-game.**
+
+**Result: `PostSpawn()` didn't fix it, and the corruption pattern is more specific than
+first thought.** Two refills tested back to back: the first (Gemini, paired against the
+*natively*-spawned Scorpio) showed **zero corruption** — every checkpoint held steady
+through the full setup sequence, `PostSpawn()` included. The second (a Scorpio replacement,
+paired against Gemini — itself one of *our* custom spawns from the first refill) corrupted
+immediately, before `PostSpawn()` even ran. **Pattern: native-paired-with-custom is fine;
+custom-paired-with-custom breaks.** Most likely explanation: our custom spawns never get a
+properly unique resource-pool slot at all (probably all quietly sharing one via the reused
+mesh-template holder), but this only becomes *visible* once two of our own pawns coexist and
+one's health write clobbers the other's shared slot.
+
+**Paused here, not abandoned.** This is a harder class of problem than anything else
+tonight (shared native state we can't see the source of, doesn't reproduce consistently,
+a named-guess fix didn't work) — explicitly recommended stopping and falling back to
+shrinking the native throw instead, given the escalating risk (including the earlier hard
+crash) for an uncertain payoff.
+
+**User's counter-proposal, genuinely promising**: Gaige's Deathtrap action skill summons in
+place with no thrown box at all — meaning BL2 already has a *working* no-throw summon
+implementation somewhere in its own code. Reading its decompiled source (same UE-Explorer
+technique already used for `ScorpioActionSkill`) could reveal either the missing
+resource-pool initialization step our custom spawn needs, or make the case for building the
+Digi-Jack action skill on top of `DeathtrapActionSkill` instead of `ScorpioActionSkill`
+entirely — sidestepping the throw-based design, and its resource-pool bug, altogether.
+**Next step**: find and decompile `DeathtrapActionSkill` (likely under a Mechromancer skill
+package, `GD_Tulip_...` per BL2's flower-codename convention) in UE-Explorer.
+
+**`DeathtrapActionSkill` read — confirms the throw is Scorpio-specific, not a universal
+mechanism.** No `DeployScorpio()`-equivalent function anywhere in the class, no
+`SpecialMoveDefinition` property at all — `OnActionSkillStarted` just calls
+`super.OnActionSkillStarted()` and does skill-sharing bookkeeping. Deathtrap's actual spawn
+happens entirely in native code too, but isn't gated behind any special-move/throw step the
+way Scorpio's is. `SetInstanceData`'s `'DeathTrap'` case is nearly identical to Scorpio's
+`'Scorpio'` case (`PlayerMasterPRI` + `PawnAllegiance.SetParent`), confirming both action
+skills share the same native "resolve spawned instance" pipeline — they just differ in
+*how* that instance comes to exist.
+
+**Cheap experiment tried: null `ThrowScorpioSMD` on the `ActionSkill_Scorpio` archetype**
+(the property gating `PlayThrowAnimation()`'s entire body) via the same in-place UPK-edit
+technique as `InitialDuration`. **Result: negative, and informative.** With it nulled,
+`DeployScorpio()`'s automatic call inside `OnActionSkillStarted` became a complete no-op —
+no throw, but also no native spawn at all. Confirmed via health scale: both slots this test
+showed `~100`-range health (the raw `Spawn()` default), not the native millions-scale value
+— meaning *neither* clone came from the native path this run, both fell through to our own
+custom spawn (which then also had `Mesh=None`, since no native reference ever existed to
+seed `_cached_mesh_component` from). **Conclusion: the throw animation's completion is what
+triggers the actual native spawn — there's no independent "spawn directly" path hiding
+behind this property.** Reverted immediately (this was a regression, not an improvement —
+copied the last known-good UPK, with `InitialDuration=40` intact and `ThrowScorpioSMD`
+restored, back over the live file).
+
+**Where this leaves the "no throw" goal**: the cheap property-flip option is now ruled out.
+The two remaining paths are the same two from before Deathtrap was raised: keep fighting the
+custom-spawn resource-pool bug (informed by Deathtrap's source, which didn't reveal a new
+spawn mechanism, just confirmed the native pipeline is shared and opaque either way), or
+undertake a much bigger port of the Digi-Jack action skill onto `DeathtrapActionSkill`
+itself instead of `ScorpioActionSkill` — inheriting Deathtrap's throw-free native spawn at
+the cost of reworking everything else (weapon/AI/mesh integration) to fit Gaige's companion
+system instead of Axton's turret system. Neither attempted yet — decision point for the
+user on which (if either) to pursue further, versus accepting the throw and moving on to
+other functionality.
+
+**Major scope clarification from the user, playing TPS from memory**: the real
+"Expendable Assets" skill *does* have a cast/activation animation for the initial summon —
+only respawns during the duration are instant no-throw digistructs. This means the current
+architecture (native `DeployScorpio()` throw for the very first clone, custom spawn for
+every refill) was already structurally correct all along — the activation throw doesn't
+need eliminating at all (it'll just get reskinned to Doppelganger's real cast animation
+later, a deferred animation task). **The only remaining blocker is making the custom-spawn
+refill path fully correct** — visibility, health scale, and the resource-pool corruption —
+not a bigger architectural change. Resuming the resource-pool investigation with this
+narrower, confirmed-correct scope.
+
+Added a deeper diagnostic rather than guess `SetHealthResourcePoolDefinition()`'s argument
+blind: dumps the `ResourcePoolManager` (referenced from a live `HealthPool`) for any
+`register`/`claim`/`allocate`/`add`/`create`/`new`-named function (a proper "give me my own
+slot" call, if one exists), and separately dumps the pawn's `AIClassDefinition` for any
+`health`-named property (in case the correct pool *definition* to pass is configured there,
+per-class, rather than needing to be discovered from a live pool). **Not yet run.**
+
+**Diagnostic hit both leads at once.** `ResourcePoolManager` dir() included `CreatePool`/
+`CreatePoolAtIndex` — proper allocation functions, not just the arithmetic operators (`Add_*`)
+that filled most of the list. `AIClass` dir() included `HealthPoolDefinition` — a
+per-AIClass-configured definition object, exactly what `SetHealthResourcePoolDefinition()`
+was always going to need as its argument. **Fix**: reordered `_spawn_clone()` so `AIClass`
+is set immediately after `PostSpawn()` (moved earlier — previously set much later, after
+health), then immediately calls
+`new_pawn.SetHealthResourcePoolDefinition(new_pawn.AIClass.HealthPoolDefinition)` before
+touching `SetMaxHealth`/`SetHealth` at all. Reasoned this should give the new pawn its own
+properly-configured resource pool up front, before any health value gets written into
+whatever pool it's using. **Not yet tested in-game.**
+
+**Result: wrong argument type, but a useful error.** `SetHealthResourcePoolDefinition(health_pool_def)`
+raised `RuntimeError: Object is not instance of ResourcePoolManager` — confirms the function
+wants the `ResourcePoolManager` itself (not just the definition) as (at least) one of its
+arguments. **Fix**: added `_cached_pool_manager`, cached from a live clone's
+`HealthPool.PoolManager` the same way mesh/max-health are cached, and now calls
+`SetHealthResourcePoolDefinition(manager, definition)` — both together, manager first
+matching the error's implied type, definition second. **Not yet tested in-game.**
+
+**Result: correct call, same corruption, deeper finding.** The fixed two-arg call ran
+without error (`SetHealthResourcePoolDefinition(ResourcePoolManager_7,
+ResourcePoolDefinition'GD_Balance_HealthAndDamage.ResourcePools.Pool_Health') called
+without error`) — but the other slot's health was *already* `0.0` at the very first
+checkpoint, immediately after `Spawn()` returned, before this call (or any of our post-spawn
+code) ever ran. **This means any fix applied after `Spawn()` is fundamentally too late** —
+the corruption happens inside the native `Spawn()` call itself.
+
+**New approach, still untested**: since the only thing we control *before* `Spawn()` runs
+is the template, `_get_mesh_template()` was reworked to build a **fresh, uncached** throwaway
+template for every single spawn (previously built once and reused) and now calls
+`SetHealthResourcePoolDefinition()` on that fresh template itself, before it's ever used as
+`Spawn()`'s `ActorTemplate` — hoping the copy-from-template step brings over an
+already-correct, unique pool reference. A single shared/reused template was ruled out
+specifically for this: if every spawn used the same template, they'd likely all end up
+sharing whatever pool got set on it once, defeating the purpose. Genuinely uncertain whether
+`SetHealthResourcePoolDefinition()` allocates a truly new pool per call or just re-links to
+an existing shared one (which would make this not work either) — **not yet tested in-game.**
+
+**Result: second hard crash.** Confirmed the risk flagged going in — the game crashed again,
+almost certainly from calling `SetHealthResourcePoolDefinition()` on the fresh,
+never-`Spawn()`'d template holder. Likely cause: that function assumes actor initialization
+state (some native subsystem reference set up during normal `PostBeginPlay`/actor lifecycle)
+that a bare `construct_object()`-only instance never receives — unlike simple property
+assignment (e.g. setting `.Mesh`), which is just a reference write and stayed safe, calling
+a native *function* that does real internal work on an object that was never properly
+"born" as a live actor apparently isn't.
+
+**Decision: reverted the entire custom-spawn refill path back to the native
+`DeployScorpio()` call.** Two separate hard crashes plus an unresolved cross-actor
+health-corruption bug across three serious fix attempts (naming-matched guesses each time,
+each ruled out or crashing) made continuing not worth the risk. `DeployScorpio()` was
+reliable for hours before this whole detour, with no crashes and no corruption — trading
+away "no throw on respawn" for actual stability. Every refill (not just the first clone) now
+shows the small throw animation again, same as the very first version of this feature.
+`_spawn_clone()` and its supporting functions (`_get_mesh_template`, cached mesh/health/pool
+reference values) are left in the file, unused by the live code path, in case this is
+revisited later with more native-engine knowledge or a different approach — not deleted,
+since they represent real, hard-won findings (working mesh, working health scale, the
+resource-pool lead) even though the assembly of all of it together isn't safe yet.
+
+**Current state, end of this investigation**: the mod is back to a fully stable,
+crash-free, non-corrupting state. The action skill spawns 2 clones (first via native throw,
+second via a native-throw-triggered `DeployScorpio()` refill), both track independent
+correct-scale health, decay and leash-kill correctly without ending the skill early, respawn
+correctly on death (native path, so with a small throw each time), and run the full 40s
+duration. The one unmet goal from tonight's push is "no throw on respawn" — parked, not
+solved, given the crash risk of continuing to chase it blind.
+
+## Resuming, at user's request: matching the documented native order
+
+User asked to keep trying. Rather than another isolated function guess, went back to the
+`WillowMind.Possess()` sequence researched much earlier this project and rebuilt
+`_spawn_clone()`'s setup order to actually match it:
+```
+AIClass = MyWillowPawn.AIClass
+MyWillowPawn.UpdatePlayerMaster()
+super.Possess(...)
+MyWillowPawn.MyWillowMind = self
+InitializeCharacterClass()
+MyWillowPawn.InitializeBehaviorProviders()
+MyWillowPawn.PostSpawn()
+```
+Our previous order was backwards — `PostSpawn()` was called *first*, before `AIClass` was
+even set, and `UpdatePlayerMaster()`/`InitializeBehaviorProviders()` were never called at
+all. New order: `AIClass` → `Owner = player` + `UpdatePlayerMaster()` (reads the pawn's own
+`Owner` to derive `PlayerMasterPRI`, per this project's own earlier research — replaces the
+direct property assignment used before) → `SpawnDefaultController()` → 
+`InitializeBehaviorProviders()` (never called before, named directly in the documented
+sequence) → `PostSpawn()` (moved to its correct, last position) → 
+`SetHealthResourcePoolDefinition()` → health values → `bHideInfoOnHud` → 
+`PawnAllegiance.SetParent()`.
+
+Critically, **everything above runs on the live pawn after `Spawn()` completes** — the same
+safe location `PostSpawn()` was already proven at — never on the never-spawned template
+(that's specifically what caused the 2nd crash). `_get_mesh_template()` was reverted back to
+mesh-only, no function calls on the template at all. The custom-spawn refill path is
+re-enabled. **Not yet tested in-game.**
+
+**Result: a third hard crash, this time when the first clone died and a refill was
+attempted.** Almost certainly `UpdatePlayerMaster()` or `InitializeBehaviorProviders()` —
+the two functions never called before this attempt. **Three crashes now, from three
+different specific causes**, across the whole custom-spawn investigation:
+1. Attaching a constructed `SkeletalMeshComponent` to an already-live, already-spawned pawn.
+2. Calling `SetHealthResourcePoolDefinition()` on a never-`Spawn()`'d `construct_object()`-only template.
+3. Almost certainly `UpdatePlayerMaster()` or `InitializeBehaviorProviders()` on a live custom-spawned pawn.
+
+This is a pattern, not bad luck: calling native functions we haven't specifically verified
+safe, on pawns constructed outside the normal native spawn pipeline, is fundamentally
+unpredictable — there's no way to check safety ahead of time short of testing in-game, and
+testing in-game means risking a crash each time. **Reverted for good, this time.** The live
+code path now uses `DeployScorpio()` (native) for every spawn and every refill, matching the
+proven-stable behavior from before this whole investigation began — no custom spawn, no
+crash risk, no resource-pool corruption. `_spawn_clone()` and its supporting functions
+remain in the file, unused, as a record of what was tried.
+
+**Where this stands**: "no throw on respawn" is not solved and, based on tonight's evidence,
+would need a fundamentally different approach to solve safely — likely reading actual
+native/C++ engine source rather than UnrealScript-visible functions and `dir()` exploration,
+which is outside this toolset's reach. Recommended not resuming this specific line of work
+without such a change in approach.
+
+## New direction: speed up the throw instead of eliminating it
+
+User confirmed a new report worth tracking separately: a fatal error now pops up when
+closing the game, first noticed since starting the custom-spawn investigation — possibly
+leftover debris from tonight's constructed objects (holders, mesh components, orphaned
+pawns) never getting cleaned up. Not yet diagnosed (no error text captured yet); revisit if
+it recurs now that custom spawning is fully reverted.
+
+User asked to keep trying on the no-throw goal despite the crash history. Proposed a
+meaningfully lower-risk angle: rather than eliminating `DeployScorpio()`'s native spawn or
+building pawns from scratch (the source of all three crashes), **speed up the throw
+animation itself** so it's imperceptible, while leaving the native spawn mechanism —
+proven reliable all night — completely untouched. `SpecialMove_ThrowScorpio_Master` has
+`PlayRate=0.65` and a notify at `Time=0.49` (49% through playback) that's very likely what
+triggers the actual native spawn; nulling `ThrowScorpioSMD` entirely broke spawning (Bug:
+"cheap experiment" above), but a fast-but-nonzero `PlayRate` should still let that notify
+fire, just much sooner in wall-clock time.
+
+**Implemented `_deploy_scorpio_fast()`**: temporarily sets `skill.ThrowScorpioSMD.PlayRate`
+(and its nested `FirstPersonSM.PlayRate`) to `REFILL_THROW_PLAY_RATE` (placeholder: `25.0`,
+vs. the default `0.65`) immediately before calling `skill.DeployScorpio()`, then restores
+the original rates right after in a `finally` block. Reasoned to be safe because it's a
+plain property write on objects already read/used safely all night — no `construct_object()`,
+no `Spawn()`, no calling any native function we haven't already proven safe. Already-started
+playback keeps whatever rate it was given when `Play()` was invoked, so restoring
+immediately after the call shouldn't retroactively affect it — only a *later*, separate
+activation would see the restored normal rate.
+
+Wired into the existing refill call site only — the very first clone still goes through the
+untouched native throw at normal speed (kept deliberately, per the user's clarification that
+the initial cast animation is fine and will be reskinned later); every refill (2nd clone at
+activation, and every respawn after a death) now uses the fast path uniformly, matching how
+the code already treated both cases identically before. **Not yet tested in-game.**
+
+## Bug 14 — crash on quit-to-menu, unrelated to the fast-throw change
+
+**Test result**: fast-throw refill worked (visibly faster, still functional) — but the game
+crashed on save-and-quit, right after reaching the main menu. Also noted: even at 25x
+`PlayRate`, the throw still blocks shooting/ADS for roughly its original duration — the
+input lockout is very likely a separate timer on the special move, independent of playback
+speed, so the visual got faster without the functional lockout actually shortening. Parked
+that refinement pending the crash fix.
+
+**Crash diagnosed from the actual dump** (not guessed): the stack trace showed
+`PyEval_EvalFrameDefault`/`PyObject_CallOneArg` — a Python hook callback — firing while
+already at the main menu. Root cause: `_on_tick` (`PlayerTick`) is a global hook with no
+scope to "real gameplay" — a frontend/menu `WillowPlayerController` also ticks, and if the
+action skill was still *active* when the player quit (no `OnActionSkillEnded` ever fires for
+a quit-to-menu, only for a normal skill deactivation), `_pc`/`_action_skill` and the cached
+mesh/pool-manager globals stayed pointing at objects from the now-torn-down level. Touching
+those dangling references crashed the engine natively — not something Python's own
+try/except can catch, since a native use-after-free isn't a Python exception.
+
+**Fix**: `_on_tick` now checks `obj.Pawn is None` as its very first action, before touching
+anything else. `obj` is always the fresh, valid controller for the current call (provided by
+the hook system itself, never something cached) — main-menu/frontend controllers reliably
+have no `Pawn`, so this cheaply and safely distinguishes "not in real gameplay" without ever
+touching a potentially-stale reference to make that determination. When true, resets *all*
+tracked and cached state (`_active`, `_pc`, `_action_skill`, `_cached_mesh_component`,
+`_cached_max_health`, `_cached_pool_manager`, both `_dumped_*` flags) and returns
+immediately. **Confirmed fixed in-game** — same reproduction (skill active, save-and-quit to
+main menu) no longer crashes. General lesson for this project: any hook that persists across
+level transitions needs an explicit "am I actually in gameplay" check using only fresh,
+hook-provided data — cached state from a previous session can silently become dangling with
+no Python-visible signal that it happened.
+
+## Revisiting the corpse-persistence bug
+
+With the mod stable again, returned to an older unresolved issue: decayed/leashed clones'
+meshes stay visible forever, even though `c.Destroy()` has been called in that code path for
+a while (added back during the custom-spawn investigation, never actually confirmed
+working). Two gaps in the previous attempt: no check of `Destroy()`'s own return value (a
+bool in native UE3 — silently assumed success), and no handling for a common UE3 pattern
+where a still-possessed Pawn refuses to actually destroy while its Controller holds it.
+
+**Added**: `controller.UnPossess()` (if the clone still has a live `Controller`) immediately
+before `Destroy()`, and now logs `Destroy()`'s actual return value. Both are well-understood,
+safe Actor/Controller functions already implicitly relied on elsewhere (not in the same risk
+category as the native pawn-construction calls that caused tonight's three crashes).
+
+**Found the actual gap via a test log**: the corpse the user saw had no `clone decayed
+out:`/`UnPossess`/`Destroy` lines preceding it at all — meaning it came from a **real combat
+kill** (an enemy shooting the turret directly), not our own decay/leash logic. Combat deaths
+route through `_on_skill_actor_died` (the hook intercepting *every* death, ours and native
+alike) but that hook only ever did bookkeeping (`RemoveInstanceData` + `Block`) — it never
+called `Destroy()` at all. Since decay takes ~10s and enemies typically kill these clones
+well before that, **most real deaths in practice were never going through our Destroy()
+fix in the first place**, regardless of whether that fix itself worked.
+
+**Fix**: moved the `UnPossess()` + `Destroy()` logic into `_on_skill_actor_died` itself, so
+it runs for every death path uniformly — our own decay/leash kills (which still call
+`skill.NotifySkillActorDied(c)`, routing through this same hook) and native combat kills
+alike. Removed the now-duplicate copy from the decay/leash loop.
+
+**Result: a fourth hard crash**, this time on a clone dying. Reverted the
+`UnPossess()`/`Destroy()` call immediately (bookkeeping-only again, corpses persist for now)
+— pattern held: this hook fires from *inside* the native `TakeDamage → Die() →
+NotifySkillActorDied` call chain for real combat kills, and destroying the actor there almost
+certainly pulls it out from under still-executing native code further up that same call
+stack. Four crashes tonight now, each from a different specific native call
+(pawn-construction functions, `SetHealthResourcePoolDefinition`, `UpdatePlayerMaster`/
+`InitializeBehaviorProviders`, now `Destroy()`/`UnPossess()`).
+
+**Much lower-risk alternative, tried next**: don't touch the actor's lifecycle at all —
+just stop it from rendering. Set `dead.bHidden = True` in `_on_skill_actor_died`. `bHidden`
+is a plain rendering-visibility flag present on every UE3 Actor — a property write, not a
+function call that could interfere with in-progress native processing the way `Destroy()`
+apparently does. Doesn't actually remove the actor from the world (still exists, might still
+collide/be targetable — not yet addressed), but achieves the actual visual goal without the
+crash risk. **Not yet tested in-game.**

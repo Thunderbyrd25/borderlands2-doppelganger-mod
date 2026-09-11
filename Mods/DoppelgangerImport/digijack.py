@@ -1,0 +1,3542 @@
+"""
+Digi-Jack lifecycle, built on top of Gaige's real DeathtrapActionSkill (read
+from decompiled source via UE-Explorer -- see README) rather than Axton's
+ScorpioActionSkill this file originally targeted.
+
+Why the rework: the skill tree's actual action-skill archetype
+(SkillTree_Mechromancer.Root -> Skill_DeathTrap -> ActionSkill_DeathTrap) is a
+DeathtrapActionSkill, not a ScorpioActionSkill -- confirmed via its full
+decompiled source. Key architectural difference from Scorpio:
+
+    var WillowAIPawn DeathTrap;   // ONE native slot, not two
+
+There is no DeployScorpio()-equivalent repeatable native spawn function --
+DeathTrap is populated once by native code triggered from
+OnActionSkillStarted, via the generic SetInstanceData('DeathTrap', ...)
+bookkeeping pattern. DeathtrapActionSkill is architecturally single-pet.
+
+To still summon TWO Digi-Jacks (per spec/flavor), this file leaves the native
+DeathTrap pawn's entire lifecycle untouched (native spawn, native combat
+death, native tick-based cleanup) and layers a SECOND, fully Python-managed
+clone on top of it -- reusing the same construct_object()-template ->
+Spawn() -> AIClass/UpdatePlayerMaster/SpawnDefaultController/
+InitializeBehaviorProviders/PostSpawn sequence already proven safe for
+Scorpio's refill clones (that sequence is a generic WillowMind.Possess()
+recipe, not Scorpio-specific).
+
+Important native behavior found in OnActionSkillTick's decompiled source:
+
+    if (Role == ROLE_Authority && DeathTrap != none && DeathTrap.IsDead())
+        MyWillowPC.ServerDeactivateSkill(...);
+
+i.e. DeathtrapActionSkill deactivates the WHOLE action skill the moment its
+one native pawn dies, entirely via its own tick -- there is no
+NotifySkillActorDied-style override to intercept the way Scorpio's dual-slot
+auto-deactivate was blocked before. Rather than hook OnActionSkillTick itself
+(fires every frame, risks disturbing its other tick-driven behaviors --
+MedicBeam, TryToShareShields), this file does NOT try to prevent that native
+early-deactivation at all. Instead it treats OnActionSkillEnded (a generic
+base-class ActionSkill hook, fires regardless of *why* the skill ended) as
+the single source of truth for cleaning up our own custom clone -- so an
+early end triggered by DeathTrap's native combat death still tidies up
+correctly, no special-casing required.
+
+Current behavior (updated as the real TPS values were reverse-engineered):
+  - Both pawns decay over time (HP_DECAY_PERCENT_PER_SEC = 0.10, matching
+    TPS's real Att_DigiJack_HealthTickPercent) and both are leashed at
+    LEASH_DISTANCE = 1600 (matching Att_DigiJack_DespawnDistance). The native
+    pawn only started needing a leash once it was made stationary -- see
+    below.
+  - The native pawn no longer wanders: TPS's CharClass_DigiJack sets
+    bIsTurret=True with GroundSpeed/JumpZ/SprintingPct zeroed, so real
+    Digi-Jacks are literally configured as turrets. Mirroring those values
+    onto BL2's own CharClass_DeathTrap makes it hold position natively
+    (confirmed: Physics drops to 0/PHYS_None). An earlier per-tick
+    Location-rewrite "anchor" hack did this from Python and visibly
+    rubber-banded; it is gone.
+  - Both slots refill while the skill runs, matching TPS (clone health was
+    observed snapping straight back to full after hitting 0). The blocker
+    used to be that a spawn needed a LIVE native pawn as its Spawn()
+    template, so once everything was dead there was nothing left to copy
+    from; the permanent Pawn_DeathTrap ARCHETYPE is used as the fallback
+    template instead, which is what makes a from-nothing respawn possible.
+  - The native pawn's death no longer ends the skill. DeathtrapActionSkill
+    ends everything the instant it ticks and sees "DeathTrap != none &&
+    DeathTrap.IsDead()", so a per-frame PRE hook (_on_skill_tick) unslots a
+    dead native pawn via RemoveInstanceData before that check can run, and
+    our own decay retires it rather than ever writing its health to 0.
+  - The action-skill duration is driven from Python (_drive_duration).
+    GetActionSkillDuration() reports a real 40.0 while ActionSkillTime sits
+    at -1.0 with every ActionSkillTimer stopped -- the value exists, nothing
+    counts it down, which explains both the missing HUD bar and the skill
+    running forever.
+  - AIClass for the custom clone is cached at runtime from the live native
+    DeathTrap pawn itself (same "capture from a real reference" pattern
+    already used for Mesh/MaxHealth/PoolManager), not a hardcoded guess.
+  - Spawn placement uses the CONTROLLER's rotation, not the pawn's -- a
+    player pawn's own Rotation doesn't track view direction, which made
+    clones appear on a fixed world side regardless of facing.
+
+Visuals are still a plain copy of the real DeathTrap pawn (its own native
+class, mesh, and AIClass, all cached from the live reference) -- re-skinning
+the custom clone to actually look like Jack is a separate, not-yet-attempted
+piece of work, same as it was under the old
+Scorpio-based design (see this docstring's own predecessor).
+"""
+
+import math
+import time
+import traceback
+
+import unrealsdk
+from mods_base import hook
+from unrealsdk.hooks import Block, Type
+from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
+
+from .characterslot import is_doppelganger
+
+TICK_INTERVAL = 0.1  # seconds between lifecycle checks (was 0.5; the spawn stagger needs the resolution)
+
+# How long to wait after OnActionSkillStarted before attempting our own
+# custom second spawn. Gives the native DeathTrap pawn time to actually
+# resolve (skill.DeathTrap populated, real Mesh/AIClass/HealthPool readable
+# from it) before we try to copy any of that -- the actual gate used below is
+# "skill.DeathTrap is not None", this is just a floor in case that check
+# would otherwise pass on a stale reference the instant OnActionSkillStarted
+# returns.
+# Was 1.5s. The engine-spawned pawn is retired within a frame now, so there is
+# nothing to wait for -- the old delay plus the RESPAWN_DELAY gate between
+# attempts read in-game as a clone dying and being replaced.
+SECOND_CLONE_SPAWN_DELAY = 1.0  # seconds -- TPS: first clone ~1.0s after the press (its summon animation), stopwatched
+
+# GetHealth()/GetMaxHealth() return values on a wildly larger scale than a
+# normal HP number (confirmed in-game: ~6.9 million on a level 31 character),
+# so decay is expressed as a fraction of max health per second rather than a
+# flat absolute amount -- keeps it meaningful regardless of that scale.
+# Confirmed correct via in-game testing: full health should drain in ~10s.
+# Confirmed matching TPS's own real Att_DigiJack_HealthTickPercent constant
+# (0.1), found via UPK Explorer in Quince_Doppel_Streaming_SF.upk.
+HP_DECAY_PERCENT_PER_SEC = 0.10
+
+# Confirmed matching TPS's own real Att_DigiJack_DespawnDistance constant
+# (1600), found the same way -- was previously a guessed 2500.0.
+LEASH_DISTANCE = 1600.0  # Unreal units -- matches Att_DigiJack_DespawnDistance
+
+# How long to wait before (re)spawning our clone after the slot goes empty.
+# Real Digi-Jacks are replaced when they die for as long as the skill runs;
+# this also throttles retries if a spawn attempt fails.
+# Near-zero. TPS replaces a dead clone immediately (its health was seen
+# snapping straight back to full in the live dump); the visible stagger after
+# the first cast is just the clones not dying at the same time. 2.0s here was
+# reading as a forced stagger on every replacement.
+RESPAWN_DELAY = 0.1  # seconds
+
+# Gap between the first and second clone on the initial summon. TPS's own graph
+# (ActionSkill_SummonDigiJack:BehaviorProviderDefinition_0) has a
+# Behavior_Delay_459 between its spawns, and its Delay reads 1.0 -- confirmed
+# with tpsdump on the live object. Ticks are 0.5s, so this lands exactly.
+CLONE_SPAWN_STAGGER = 1.0  # seconds -- TPS: second clone 1.0s after the first (stopwatched, and Behavior_Delay_459.Delay = 1.0) -- TPS's Behavior_Delay_459.Delay is 1.0; trimmed by request
+
+# How often the health-decay percentage is actually applied. Deliberately
+# separate from TICK_INTERVAL: confirmed in-game via diagnostic logging that
+# applying HP_DECAY_PERCENT_PER_SEC * TICK_INTERVAL (5% every 0.5s) was
+# mathematically exactly the intended 10%/sec rate, but visibly chunking the
+# health bar down twice a second read as "too fast". Applying the full
+# per-second percentage once per real second instead reads as the intended
+# pace, same total rate.
+HEALTH_DECAY_INTERVAL = 1.0  # seconds
+
+# How many Digi-Jacks stand at once. TPS's OzDoppelgangingActionSkill declares
+# four clone slots but only fills two at base rank, which is what the live TPS
+# dump actually showed.
+MAX_CLONES = 2
+
+# STRIP-BACK SWITCH. With this on, a clone is built with the bare spawn only --
+# Spawn() from the archetype, AIClass, PlayerMasterPRI, controller, init,
+# health pool -- and retired with hide + Destroy(). Everything else (reskin,
+# head, BodyClass, balance state, nameplate, allegiance, physics, PlayerMaster
+# clearing, the CharClass turret overrides, controller/allegiance teardown) is
+# skipped. Cosmetically it will look like a plain Deathtrap.
+#
+# Why: the file's import table has been checked mechanically and has zero
+# pointers into the old package names, so the rename is not the problem. What
+# changed alongside it was a lot of code, and eight targeted theories have
+# not found which piece. This partitions it: stable here means the fault is in
+# one of the skipped pieces and they get re-enabled in halves; a crash here
+# means the core spawn-from-archetype path itself is the fault.
+MINIMAL_MODE = False
+
+# BISECTION -- MINIMAL_MODE (everything off) was stable, so the fault is in one
+# of the pieces it skipped. Split in two and re-enable one half at a time.
+#
+#   VISUALS: reskin (mesh / anim tree / material / collision size / physics
+#            asset), the hand-built head component, pre-init BodyClass.
+#   STATE:   balance state, nameplate flag, allegiance SetParent, physics
+#            drop, PlayerMaster clearing, CharClass turret overrides, and the
+#            controller / allegiance teardown steps at cleanup.
+#
+# Round 1: VISUALS on, STATE off. Stable -> the fault is in STATE; crash -> in
+# VISUALS. Either way the next round halves the guilty half again.
+# Bisection complete: the runtime head component was the fault (see
+# ATTACH_DIGIJACK_HEAD). Both halves back on.
+SKIP_VISUALS = False
+SKIP_STATE = False
+
+# The controller-destroy and allegiance-unregister steps at cleanup were added
+# as crash theories. The bisection proved the crash was the runtime head
+# component and that cleanup without these steps is stable -- and running them
+# on the ENGINE-spawned pawn's controller crashed the game the instant the
+# skill was cast. They are risk with no upside now. Off.
+EXTRA_TEARDOWN = False
+
+# Placement in the player's own frame, measured from that same live TPS dump:
+# clone1 (forward=285.8, right=202.1), clone2 (forward=287.7, right=-199.3).
+SPAWN_OFFSET_FORWARD = 286.0
+SPAWN_OFFSET_RIGHT = 200.0
+CLONE_SIDES = (1.0, -1.0)  # right, left -- one clone per side
+
+# UE3 EPhysics. Clones are spawned a little off the ground in PHYS_Falling and
+# allowed to drop, which is what real Digi-Jacks do (they appear slightly
+# elevated and fall). Previously the clone copied the native pawn's own
+# Physics, which is PHYS_None now that CharClass_DeathTrap is configured as a
+# turret -- PHYS_None means no gravity at all, so whatever height a clone
+# spawned at is where it stayed, hanging in the air.
+PHYS_NONE = 0
+PHYS_FALLING = 2
+
+# How far above/below a candidate spot to look for real floor. Clones are
+# PLACED on the ground rather than dropped onto it: SetPhysics(PHYS_FALLING)
+# was confirmed to do nothing (logged "physics 0 -> 0"), because bIsTurret on
+# CharClass_DeathTrap pins the pawn at PHYS_None -- which is also exactly what
+# keeps it from wandering, so it is not worth undoing. A pawn that cannot fall
+# has to be put down accurately instead.
+GROUND_TRACE_UP = 200.0
+GROUND_TRACE_DOWN = 2000.0
+
+# The native pawn takes the first side (see _apply_native_spawn_offset, which
+# now writes that placement at runtime); ours fill whatever is left over.
+NATIVE_SIDE = CLONE_SIDES[0]
+
+# The real, persistent DeathTrap pawn ARCHETYPE -- the same object BL2's own
+# PopulationFactoryBalancedAIPawn spawns from. Critically it is NOT the class
+# default object (which has no CylinderComponent, and produced clones that
+# fell straight through the world) and NOT a live pawn (which gets destroyed).
+# Being permanent is the whole point: it is what makes a respawn possible
+# after every clone in the world is already gone, which is exactly the state
+# the leash used to leave us in.
+NATIVE_PAWN_ARCHETYPE_PATHS = (
+    "GD_Doppelganger_DeathTrap.Character.Pawn_DeathTrap",
+    "GD_Tulip_DeathTrap.Character.Pawn_DeathTrap",
+)
+
+# Retire the engine-spawned pawn immediately and run BOTH Digi-Jacks ourselves.
+#
+# The native pawn has been the source of every remaining difference between the
+# two clones: it lands wherever the skill's behavior graph decides, it is fully
+# initialized with Deathtrap's AnimTree before we can touch it, and it never
+# goes through the spawn path that produces a correct clone. Its placement in
+# particular is not reachable from data -- Behavior_SpawnFromPopulationSystem_8's
+# SpawnLocOffset is PROVEN to be an output (after a cast it read back
+# (-199.478, -103.715), the same magnitude as the pawn's actual offset to one
+# decimal place), and the Default behavior sequence computes the real spot from
+# a BVAR_DirectionVector fed through BVAR_BinaryMath nodes whose values are not
+# reachable through the SDK.
+#
+# So don't fight it. We can already spawn from the permanent Pawn_DeathTrap
+# archetype, and DeathtrapActionSkill only ever cares that its slot is empty
+# (it deactivates on "DeathTrap != none && IsDead()", which an empty slot never
+# satisfies). Cache what we need off the native pawn on the tick it appears,
+# retire it, and spawn every clone through the one code path we control.
+# A/B TEST: back to keeping the engine-spawned pawn. Retiring it immediately
+# landed in the same window as the renames, and it leaves the skill's
+# DeathTrap slot NULL for the whole duration -- a state vanilla never reaches
+# at skill end (the pawn is either alive or dead-but-referenced). If the
+# native end-of-skill code touches that slot unguarded, that is a crash a
+# frame or two after the skill ends, which is exactly where every one has
+# landed. This test keeps a real pawn in the slot right through to the end.
+USE_NATIVE_PAWN = False
+
+# And do not retire it early on decay/leash for this test, so the slot is
+# still populated when the skill ends.
+NATIVE_RETIRE_ON_DECAY = True
+
+# Fallback only -- the real value is read live from the controller's own
+# GetActionSkillDuration(), which reports 40.0.
+ACTION_SKILL_DURATION_FALLBACK = 40.0
+
+# --- data shared with Gaige -----------------------------------------------
+# Jack is a rework of Gaige: he shares her PlayerClassDefinition template, her
+# skill tree, and every GD_Tulip_DeathTrap definition. Anything edited in the
+# .upk to make Digi-Jacks behave therefore changes Gaige's real Deathtrap too
+# -- confirmed in-game. These are the Deathtrap-side changes, moved out of the
+# .upk and applied here instead: set while OUR skill runs, restored the moment
+# it ends, so a Gaige save never sees them.
+#
+# NOTE: this only helps once the equivalent edits are removed from
+# CharClass_DeathTrap in the .upk. While they are still baked in there, the
+# "vanilla" values captured below are the already-modified ones and restoring
+# is a no-op.
+# Candidate paths, most-specific first. Renaming the shadowed GD_Tulip_*
+# packages inside our own .upk is what stops Jack's edits reaching a real Gaige
+# save -- but which packages ended up renamed, and to what, is a decision made
+# in UPK Explorer rather than here. So every lookup tries the Doppelganger-owned
+# name first and falls back to Gaige's original, and logs which one answered.
+# That keeps the mod working before, during and after the renames, and the log
+# line doubles as a record of what the file actually contains.
+DEATHTRAP_AICLASS_PATHS = (
+    "GD_Doppelganger_DeathTrap.Character.CharClass_DeathTrap",
+    "GD_Tulip_DeathTrap.Character.CharClass_DeathTrap",
+)
+PAWN_BALANCE_PATHS = (
+    "GD_Doppelganger_Balance_SkillActors.DeathTrap.Pawn_Balance_DeathTrap",
+    "GD_Tulip_Balance_SkillActors.DeathTrap.Pawn_Balance_DeathTrap",
+)
+DIGIJACK_DISPLAY_NAME = "Digi-Jack"
+
+# What makes a Deathtrap hold still and act like a Digi-Jack. Mirrors TPS's own
+# CharClass_DigiJack, which really is configured as a turret with its movement
+# speeds zeroed.
+# Values from a line-by-line diff of a LIVE TPS Digi-Jack against a live BL2
+# clone (tpsclone vs doppelclone): of ~60 movement properties the two matched
+# on everything -- Physics=12 NavMeshWalking, bSimulateGravity, MaxStepHeight,
+# WalkableFloorZ, GroundSpeed=0, JumpZ=0 -- except AirSpeed (TPS 440, ours 0)
+# and AccelRate (TPS 2048, ours 4000). AirSpeed was zeroed here by me; a pawn
+# with no air speed that steps off the navmesh has nowhere to go, which fits
+# the hanging. So this now mirrors TPS exactly rather than guessing.
+TURRET_OVERRIDES = {
+    "bIsTurret": False,   # BL2 pins PHYS_None with it on; TPS's engine does not
+    # The fall. tpsfallwatch vs doppelfallwatch (2026-09-10): a TPS clone
+    # appears in PHYS_Falling (2), its velocity ramps to -716 u/s, it drops
+    # ~350 units in a second and Landed() puts it into NavMeshWalking. Ours
+    # is NavMeshWalking (12) from its first frame, velocity 0, and slides down
+    # at a constant ~120 u/s -- the navmesh Z-smoothing, not gravity. The one
+    # class-level difference: CharClass_DigiJack.Physics = 0 (unspecified),
+    # CharClass_DeathTrap.Physics = 12. That forced value is what every
+    # SetPhysics(PHYS_Falling) has been reading back as 12 (and as 0 while
+    # bIsTurret pinned PHYS_None). Unspecified lets the pawn start Falling.
+    "Physics": 0,
+    "GroundSpeed": 0.0,
+    "AirSpeed": 440.0,
+    "AccelRate": 2048.0,
+    "JumpZ": 0.0,
+    "WalkingPct": 0.0,
+    "SprintingPct": 0.0,
+}
+_saved_aiclass_values: dict | None = None
+_saved_display_name: str | None = None
+
+# --- clone appearance -----------------------------------------------------
+# Step one of making the clones actually be Digi-Jacks instead of Deathtraps.
+# Deliberately a RUNTIME reskin of the pawn that already spawns, not a new
+# pawn archetype: every asset it needs (Jack's body mesh, his material) is
+# already imported into the mod's own UPK for the PLAYER's mesh swap, so this
+# needs no new import and no .upk round-trip to test.
+#
+# Jack's player pawn archetype is Gaige's own Pawn_Mechromancer with its mesh
+# repointed at the imported Doppelganger body inside the mod package -- see
+# characterslot.py, which uses exactly this pair of objects and the same
+# SetSkeletalMesh/SetMaterial + detach/reattach recipe (a plain property write
+# does not mark the render state dirty; a full detach/reattach is what finally
+# made the player swap show up).
+APPLY_DIGIJACK_LOOK = True
+JACK_PAWN_ARCHETYPE_PATH = "GD_Doppelganger_Streaming.Pawn_Mechromancer"
+JACK_BODY_MATERIAL_PATH = "Quince_Char_Doppelganger.Materials.Mati_Doppelganger_Body"
+
+# --- the real Digi-Jack recipe --------------------------------------------
+# Read straight off a LIVE clone in TPS (`tpsclone` while the skill runs), so
+# this is what a real Digi-Jack is, not what a package file implies:
+#
+#   body  SkeletalMesh      Char_Quince_Doppel.Mesh.Skel_Doppel_Body
+#         AnimTreeTemplate  GD_Quince_JackClone.Anims.AnimTree_DigiJack_Holo
+#         AnimSets          [Anim_JackClone_NPC.Anim_JackClone]
+#         PhysicsAsset      Char_Quince_Doppel.PhAT.Phat_Doppel
+#         Materials[0]      Quince_FX.Materials.MI_DigiJack_Body
+#         Translation Z     -90.99999      Scale 1.038
+#   head  SkeletalMesh      Char_Quince_Doppel.Mesh.Skel_Doppel_Head
+#         AnimTreeTemplate  (same holo tree)     AnimSets  []
+#         ParentAnimComponent -> the BODY component
+#         Materials[0]      Quince_FX.Materials.MI_DigiJack_Head
+#   lasers  two StaticMeshComponents, HJBD_WristLaser_Left/Right,
+#           Materials[0] Quince_FX.Materials.MI_DigiJackWristLasers
+#   collision  CollisionHeight 88, CollisionRadius 30
+#
+# Every path is resolved at runtime and simply skipped when the asset is not
+# in BL2 yet, so each import switches its own piece on with no code change.
+DIGIJACK_MESH_TRANSLATION_Z = -91.0
+DIGIJACK_MESH_SCALE = 1.038
+DIGIJACK_COLLISION_HEIGHT = 88.0
+DIGIJACK_COLLISION_RADIUS = 30.0
+
+DIGIJACK_ASSETS = {
+    # Imports keep whatever package UPK Explorer put them in, NOT the TPS
+    # original -- confirmed in the file: the head landed at
+    # Quince_Char_Doppelganger.Mesh.Skel_Doppel_Head, beside the body.
+    "body_mesh": ("SkeletalMesh", "Quince_Char_Doppelganger.Mesh.Skel_Doppelganger_Body"),
+    "head_mesh": ("SkeletalMesh", "Quince_Char_Doppelganger.Mesh.Skel_Doppel_Head"),
+    "anim_tree": ("WillowAnimTree", "GD_Quince_JackClone.Anims.AnimTree_DigiJack_Holo"),
+    "anim_set": ("AnimSet", "Anim_JackClone_NPC.Anim_JackClone"),
+    "physics_asset": ("PhysicsAsset", "Char_Quince_Doppel.PhAT.Phat_Doppel"),
+    "body_material": ("MaterialInstanceConstant", "Quince_FX.Materials.MI_DigiJack_Body"),
+    "head_material": ("MaterialInstanceConstant", "Quince_FX.Materials.MI_DigiJack_Head"),
+    "laser_material": ("MaterialInstanceConstant", "Quince_FX.Materials.MI_DigiJackWristLasers"),
+}
+_asset_cache: dict = {}
+_logged_asset_report = False
+
+# OFF for now, on purpose. Jack's body mesh will render in its bind pose
+# without a compatible AnimTree, which is a fine first milestone for a clone
+# that is meant to stand still anyway. The candidate here is the PLAYER anim
+# tree off the same archetype (already proven bone-compatible with this
+# skeleton, since the player wears it), but handing a player AnimTree to an
+# AI pawn is exactly the kind of thing that has crashed this project before,
+# so it gets its own test rather than riding along with the reskin.
+# The real long-term target is TPS's own AnimTree_DigiJack_Holo +
+# Anim_JackClone AnimSet, both of which live in Quince_Doppel_Streaming_SF.
+# Now ON. Leaving the pawn's original DeathTrap AnimTree/AnimSets in place is
+# not a neutral "no animation" state -- it actively drives Jack's skeleton
+# with Deathtrap's animation data, which is what bent the clones double in
+# testing. So there are only two sane options, and this picks which: copy the
+# player archetype's tree (bone-compatible with this skeleton, since the
+# player wears it), or clear the anim data entirely for a clean bind pose.
+COPY_JACK_ANIMTREE = True
+
+# OFF until the rest of the reskin is confirmed, then flip this on its own.
+# Jack's body mesh is headless -- TPS's Pawn_DigiJack carries the head as a
+# SEPARATE component (CustomSkeletalMeshComponent_130, Skel_Doppel_Head).
+# BodyClass can't supply it here: characterslot.py shows the player's head
+# arrives through the player-customization pipeline
+# (CD_Doppelganger_Head_Default), which an AI pawn never runs. So the head has
+# to be built and attached by hand -- the same construct_object + attach
+# pattern already proven on the wrist lasers, sourced from the live player
+# pawn, which is wearing the correct head right now.
+# ON now. Only the occasional clone ended up with a head via BodyClass
+# assembly, which is not something we control -- building the component
+# explicitly is the deterministic route.
+# BISECTION round 2: visuals half crashed, so it is reskin, head, or
+# BodyClass. Head off as the single variable -- it is a hand-built component
+# attached to a spawned pawn, the exact pattern this project has seen crash
+# the engine before. Stable -> the head is the fault; crash -> reskin/BodyClass.
+ATTACH_DIGIJACK_HEAD = False
+
+# The archetype now carries a HeadMesh (Pawn_DeathTrap.HeadMesh, a BL2-native
+# CustomSkeletalMeshComponent), and the engine instances it on every clone
+# with the right mesh and material -- but never attaches it, so it is not
+# rendered. TPS's WillowAIPawn does that itself at init; BL2's never had a
+# reason to. This is NOT the runtime-built head that crashed: that component
+# was constructed by us from the player's live head. This one is engine-made
+# and engine-owned; we only add the attach + parent calls the engine skipped.
+ATTACH_ARCHETYPE_HEAD = True
+
+# Real Digi-Jacks have no floating title over them in TPS -- they read as
+# ordinary NPCs, showing name and health only when you actually look at them.
+# The permanent nameplate is Deathtrap behaviour (so you can always find him),
+# and bHideInfoOnHud is what this mod has been explicitly setting to False to
+# keep it. Flip it.
+# False -- matching the live TPS Digi-Jack (bHideInfoOnHud = False there). This
+# flag governs the LOOK-AT name/health readout, not the floating tag; setting it
+# True is what removed the health bar. The floating tag is Behavior_ToggleNPCAlly
+# in the skill graph, which TPS's graph simply never calls.
+HIDE_CLONE_NAMEPLATE = False
+
+# The permanent floating tag is drawn from MasteredDisplayName, the pet name
+# format ("%s's %n" -> "<player>'s Digi-Jack") -- not from bHideInfoOnHud,
+# which is set True and changes nothing. Real Digi-Jacks read as ordinary
+# NPCs, so blank it; the look-at readout comes from elsewhere and should
+# survive. Set to None to restore Deathtrap's always-visible tag.
+# REVERTED to None (leave it alone). Blanking it did the opposite of what was
+# wanted: the floating tag stayed and the look-at name/health readout went
+# away, so this string feeds the readout, not the tag.
+CLONE_MASTERED_DISPLAY_NAME = None
+
+# The persistent floating marker is what BL2 draws over a PET, and PlayerMaster
+# (the owning controller) is what makes a pawn one -- it is the only remaining
+# property on the pawn that could govern it, with bHideInfoOnHud already True
+# and CurrentNameTag already None. PlayerMasterPRI is deliberately KEPT: that
+# is what TPS's own OzDoppelgangingActionSkill sets for ownership and damage
+# attribution, and it is a different field from the one the HUD keys off.
+# REVERTED. Clearing PlayerMaster removed only the "<player>'s" prefix from
+# the floating tag and killed the look-at name/health readout -- so it is not
+# the tag's switch, and the readout needs it. Whatever suppresses the tag on a
+# real Digi-Jack is something else, to be found by diffing a live TPS clone
+# against ours (tpsclone / doppelclone).
+CLEAR_PLAYER_MASTER = False
+
+# Suicide() routes a clone through the engine's real death pipeline -- death
+# animation, death behaviours and death audio. It existed only because nothing
+# else removed the floating nameplate; HIDE_CLONE_NAMEPLATE handles that now,
+# so the pipeline buys nothing and carries every risk inside it.
+USE_SUICIDE_ON_CLEANUP = False
+
+# DIAGNOSTIC. "hide" retires a clone without ever calling Destroy() -- it is
+# hidden, unpossessed, unregistered from allegiance, and simply left in the
+# world. Set to "destroy" for normal behaviour.
+#
+# The point is to partition the problem rather than guess again: four separate
+# cleanup fixes have not moved the crash, it always lands right after the
+# Destroy() calls, and the stack has no Python frames -- so the question worth
+# answering is whether destruction is involved at all. If "hide" is stable,
+# it is; if it still crashes, the cause is in the spawn setup and only shows
+# at teardown, and the next move is stripping the spawn path back.
+CLONE_RETIRE_MODE = "destroy"
+
+# Build clones from Gaige's untouched Pawn_DeathTrap instead of our renamed
+# copy. Their AIClass is assigned explicitly afterwards either way, so they
+# still behave as Digi-Jacks -- this only changes which archetype they are
+# stamped from, for ruling out damage done by the package rename.
+# ON for this test. Before the package renames the clones worked; after, they
+# crash at skill end. Building them from Gaige's UNTOUCHED archetype instead of
+# our renamed copy is the direct A/B: if this is stable, the renamed package is
+# the problem (most likely a reference the rename missed, still pointing into
+# GD_Tulip_DeathTrap and producing a pawn stitched from two packages).
+PREFER_VANILLA_ARCHETYPE = False
+
+_reskinned_pawns: set[str] = set()
+_dropped_pawns: set[str] = set()
+_head_counter = 0
+_dumped_spawn_behaviors = False
+_logged_deferred_time = False
+_logged_trace_shape = False
+_dumped_hud_flags = False
+_logged_archetype_head = False
+
+# Pawns waiting to be destroyed on a later tick. OnActionSkillEnded runs inside
+# the engine's own skill-teardown call stack, and destroying actors from there
+# crashed the game on skill end -- the same hazard this file already documents
+# for Destroy()/UnPossess() inside a native TakeDamage->Die() stack. Our own
+# logs all completed before the crash, so nothing we called failed; the damage
+# was done to the native code that resumed afterwards. Queue instead, and drain
+# from PlayerTick, which is our own stack and safe.
+_pending_cleanup: list[str] = []
+_initial_spawns = 0
+_hud_bar_enabled = False
+_hud_tick_failed = False
+_last_frame_delta = 0.0
+_spawn_failures = 0
+_cached_balance_fields: dict | None = None
+_dumped_name_state = False
+
+_active = False
+_pc: UObject | None = None
+_action_skill: UObject | None = None
+# Wall-clock timestamp (time.monotonic()) of the last lifecycle tick, not an
+# accumulated DeltaTime sum -- confirmed in-game that decay was running
+# roughly twice as fast as the intended rate. BL2 runs as a listen-server
+# internally even offline; if WillowPlayerController:PlayerTick ever fires
+# more than once per real frame, summing args.DeltaTime across those calls
+# would reach TICK_INTERVAL twice as fast as real time actually elapsed.
+# Gating on an actual timestamp sidesteps that regardless of cause.
+_last_tick_time: float | None = None
+_last_decay_apply_time: float | None = None
+_last_spawn_attempt_time: float | None = None
+# Wall-clock timestamp (time.monotonic()) of when the skill started, used to
+# gate the second clone's spawn delay -- replaces a per-tick accumulator for
+# the same reason as _last_tick_time above.
+_started_time: float | None = None
+
+# Our own Python-managed clones: {"pawn": UObject, "side": float} per entry,
+# so a replacement respawns on the same side its predecessor held. Replaces
+# the old single _second_clone slot -- now that the native pawn's death no
+# longer ends the skill, we have to be able to own BOTH clones.
+# Entries are {"path": str, "side": float} -- a PATH, never a live reference.
+#
+# Holding UObject references across frames is what has been crashing the game.
+# A clone can stop existing between our ticks (killed by an enemy, cleaned up
+# by the engine, garbage collected), and a stale pointer looks fine right up
+# until something reads a property off it -- at which point the crash lands
+# inside pyunrealsdk's own property conversion, exactly as the last crash stack
+# shows (_cast_to_ffield / _enum_as_py_enum under PyEval_EvalFrameDefault). No
+# try/except can catch that; it is a hard native fault, which is also why every
+# run logged zero Python errors and died anyway.
+#
+# Resolving by path each time we need the pawn fixes it at the root: the object
+# lookup fails cleanly once the object is gone, instead of handing back memory
+# that used to be a pawn.
+_clones: list[dict] = []
+_dumped_next_tick_physics = 0  # ticks of physics-trajectory logging remaining
+
+# Duration state. The controller reports a real GetActionSkillDuration() of
+# 40.0 while its ActionSkillTime sits at -1.0 and every entry in
+# ActionSkillTimers is stopped (bIsRunning=False, Delay=0, EventTime=0) -- the
+# duration VALUE exists, nothing is counting it down. That is a single root
+# cause for both the missing HUD bar and the skill running forever, so drive
+# it from here instead of hoping the native timers start.
+_skill_duration: float | None = None
+_duration_expired = False
+_set_action_skill_time_failed = False
+_skill_has_deathtrap = False
+# Facing at the moment the skill was cast. Placement has to use this rather
+# than a live read, because the native pawn is repositioned a tick or two
+# later, by which point the player may have turned.
+_cast_yaw: float | None = None
+_repositioned_native = False
+_cached_archetype: UObject | None = None
+_archetype_lookup_failed = False
+
+# Cached once from the live native DeathTrap pawn -- see module docstring.
+_cached_mesh_component: UObject | None = None
+_cached_max_health: float | None = None
+_cached_pool_manager: UObject | None = None
+_cached_ai_class: UObject | None = None
+_cached_collision_values: dict | None = None
+_cached_actor_class: UObject | None = None
+
+# Incremented every _get_mesh_template() call -- see that function for why.
+_template_counter = 0
+
+# --- TEMPORARY diagnostics, remove once the lifecycle is confirmed working ---
+_DEBUG = False
+_heartbeat_accum = 0.0
+_started_call_count = 0
+_dumped_reference_turret = False
+_dumped_health_pool = False
+# -------------------------------------------------------------------------
+
+
+def _distance(a: WrappedStruct, b: WrappedStruct) -> float:
+    return math.sqrt((a.X - b.X) ** 2 + (a.Y - b.Y) ** 2 + (a.Z - b.Z) ** 2)
+
+
+@hook("WillowGame.ActionSkill:OnActionSkillStarted")
+def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    global _active, _pc, _action_skill, _started_call_count
+    global _started_time, _last_decay_apply_time
+    global _last_spawn_attempt_time
+    global _skill_duration, _duration_expired, _skill_has_deathtrap
+    global _cast_yaw, _repositioned_native
+    # Hard gate: everything this file does is scoped to our own character.
+    # Without this, every hook here also drove a real Gaige save's Deathtrap.
+    if not is_doppelganger(args.TheController):
+        if _active:
+            _restore_shared_data()
+        _active = False
+        return
+
+    was_active = _active
+    _active = True
+    _last_decay_apply_time = None
+    _last_spawn_attempt_time = None
+    # obj.MyWillowPC reads back None here -- likely only gets populated inside
+    # super.OnActionSkillStarted()'s own native body, which hasn't run yet at
+    # PRE-hook time. The controller is already handed to us directly as a
+    # function argument though, so use that instead.
+    _pc = args.TheController
+    _action_skill = obj
+    _started_time = time.monotonic()
+
+    # Defensive: OnActionSkillEnded should always have cleared this already,
+    # but if a fresh activation somehow starts with a stale clone still
+    # tracked, clean it up rather than silently losing the reference and
+    # leaking a live pawn in the world.
+    _cleanup_all_clones("stale clones left over from a previous activation")
+
+    # Only DeathtrapActionSkill has a DeathTrap slot. Resolve that once here
+    # rather than in the per-frame tick hook, which would otherwise eat an
+    # AttributeError every frame for any other character's action skill.
+    try:
+        obj.DeathTrap
+        _skill_has_deathtrap = True
+    except Exception:
+        _skill_has_deathtrap = False
+
+    # Take over the duration ourselves (see _drive_duration).
+    _duration_expired = False
+    _skill_duration = None
+    try:
+        duration = _pc.GetActionSkillDuration()
+        if duration is not None and duration > 0:
+            _skill_duration = duration
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] GetActionSkillDuration() failed:\n{traceback.format_exc()}")
+    # The no-arg SetActionSkillTime() is presumably how the engine primes
+    # ActionSkillTime from the skill's duration; it has never run for this
+    # skill (the value sits at -1.0), so give it one chance to do its job
+    # before we start writing the property by hand.
+    try:
+        _pc.SetActionSkillTime()
+        unrealsdk.logging.info(f"[DoppelgangerImport] SetActionSkillTime() -> ActionSkillTime={_pc.ActionSkillTime}")
+    except Exception:
+        unrealsdk.logging.info(f"[DoppelgangerImport] SetActionSkillTime() (no args) rejected: {traceback.format_exc(limit=0).strip()}")
+
+    unrealsdk.logging.info(
+        f"[DoppelgangerImport] skill started: duration={_skill_duration} "
+        f"(fallback {ACTION_SKILL_DURATION_FALLBACK}), has_deathtrap={_skill_has_deathtrap}"
+    )
+
+    if not SKIP_STATE:
+        _apply_shared_data()
+
+    global _logged_deferred_time
+    _logged_deferred_time = False
+    _repositioned_native = False
+    global _initial_spawns, _hud_bar_enabled, _hud_tick_failed
+    _initial_spawns = 0
+    _hud_bar_enabled = False
+    _hud_tick_failed = False
+    _cast_yaw = None
+    try:
+        _cast_yaw = _pc.Rotation.Yaw if _pc.Rotation is not None else _pc.Pawn.Rotation.Yaw
+    except Exception:
+        _cast_yaw = None
+
+    # Place the native pawn. Previously this was a UPK edit that had to be
+    # re-swapped by hand every iteration; SpawnLocOffset turns out to be
+    # writable live, which both removes that round-trip and settles the
+    # question of whether the field is read at all -- zeroing it in the file
+    # visibly moved the native pawn from in front of the player to behind
+    # them, so it IS an input, just one the engine also overwrites afterwards
+    # (which is why reading it back later looked like it had been ignored).
+    _apply_native_spawn_offset()
+
+    if _DEBUG:
+        _started_call_count += 1
+        unrealsdk.logging.info(
+            f"[DoppelgangerImport] OnActionSkillStarted call #{_started_call_count} "
+            f"(was_active={was_active}, skill={obj}, class={obj.Class.Name})"
+        )
+
+
+@hook("WillowGame.ActionSkill:OnActionSkillEnded")
+def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    global _active, _action_skill
+    global _cached_mesh_component, _cached_ai_class, _cached_actor_class, _cached_pool_manager
+    if not _active:
+        # Not our skill -- e.g. a real Gaige save's Deathtrap ending. Touching
+        # anything here would clean up pawns we never spawned.
+        return
+    _active = False
+    _action_skill = None
+    _restore_shared_data()
+
+    # Mirror of the enable in _drive_duration: take the bar down through the
+    # same native switch. Harmless if the engine already did it.
+    if _hud_bar_enabled and _pc is not None:
+        try:
+            if _pc.Pawn is not None:
+                _pc.Pawn.NotifyHUDOfEnableActionSkill(Skill=obj, bEnable=False)
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] NotifyHUDOfEnableActionSkill(False) failed: " + traceback.format_exc())
+
+    # Single source of truth for cleaning up our own clone, regardless of why
+    # the skill ended -- natural duration expiry, the player releasing it
+    # early, or DeathtrapActionSkill's own OnActionSkillTick deactivating the
+    # skill early because the native DeathTrap pawn died in combat (see
+    # module docstring). Full hide+destroy via _cleanup_pawn() --
+    # confirmed in-game that a plain bHidden=True alone left a permanent,
+    # undestroyed pawn that crashed the next activation's spawn attempt.
+    _queue_cleanup_all("skill ended")
+    _reskinned_pawns.clear()
+    _dropped_pawns.clear()
+
+    # The NATIVE pawn needs cleaning up here too. Vanilla Deathtrap despawns
+    # itself on skill end, but ours is now configured as a stationary turret
+    # (bIsTurret, PHYS_None) and was observed surviving the skill ending --
+    # one clone just stood there permanently. Read DeathTrap off the skill
+    # object passed into this hook, since _action_skill was cleared above.
+    try:
+        native = obj.DeathTrap
+    except Exception:
+        native = None
+    if native is not None:
+        unrealsdk.logging.info(f"[DoppelgangerImport] skill ended -- cleaning up native DeathTrap {native}")
+        _cleanup_pawn(native)
+        try:
+            obj.RemoveInstanceData("DeathTrap")
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] RemoveInstanceData on end failed:\n{traceback.format_exc()}")
+
+    # These cache the native DeathTrap's own Mesh/AIClass/actor-class/pool-
+    # manager OBJECTS (not plain values) once per session and were never
+    # invalidated -- fine as long as that DeathTrap pawn stuck around
+    # forever, but now that it also decays to a real death (see below), the
+    # pawn those references point to can be destroyed by the time the next
+    # activation reuses them as a construct_object() template. Confirmed
+    # in-game: crashed the second activation's clone spawn. Reset them here
+    # so every activation re-caches fresh from whatever DeathTrap is
+    # currently live. _cached_collision_values is deliberately NOT reset --
+    # it's plain scalar values (no object reference), safe to keep forever.
+    _cached_mesh_component = None
+    _cached_ai_class = None
+    _cached_actor_class = None
+    _cached_pool_manager = None
+
+
+@hook("WillowGame.WillowPlayerController:PlayerTick")
+def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    global _last_tick_time, _heartbeat_accum, _active, _pc, _action_skill
+    global _cached_mesh_component, _cached_max_health, _cached_pool_manager, _cached_ai_class, _cached_actor_class
+    global _cached_collision_values
+    global _dumped_reference_turret, _dumped_health_pool
+    global _duration_expired, _skill_duration
+
+    # Confirmed via an actual crash dump (from the old Scorpio-based version
+    # of this file): this hook keeps firing even at the main menu, and if the
+    # action skill was still active when the player quit to menu, stale
+    # cached references crashed the engine natively when later touched.
+    # obj is always fresh/valid for the current call -- use it, not anything
+    # cached, to detect "not really in gameplay right now" and clear all
+    # tracked/cached state before it can be touched by anything below.
+    # Drain first, and before the _active check -- the queue is filled by
+    # OnActionSkillEnded, which has already set _active False by the time we
+    # get here.
+    if _pending_cleanup:
+        try:
+            _drain_pending_cleanup()
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] drain failed:\n{traceback.format_exc()}")
+
+    if obj.Pawn is None:
+        if _active or _pc is not None or _action_skill is not None:
+            if _DEBUG:
+                unrealsdk.logging.info(
+                    "[DoppelgangerImport] obj.Pawn is None (not in real gameplay, e.g. main menu) "
+                    "-- resetting all tracked/cached state"
+                )
+            _active = False
+            _pc = None
+            _action_skill = None
+            _last_tick_time = None
+            _clones.clear()
+            _duration_expired = False
+            _skill_duration = None
+            _cached_mesh_component = None
+            _cached_max_health = None
+            _cached_pool_manager = None
+            _cached_ai_class = None
+            _cached_actor_class = None
+            _cached_collision_values = None
+            _dumped_reference_turret = False
+            _dumped_health_pool = False
+        return
+
+    if _DEBUG:
+        _heartbeat_accum += args.DeltaTime
+        if _heartbeat_accum >= 3.0:
+            _heartbeat_accum = 0.0
+            unrealsdk.logging.info(
+                f"[DoppelgangerImport] heartbeat: PlayerTick firing, _active={_active}, "
+                f"DeltaTime={args.DeltaTime}, _pc={_pc}, _action_skill={_action_skill}"
+            )
+
+    if not _active or _pc is None:
+        return
+    # Note: deliberately not checking `obj == _pc` here -- that comparison
+    # came back False even for what should be the same WillowPlayerController
+    # (see README). Singleplayer only has one real ticking player controller
+    # anyway, so this isn't needed.
+    now = time.monotonic()
+    if _last_tick_time is not None and now - _last_tick_time < TICK_INTERVAL:
+        return
+    _last_tick_time = now
+    try:
+        _tick_lifecycle()
+    except Exception:
+        # Hook callback exceptions appear to be swallowed silently by the
+        # dispatcher with no console output -- surface them explicitly.
+        unrealsdk.logging.error(f"[DoppelgangerImport] _tick_lifecycle() crashed:\n{traceback.format_exc()}")
+
+
+def _dump_reference_turret(turret: UObject) -> None:
+    """
+    One-time diagnostic: capture everything needed to replicate a
+    natively-spawned pawn's setup. Kept from the original Scorpio-based
+    version -- generic, not Scorpio-specific, just gated behind _DEBUG.
+    """
+    unrealsdk.logging.info(f"[DoppelgangerImport] === reference turret dump: {turret} ===")
+    for label, getter in (
+        ("Controller", lambda: turret.Controller),
+        ("Controller.Class", lambda: turret.Controller.Class),
+        ("AIClass", lambda: turret.AIClass),
+        ("Mesh", lambda: turret.Mesh),
+        ("Location", lambda: turret.Location),
+        ("Rotation", lambda: turret.Rotation),
+        ("PlayerMasterPRI", lambda: turret.PlayerMasterPRI),
+        ("Class.ClassDefaultObject.AIClass", lambda: turret.Class.ClassDefaultObject.AIClass),
+    ):
+        try:
+            unrealsdk.logging.info(f"[DoppelgangerImport]   {label} = {getter()}")
+        except Exception as e:  # noqa: BLE001 -- diagnostic only, want to see all of them
+            unrealsdk.logging.info(f"[DoppelgangerImport]   {label} -- failed: {e!r}")
+    unrealsdk.logging.info("[DoppelgangerImport] === end reference turret dump ===")
+
+
+def _cache_reference_values_if_needed(skill: UObject) -> None:
+    """
+    Grabs the real native Actor class, a real SkeletalMeshComponent, AIClass,
+    health-pool manager, and a real (non-default) max health value from the
+    live native DeathTrap pawn, once each. Caching the component object
+    itself (not just the asset) since a bare CDO-templated Spawn() produces
+    no Mesh component at all to assign an asset onto; caching AIClass rather
+    than hardcoding it, since it's None on the class default object and must
+    be copied from a live instance; caching max health since a freshly
+    Spawn()'d pawn's default (~100) is wildly smaller than a native-spawned
+    pawn's scaled value (millions), confirmed in-game with the old
+    Scorpio-based version.
+
+    Caching c.Class (the real DeathTrap actor class) rather than hardcoding
+    "DeployableTurretActor" (a leftover from the old Scorpio-based version,
+    which was correct there since Axton's turret really is that class) is
+    the important one here -- DeathTrap's real native class is something
+    else entirely, and spawning a DeployableTurretActor body with a
+    DeathTrap AIClass grafted on produced a pawn that "succeeded" through
+    every setup call but never actually showed up as a working pet in-game
+    (confirmed: only the one real native DeathTrap was ever visible).
+    """
+    global _cached_mesh_component, _cached_max_health, _cached_pool_manager
+    global _cached_ai_class, _cached_actor_class, _cached_collision_values, _dumped_health_pool
+    c = skill.DeathTrap
+    if c is None:
+        return
+
+    # Reskin the native pawn as well, before anything is cached off it -- so
+    # the cached mesh component carries Jack rather than Deathtrap too.
+    _apply_digijack_look(c)
+    _hide_nameplate(c)
+    _dump_spawn_behaviors()
+    if USE_NATIVE_PAWN:
+        _reposition_native(c)
+    _capture_balance_state(c)
+    try:
+        if c.Name not in _dropped_pawns:
+            _dropped_pawns.add(c.Name)
+            _drop_pawn(c)
+    except Exception:
+        pass
+
+    if _cached_actor_class is None and c.Class is not None:
+        _cached_actor_class = c.Class
+        unrealsdk.logging.info(f"[DoppelgangerImport] cached reference actor class: {_cached_actor_class}")
+
+    # Deliberately caching plain scalar VALUES read off the live
+    # CylinderComponent, never the component object itself as a construction
+    # template -- confirmed in-game the real DeathTrap's own skill lost its
+    # duration bar and ran forever right after this code started using the
+    # live component as a construct_object() template. Matches this file's
+    # own established danger pattern: using a LIVE object as a
+    # construct_object()/Spawn() template has previously had side effects on
+    # the original (a live pawn used as Spawn()'s template had its health
+    # zeroed). Merely reading properties off a live object is a different,
+    # already-safe operation used elsewhere in this same function
+    # (GetMaxHealth(), HealthPool.PoolManager) -- only the earlier
+    # template-construction use was the risk, not reading values from it.
+    # (The class default object has no CylinderComponent at all here, so
+    # that alternative source isn't available either.)
+    if _cached_collision_values is None and c.CylinderComponent is not None:
+        cc = c.CylinderComponent
+        _cached_collision_values = {
+            "CollisionHeight": cc.CollisionHeight,
+            "CollisionRadius": cc.CollisionRadius,
+            "CollideActors": cc.CollideActors,
+            "BlockActors": cc.BlockActors,
+            "BlockRigidBody": cc.BlockRigidBody,
+        }
+        unrealsdk.logging.info(f"[DoppelgangerImport] cached reference collision values: {_cached_collision_values}")
+
+    if _cached_mesh_component is None and c.Mesh is not None:
+        _cached_mesh_component = c.Mesh
+        unrealsdk.logging.info(f"[DoppelgangerImport] cached reference mesh component: {_cached_mesh_component}")
+
+    if _cached_ai_class is None and c.AIClass is not None:
+        _cached_ai_class = c.AIClass
+        unrealsdk.logging.info(f"[DoppelgangerImport] cached reference AIClass: {_cached_ai_class}")
+
+    if _cached_pool_manager is None:
+        try:
+            manager = c.HealthPool.PoolManager
+            if manager is not None:
+                _cached_pool_manager = manager
+                unrealsdk.logging.info(f"[DoppelgangerImport] cached reference pool manager: {_cached_pool_manager}")
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.info(f"[DoppelgangerImport] reading HealthPool.PoolManager failed: {e!r}")
+
+    if _cached_max_health is None:
+        max_health = c.GetMaxHealth()
+        if max_health > 1000:  # arbitrary threshold well above any Spawn() default, well below native scale
+            _cached_max_health = max_health
+            unrealsdk.logging.info(f"[DoppelgangerImport] cached reference max health: {_cached_max_health}")
+
+    if _DEBUG and not _dumped_health_pool:
+        _dumped_health_pool = True
+        try:
+            pool = c.HealthPool
+            unrealsdk.logging.info(f"[DoppelgangerImport] reference HealthPool = {pool!r} (type={type(pool)})")
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.info(f"[DoppelgangerImport] reading HealthPool failed: {e!r}")
+
+
+def _get_mesh_template(turret_class: UObject, player: UObject) -> UObject | None:
+    """
+    Builds a fresh throwaway instance of turret_class (the cached real
+    DeathTrap actor class) via construct_object() for every spawn. Never
+    Spawn()'d, so never possessed/ticked/registered with the level --
+    purely to carry a real Mesh component for use as a real Spawn() call's
+    ActorTemplate.
+
+    Deliberately mesh-only, nothing else: calling
+    SetHealthResourcePoolDefinition() on a template built this way hard
+    crashed the engine (see README) -- that function likely assumes actor
+    initialization state a construct_object()-only instance never receives.
+    All further pawn setup (AIClass, health, controller, allegiance) happens
+    on the LIVE pawn after Spawn(), never here.
+    """
+    if _cached_mesh_component is None:
+        return None
+
+    # Unique name every call -- the holder built here is never Spawn()'d or
+    # destroyed, so a fixed name ("DigiJackMeshTemplate") would collide with
+    # the leftover from any earlier activation still sitting under the same
+    # outer (player) this session. Confirmed in-game: the mechanic worked on
+    # a fresh session's first activation, then hard-crashed on a second
+    # activation later the same session -- exactly the pattern a
+    # StaticConstructObject name collision would produce.
+    global _template_counter
+    _template_counter += 1
+    suffix = _template_counter
+
+    try:
+        holder = unrealsdk.construct_object(
+            turret_class, player, f"DigiJackMeshTemplate_{suffix}", 0, turret_class.ClassDefaultObject
+        )
+        new_mesh = unrealsdk.construct_object("SkeletalMeshComponent", holder, f"Mesh_{suffix}", 0, _cached_mesh_component)
+        holder.Mesh = new_mesh
+        unrealsdk.logging.info(f"[DoppelgangerImport] built mesh template holder: {holder} (Mesh={holder.Mesh})")
+        return holder
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] building mesh template failed:\n{traceback.format_exc()}")
+        return None
+
+
+def _dump_physics_state(pawn: UObject, label: str) -> None:
+    """
+    Diagnostic: compare the custom clone's physics/collision/base state
+    against the real native DeathTrap's, to find out why the clone
+    consistently free-falls ~3100-3200 units within a second of spawning
+    while the native one stays put. Each piece wrapped individually so one
+    missing/unreadable property doesn't lose the rest.
+    """
+    for prop_label, getter in (
+        ("Physics", lambda: pawn.Physics),
+        ("Base", lambda: pawn.Base),
+        ("Location", lambda: pawn.Location),
+        ("Velocity", lambda: pawn.Velocity),
+        ("bHidden", lambda: pawn.bHidden),
+        ("DrawScale", lambda: pawn.DrawScale),
+        ("Mesh.HiddenGame", lambda: pawn.Mesh.HiddenGame),
+        ("CylinderComponent", lambda: pawn.CylinderComponent),
+        ("CylinderComponent.CollisionHeight", lambda: pawn.CylinderComponent.CollisionHeight),
+        ("CylinderComponent.CollisionRadius", lambda: pawn.CylinderComponent.CollisionRadius),
+        ("CylinderComponent.CollideActors", lambda: pawn.CylinderComponent.CollideActors),
+        ("CylinderComponent.BlockActors", lambda: pawn.CylinderComponent.BlockActors),
+        ("CylinderComponent.BlockRigidBody", lambda: pawn.CylinderComponent.BlockRigidBody),
+        ("bCollideWorld", lambda: pawn.bCollideWorld),
+        ("bBlockActors", lambda: pawn.bBlockActors),
+        ("bPathColliding", lambda: pawn.bPathColliding),
+        ("bCollideActors", lambda: pawn.bCollideActors),
+    ):
+        try:
+            unrealsdk.logging.info(f"[DoppelgangerImport]   [{label}] {prop_label} = {getter()}")
+        except Exception as e:  # noqa: BLE001 -- diagnostic only, want to see all of them
+            unrealsdk.logging.info(f"[DoppelgangerImport]   [{label}] {prop_label} -- failed: {e!r}")
+
+
+def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject | None:
+    """
+    Custom spawn path for our own second Digi-Jack -- DeathtrapActionSkill
+    has no native repeatable spawn function to piggyback on (see module
+    docstring), so this always goes through construct_object()/Spawn()
+    directly, never a native throw/deploy call.
+
+    Sequence matches the documented native WillowMind.Possess() order
+    (researched earlier this project, proven safe for Scorpio's refill
+    clones): AIClass, UpdatePlayerMaster(), SpawnDefaultController(),
+    InitializeBehaviorProviders(), PostSpawn(), in that order. Two things
+    confirmed unsafe with earlier approaches, still avoided here: using a
+    LIVE pawn as Spawn()'s ActorTemplate (kills/zeroes its health as a side
+    effect), and attaching a component to an already-spawned pawn (hard
+    crashed the engine) -- template is a never-Spawn()'d holder built via
+    construct_object() only.
+    """
+    if _pc is None or _pc.Pawn is None:
+        return None
+
+    # Everything needed to build a clone now has two sources: values cached
+    # off a live native pawn (preferred, proven), and the permanent
+    # Pawn_DeathTrap archetype (the fallback that makes respawning possible
+    # once no live pawn is left to copy from -- previously this function
+    # simply bailed in that state, which is why leashing both clones ended in
+    # a permanently empty world for the rest of the skill).
+    archetype = _get_pawn_archetype()
+    ai_class = _cached_ai_class
+    turret_class = _cached_actor_class
+    if archetype is not None:
+        if ai_class is None:
+            ai_class = archetype.AIClass
+        if turret_class is None:
+            turret_class = archetype.Class
+    if ai_class is None or turret_class is None:
+        unrealsdk.logging.info(
+            "[DoppelgangerImport] no AIClass/actor class from either a live pawn or the archetype "
+            "-- skipping clone spawn this attempt"
+        )
+        return None
+
+    player = _pc.Pawn
+    # player.Location is the *center* of the player's collision capsule, not
+    # their feet -- spawning at that exact Z put the clone floating roughly
+    # chest-height off the ground (confirmed in-game). Approximate the ground
+    # by subtracting the capsule's half-height, when readable.
+    try:
+        ground_z = player.Location.Z - player.CylinderComponent.CollisionHeight
+    except AttributeError:
+        ground_z = player.Location.Z - 44.0  # rough fallback guess, untested
+
+    # Real offset confirmed via a live diagnostic dump run directly inside
+    # TPS (reading the actual OzDoppelgangingActionSkill.JackClone/JackClone2
+    # positions relative to the player while the real skill was active, since
+    # no stored literal value for this exists anywhere in the file -- see
+    # module docstring). Both real clones spawn ~286 units in front of the
+    # player and ~200 units to each side (mirrored): clone1
+    # (forward=285.8, right=202.1), clone2 (forward=287.7, right=-199.3).
+    # We only manage one custom clone, so pick one side (left, i.e. negative
+    # right) arbitrarily -- there's no way to coordinate with wherever the
+    # native DeathTrap happens to land, since that placement stays entirely
+    # native/opaque.
+    #
+    # An earlier blind guess at a sideways offset (without this real data)
+    # spawned the clone in mid-air over a gap, since ground_z above is only
+    # validated at the player's own exact feet -- FindSpot() below re-
+    # validates the offset point properly, which that earlier attempt never
+    # had.
+    # Sign confirmed in-game: negative put the clone on the player's RIGHT,
+    # so positive is left. The native clone takes the right side (via
+    # Behavior_SpawnFromPopulationSystem_8's own SpawnLocOffset), so ours
+    # takes the left to mirror it like real Digi-Jacks.
+    # Use the CONTROLLER's rotation, not the pawn's. Confirmed in-game that
+    # pawn-relative placement came out world-fixed (clones always appeared on
+    # the same world side regardless of which way the player faced) -- a
+    # WillowPlayerPawn's own Rotation doesn't track view direction, the
+    # controller's does.
+    view_rot = _pc.Rotation if _pc.Rotation is not None else player.Rotation
+    (forward_x, forward_y), (right_x, right_y) = _forward_right(view_rot.Yaw)
+    unrealsdk.logging.info(
+        f"[DoppelgangerImport] spawn rotation: controller_yaw={view_rot.Yaw}, "
+        f"pawn_yaw={player.Rotation.Yaw}, side={side}"
+    )
+    lateral = SPAWN_OFFSET_RIGHT * side
+    candidate_loc = unrealsdk.make_struct(
+        "Vector",
+        X=player.Location.X + forward_x * SPAWN_OFFSET_FORWARD + right_x * lateral,
+        Y=player.Location.Y + forward_y * SPAWN_OFFSET_FORWARD + right_y * lateral,
+        Z=player.Location.Z,
+    )
+    # Wall/floor accommodation, the way TPS does it: the clone appears
+    # BETWEEN the player and any obstacle on the way to its spot. Measured
+    # with doppeltrace (2026-09-10): Trace() never reports a hit through the
+    # SDK, but FastTrace() does (False = blocked), FindSpot() genuinely nudges
+    # a point out of geometry, and Move()/SetLocation() on an already-spawned
+    # clone are refused outright -- so the spot has to be right BEFORE Spawn().
+    candidate_loc, swept = _place_clone(player, candidate_loc, collision_extent(archetype))
+
+    # Actor.FindSpot(Extent, out Location) is a standard, non-opaque UE3
+    # engine function (confirmed present in BL2's own WillowGame.upk, not
+    # something TPS-specific) -- searches near the given Location for clear
+    # space large enough for an actor of the given Extent (matching a
+    # CylinderComponent's radius/height) and adjusts Location in place if it
+    # finds one. Used here to get a properly validated spawn point instead
+    # of blindly trusting candidate_loc, falling back to it unchanged if
+    # FindSpot fails or behaves unexpectedly for any reason.
+    spawn_loc = candidate_loc
+    collision_values = _cached_collision_values
+    if collision_values is None and archetype is not None and archetype.CylinderComponent is not None:
+        cc = archetype.CylinderComponent
+        collision_values = {"CollisionRadius": cc.CollisionRadius, "CollisionHeight": cc.CollisionHeight}
+    # FindSpot is only a fallback now. It is a free-space SEARCH with no sense
+    # of direction: given a point at feet height it happily returned spots 85
+    # units DOWN and sideways (through thin terrain), which is the "spawned
+    # in the floor" report. The sweep above already yields a point proven
+    # clear by the same collision test, so only consult FindSpot when the
+    # sweep could not run at all.
+    if collision_values is not None and not swept:
+        try:
+            extent = unrealsdk.make_struct(
+                "Vector",
+                X=collision_values["CollisionRadius"],
+                Y=collision_values["CollisionRadius"],
+                Z=collision_values["CollisionHeight"],
+            )
+            # Confirmed in-game: this returns a (bool, Vector) tuple rather
+            # than mutating candidate_loc in place -- the real found
+            # location is the tuple's second element, not candidate_loc.
+            found, found_loc = player.FindSpot(extent, candidate_loc)
+            unrealsdk.logging.info(f"[DoppelgangerImport] FindSpot({extent}, {candidate_loc}) -> found={found}, Location={found_loc}")
+            if found:
+                spawn_loc = found_loc
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] FindSpot failed, falling back to candidate_loc:\n{traceback.format_exc()}")
+
+    # Using the LIVE reference DeathTrap itself as Spawn()'s ActorTemplate,
+    # instead of the mesh-only construct_object() holder used until now.
+    # Deliberately avoided earlier in this project (confirmed: a live actor
+    # used as a template has its own health zeroed as a side effect) -- but
+    # that's a side effect with an already-proven fix (restoring health via
+    # SetMaxHealth()/SetHealth() from a cached value, already done below for
+    # the new pawn regardless). A search of WillowGame.upk turned up no
+    # script-level spawn function for DeathTrap to call directly -- it's
+    # pure native C++ with no script hook -- so the only way left to get a
+    # MORE complete clone (correct level placement, working collision, not
+    # just a copied Mesh component) is a template with more to copy from.
+    # The "attaching a component to an already-spawned pawn crashes the
+    # engine" danger documented elsewhere in this file is a DIFFERENT
+    # operation (modifying a pawn that already exists) and doesn't apply to
+    # using an existing pawn as a template argument during a NEW Spawn()
+    # call.
+    template = reference_pawn
+    if template is None:
+        template = archetype
+    if template is None:
+        template = _get_mesh_template(turret_class, player) or turret_class.ClassDefaultObject
+    unrealsdk.logging.info(
+        f"[DoppelgangerImport] spawn template = {template} "
+        f"({'live native pawn' if template is reference_pawn else 'Pawn_DeathTrap archetype' if template is archetype else 'constructed fallback'})"
+    )
+    reference_health_before = None
+    if reference_pawn is not None:
+        try:
+            reference_health_before = (reference_pawn.GetHealth(), reference_pawn.GetMaxHealth())
+        except Exception:
+            reference_health_before = None
+
+    # Spawn() has no explicit "which level" parameter -- it uses the calling
+    # actor's own level context. Confirmed in-game: every custom clone so
+    # far fell straight through solid ground with correct gravity but zero
+    # collision response, completely independent of where/how high it was
+    # spawned -- consistent with it landing in a different level than the
+    # one holding the actual terrain collision (player.Spawn() previously
+    # used here; the player pawn's own outer showed a different level than
+    # the real native DeathTrap's). Spawning FROM the live reference
+    # DeathTrap instead, since it's already confirmed resident in the level
+    # that actually holds the terrain. (Confirmed in a prior test that just
+    # changing WHO calls Spawn() didn't change the resulting level on its
+    # own -- kept anyway since it's still correct to spawn from the actor
+    # that's actually resident where we want the clone to end up, and costs
+    # nothing.)
+    # bNoCollisionFail=True: confirmed in-game that Spawn() silently returns
+    # None (no exception at all) when the target location overlaps existing
+    # collision and this is False. Now that the template is a live pawn
+    # with a real collision extent (75 tall / 40 radius) instead of the old
+    # mesh-only holder with no meaningful collision at spawn-time, spawning
+    # exactly at the player's own location can genuinely fail that overlap
+    # check -- allow it anyway and let normal collision push-apart resolve
+    # the overlap afterward, same as reasoned about (but never actually
+    # needed) for the sideways-offset spawn point tried earlier.
+    spawner = reference_pawn if reference_pawn is not None else player
+    try:
+        new_pawn = spawner.Spawn(turret_class, None, "None", spawn_loc, player.Rotation, template, True)
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] Spawn() failed:\n{traceback.format_exc()}")
+        return None
+    if new_pawn is None:
+        unrealsdk.logging.info("[DoppelgangerImport] Spawn() returned None")
+        return None
+    unrealsdk.logging.info(f"[DoppelgangerImport] Spawn() succeeded: {new_pawn} (Mesh={new_pawn.Mesh})")
+
+    # (Reference health is restored at the very END of this function, not
+    # here -- see _restore_reference_health() call below for why.)
+
+    # Confirmed in-game: a Spawn() built from a construct_object()-only
+    # template comes back with CylinderComponent == None -- no collision
+    # component at all, meaning nothing physically supports the pawn. It sat
+    # motionless for the first tick or two, then fell straight through the
+    # floor regardless of location once the physics system caught up. Same
+    # missing-default-subobject gap already documented for Mesh (see
+    # _get_mesh_template's docstring), just showing up on a different
+    # component here.
+    #
+    # Fixed by building a fresh CylinderComponent from ITS OWN class default
+    # object (a generic, always-safe template -- never a live, in-use
+    # object), then copying over just the plain scalar values cached from
+    # the live reference. Deliberately NOT using the live reference
+    # component itself as a construct_object() template -- confirmed in-game
+    # that caused the real DeathTrap's own skill to lose its duration bar
+    # and run forever.
+    # Now using the live reference pawn itself as the Spawn() template (see
+    # above), so a real CylinderComponent may already have come through --
+    # only build a fallback one if it's still missing.
+    if new_pawn.CylinderComponent is not None:
+        unrealsdk.logging.info(f"[DoppelgangerImport] CylinderComponent already present from template: {new_pawn.CylinderComponent}")
+    else:
+        try:
+            new_cylinder = unrealsdk.construct_object(
+                "CylinderComponent",
+                new_pawn,
+                f"CollisionCylinder_{_template_counter}",
+                0,
+                unrealsdk.find_class("CylinderComponent").ClassDefaultObject,
+            )
+            if _cached_collision_values is not None:
+                for prop_name, value in _cached_collision_values.items():
+                    setattr(new_cylinder, prop_name, value)
+            new_pawn.CylinderComponent = new_cylinder
+            unrealsdk.logging.info(f"[DoppelgangerImport] assigned fallback CylinderComponent: {new_pawn.CylinderComponent}")
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] building/assigning CylinderComponent failed:\n{traceback.format_exc()}")
+
+    # Confirmed in-game: gravity/velocity simulation runs correctly (clean,
+    # constant acceleration every tick) but the pawn falls straight through
+    # solid level geometry with zero collision response, despite every
+    # CylinderComponent/actor-level collision property matching the
+    # reference exactly -- pointing at the component never being properly
+    # registered with the level's live collision system in the first place
+    # (a plain property assignment likely doesn't trigger that). This is a
+    # standard, routinely-used native Actor function for exactly this
+    # situation (a component reference changed at runtime needs the actor to
+    # re-register everything) -- not obscure internals, so lower risk than
+    # further guessing.
+    try:
+        new_pawn.ForceUpdateComponents(True, False)
+        unrealsdk.logging.info("[DoppelgangerImport] ForceUpdateComponents(True, False) called without error")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] ForceUpdateComponents failed:\n{traceback.format_exc()}")
+
+    # Actor-level collision flags -- a separate layer from the
+    # CylinderComponent-level ones above, governing whether the actor
+    # interacts with static level geometry (the floor) at all. Never
+    # checked before; plain property reads off the live reference, not a
+    # construction template, so no risk of the side effect seen with
+    # CylinderComponent.
+    flag_source = reference_pawn if reference_pawn is not None else archetype
+    if flag_source is not None:
+        for flag_name in ("bCollideWorld", "bBlockActors", "bPathColliding", "bCollideActors"):
+            try:
+                setattr(new_pawn, flag_name, getattr(flag_source, flag_name))
+            except Exception:
+                unrealsdk.logging.error(f"[DoppelgangerImport] copying {flag_name} failed:\n{traceback.format_exc()}")
+        unrealsdk.logging.info(
+            f"[DoppelgangerImport] copied actor-level collision flags: "
+            f"bCollideWorld={new_pawn.bCollideWorld}, bBlockActors={new_pawn.bBlockActors}, "
+            f"bPathColliding={new_pawn.bPathColliding}, bCollideActors={new_pawn.bCollideActors}"
+        )
+
+    # The reskin has to happen BEFORE the pawn initializes, not after it. A
+    # SkeletalMeshComponent instances its AnimTree during initialization, and
+    # nothing later re-instances it from a changed template -- which is why
+    # only the very first clone ever looked right (it was Spawn()'d from an
+    # already-reskinned template, so it never instanced Deathtrap's tree) and
+    # every clone built from the archetype came out contorted.
+    if not SKIP_VISUALS:
+        _apply_digijack_look(new_pawn)
+
+    # Head attaches BEFORE the pawn initialises -- where it used to be, and
+    # where it did not crash. Moving it after InitializeCharacterClass()/
+    # PostSpawn() rested on a wrong diagnosis: init was never discarding the
+    # heads, they were invisible because bOwnerNoSee came across from the
+    # player's head component. That is fixed separately, so the late attach
+    # bought nothing, and it correlates exactly with the crash appearing.
+    if ATTACH_DIGIJACK_HEAD and not SKIP_VISUALS:
+        try:
+            _attach_digijack_head(new_pawn)
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] head attach failed: " + traceback.format_exc())
+
+    # BodyClass has to land BEFORE InitializeCharacterClass()/PostSpawn(), since
+    # that is when body/head assembly actually runs -- setting it afterwards
+    # (as the reskin pass does) can only fix the material, never add the head.
+    try:
+        jack_archetype = unrealsdk.find_object("WillowPlayerPawn", JACK_PAWN_ARCHETYPE_PATH)
+    except Exception:
+        jack_archetype = None
+    # Once the archetype carries a clone-specific body class (BodyClass_DigiJack,
+    # a copy of Jack's with the wrist-laser entries pointed at the clean TPS
+    # templates), leave it alone: the composition it names is instanced
+    # natively at Spawn(), which is the TPS route. Overriding it here with the
+    # PLAYER's class would put Gaige's status-menu backdrop plane on every
+    # clone (its composition entry 10 is un-gated) and swap the mesh entry to
+    # the player anim tree.
+    try:
+        archetype_body = new_pawn.BodyClass
+    except Exception:
+        archetype_body = None
+    already_clone_body = archetype_body is not None and "DigiJack" in str(archetype_body)
+    if already_clone_body:
+        unrealsdk.logging.info(f"[DoppelgangerImport] archetype BodyClass kept: {archetype_body}")
+    elif APPLY_DIGIJACK_LOOK and not SKIP_VISUALS and jack_archetype is not None and jack_archetype.BodyClass is not None:
+        try:
+            new_pawn.BodyClass = jack_archetype.BodyClass
+            unrealsdk.logging.info(f"[DoppelgangerImport] pre-init BodyClass -> {new_pawn.BodyClass}")
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] pre-init BodyClass failed:\n{traceback.format_exc()}")
+
+    if not SKIP_STATE:
+        _apply_balance_state(new_pawn, reference_pawn)
+
+    try:
+        new_pawn.AIClass = ai_class
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] setting AIClass failed:\n{traceback.format_exc()}")
+
+    # Confirmed via TPS's own real OzDoppelgangingActionSkill.SetInstanceData()
+    # source (the actual Digi-Jack action skill class): it sets
+    # JackClone.PlayerMasterPRI = MyWillowPC.PlayerReplicationInfo directly,
+    # a plain property assignment -- NOT via UpdatePlayerMaster(), which is
+    # what this file called instead every single test so far, and which
+    # logged PlayerMasterPRI=None every single time. Matching the real,
+    # proven-correct pattern instead.
+    try:
+        new_pawn.Owner = player
+        new_pawn.PlayerMasterPRI = _pc.PlayerReplicationInfo
+        if CLEAR_PLAYER_MASTER and not SKIP_STATE:
+            new_pawn.PlayerMaster = None
+        unrealsdk.logging.info(f"[DoppelgangerImport] set PlayerMasterPRI directly: {new_pawn.PlayerMasterPRI}")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] setting PlayerMasterPRI failed:\n{traceback.format_exc()}")
+
+    try:
+        new_pawn.SpawnDefaultController()
+        unrealsdk.logging.info(f"[DoppelgangerImport] after SpawnDefaultController(): Controller={new_pawn.Controller}")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] SpawnDefaultController() failed:\n{traceback.format_exc()}")
+
+    # Two steps from the documented native Possess() sequence (see this
+    # function's docstring) never actually implemented until now: the
+    # pawn's own back-reference to its controller, and the controller-side
+    # InitializeCharacterClass() call. AI-driven movement/physics mode
+    # (plausibly what keeps a real DeathTrap properly grounded) likely
+    # depends on the controller having this initialization -- confirmed
+    # in-game the clone renders correctly and has a real CylinderComponent
+    # now, but still eventually falls through the floor, so this targets
+    # the one remaining documented gap.
+    try:
+        new_pawn.MyWillowMind = new_pawn.Controller
+        unrealsdk.logging.info(f"[DoppelgangerImport] set MyWillowMind = {new_pawn.MyWillowMind}")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] setting MyWillowMind failed:\n{traceback.format_exc()}")
+
+    try:
+        new_pawn.Controller.InitializeCharacterClass()
+        unrealsdk.logging.info("[DoppelgangerImport] Controller.InitializeCharacterClass() called without error")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] Controller.InitializeCharacterClass() failed:\n{traceback.format_exc()}")
+
+    try:
+        new_pawn.InitializeBehaviorProviders()
+        unrealsdk.logging.info("[DoppelgangerImport] InitializeBehaviorProviders() called without error")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] InitializeBehaviorProviders() failed:\n{traceback.format_exc()}")
+
+    try:
+        new_pawn.PostSpawn()
+        unrealsdk.logging.info("[DoppelgangerImport] PostSpawn() called without error")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] PostSpawn() failed:\n{traceback.format_exc()}")
+
+    # Read the pool manager LIVE, off the player, every time. It used to be
+    # cached from the native DeathTrap pawn -- which is now retired the moment
+    # it appears, taking its ResourcePoolManager with it. Every clone after that
+    # was handing a dangling pointer to native code, and the log shows exactly
+    # that going wrong ("Object is not instance of ResourcePoolManager") right
+    # before the game died. A stale reference passed into native code is the
+    # crash, not the Python error -- the error was the lucky case where the
+    # memory had already been reused by something type-checkable.
+    try:
+        health_pool_def = new_pawn.AIClass.HealthPoolDefinition
+        pool_manager = _live_pool_manager()
+        if pool_manager is not None:
+            new_pawn.SetHealthResourcePoolDefinition(pool_manager, health_pool_def)
+            unrealsdk.logging.info(
+                f"[DoppelgangerImport] SetHealthResourcePoolDefinition({pool_manager}, {health_pool_def}) ok"
+            )
+        else:
+            unrealsdk.logging.info("[DoppelgangerImport] no live ResourcePoolManager -- skipping health pool setup")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] SetHealthResourcePoolDefinition failed:\n{traceback.format_exc()}")
+
+    if _cached_max_health is not None:
+        try:
+            new_pawn.SetMaxHealth(_cached_max_health)
+            new_pawn.SetHealth(_cached_max_health)
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] setting max health failed:\n{traceback.format_exc()}")
+
+    if not SKIP_STATE:
+        _hide_nameplate(new_pawn)
+
+    # Cheap insurance: never explicitly confirmed non-hidden before. Every
+    # setup call has succeeded and the pawn sits at a valid, correct-looking
+    # Location, yet nothing has been visible in-game across every test so
+    # far -- plain render-visibility flags, never checked directly.
+    try:
+        new_pawn.bHidden = False
+        if new_pawn.Mesh is not None:
+            new_pawn.Mesh.SetHidden(False)
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] forcing visibility failed:\n{traceback.format_exc()}")
+
+    try:
+        pawn_allegiance = unrealsdk.find_class("PawnAllegiance").ClassDefaultObject
+        if not SKIP_STATE:
+            pawn_allegiance.SetParent(player, new_pawn)
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] PawnAllegiance.SetParent failed:\n{traceback.format_exc()}")
+
+    # Drop it under gravity -- called last, after every other setup step, so
+    # nothing later overwrites the physics mode.
+    if not SKIP_STATE:
+        _drop_pawn(new_pawn)
+
+    # Put the clone ON the navmesh at its spawn point. Both Trace() and
+    # FastTrace() see no world geometry through the SDK, but the navmesh
+    # itself can be asked directly: NavigationHandle.ComputeValidFinalDestination
+    # projects a point onto the mesh and returns the corrected position -- the
+    # very query a NavMeshWalking pawn uses to decide where it stands, so its
+    # answer is exactly where the clone would slowly settle to anyway. TPS's
+    # spawn graph grounds its clones before they appear (Behavior_Trace), and
+    # the short drop there is why they look faster; ours started at the
+    # player's foot height 286 units away and snapped down from wherever the
+    # slope left them.
+    # Probe only. The user confirmed the air spawn itself is the correct look
+    # (TPS clones appear above the ground and drop); what is wrong is how
+    # slowly ours come down. Every grounding call was refused anyway --
+    # Move() and SetLocation() both returned False with the position
+    # unchanged -- so the sweep is off and only the navmesh numbers are logged.
+    try:
+        _snap_to_navmesh(new_pawn, probe_only=not SNAP_TO_NAVMESH)
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] navmesh snap crashed (clone kept): " + traceback.format_exc())
+
+    # Straight from the live TPS clone's dump: it runs PHYS_NavMeshWalking
+    # with bSimulateGravity, bAllowLedgeOverhang and bCanWalkOffLedges all
+    # True. Ours are NavMeshWalking now but without those, and NavMeshWalking
+    # on its own does not fall -- it snaps to the mesh within a small height
+    # tolerance and otherwise stays put, which is the "mostly floating,
+    # sometimes drops" behaviour, and the hanging-on-a-rock one (the mesh
+    # polygon's edge, not the visible rock, is what it caught on).
+    try:
+        before = (new_pawn.bSimulateGravity, new_pawn.bAllowLedgeOverhang, new_pawn.bCanWalkOffLedges, new_pawn.Physics)
+        new_pawn.bSimulateGravity = True
+        new_pawn.bAllowLedgeOverhang = True
+        new_pawn.bCanWalkOffLedges = True
+        unrealsdk.logging.info(
+            f"[DoppelgangerImport] gravity flags (simGrav, ledgeOverhang, walkOffLedges, physics) {before} -> "
+            f"({new_pawn.bSimulateGravity}, {new_pawn.bAllowLedgeOverhang}, {new_pawn.bCanWalkOffLedges}, {new_pawn.Physics})"
+        )
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] gravity flags failed: " + traceback.format_exc())
+
+    # The movement numbers live on the PAWN (with a *BaseValue twin each), and
+    # writing them to CharClass_DeathTrap did not reach it: the 12:21 live
+    # dump of a clone still read AirSpeed 0 / AccelRate 4000 / WalkingPct 0
+    # against TPS's 440 / 2048 / 1.0. Write the pawn directly and read back.
+    try:
+        _apply_pawn_movement(new_pawn)
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] pawn movement crashed (clone kept): " + traceback.format_exc())
+
+    # Restore the reference pawn's health LAST, after every setup call above.
+    # Two things clobber it and they happen at different points: using a live
+    # pawn as Spawn()'s template zeroes its current health, and
+    # SetHealthResourcePoolDefinition() re-inits the shared ResourcePoolManager
+    # slot (health here is pool-backed, not per-pawn). Restoring immediately
+    # after Spawn() -- as this used to -- got undone by that later pool call,
+    # which is why the surviving clone still visibly healed every time the
+    # other one respawned. Only current health is ever restored; calling
+    # SetMaxHealth would refill the pool to full.
+    if reference_health_before is not None and reference_pawn is not None:
+        try:
+            ref_health, _ref_max = reference_health_before
+            current = reference_pawn.GetHealth()
+            if current != ref_health:
+                reference_pawn.SetHealth(ref_health)
+                unrealsdk.logging.info(
+                    f"[DoppelgangerImport] restored reference DeathTrap health: {current} -> {ref_health}"
+                )
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] restoring reference health failed:\n{traceback.format_exc()}")
+
+    if ATTACH_ARCHETYPE_HEAD:
+        try:
+            head = new_pawn.HeadMesh
+            if head is not None:
+                try:
+                    head.SetParentAnimComponent(new_pawn.Mesh)
+                except Exception:
+                    unrealsdk.logging.error("[DoppelgangerImport] archetype head: SetParentAnimComponent failed: " + traceback.format_exc())
+                new_pawn.AttachComponent(head)
+                unrealsdk.logging.info(f"[DoppelgangerImport] archetype head attached: {head}")
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] archetype head attach failed: " + traceback.format_exc())
+
+    # The head now comes from the archetype (Pawn_DeathTrap.HeadMesh), so
+    # report what the engine actually instanced -- every field that could make
+    # a present-but-invisible head. Once per session.
+    global _logged_archetype_head
+    if not _logged_archetype_head:
+        _logged_archetype_head = True
+        try:
+            head = new_pawn.HeadMesh
+            if head is None:
+                unrealsdk.logging.info("[DoppelgangerImport] archetype head: pawn.HeadMesh is None -- the property did not instance")
+            else:
+                fields = {}
+                for f in ("SkeletalMesh", "HiddenGame", "bOwnerNoSee", "bOnlyOwnerSee", "ParentAnimComponent",
+                          "AnimTreeTemplate", "Materials", "Translation", "Scale", "LightEnvironment"):
+                    try:
+                        fields[f] = getattr(head, f)
+                    except Exception:
+                        pass
+                try:
+                    attached = any(c is not None and c._path_name() == head._path_name() for c in new_pawn.AllComponents)
+                except Exception:
+                    attached = "?"
+                unrealsdk.logging.info(f"[DoppelgangerImport] archetype head: {head} attached={attached} {fields}")
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] archetype head probe failed: " + traceback.format_exc())
+
+    global _dumped_name_state
+    if not _dumped_name_state:
+        _dumped_name_state = True
+        if reference_pawn is not None:
+            _dump_name_state(reference_pawn, "native (titled)")
+        _dump_name_state(new_pawn, "ours")
+
+    unrealsdk.logging.info(
+        f"[DoppelgangerImport] custom-spawned Digi-Jack clone: {new_pawn} (side={side}, "
+        f"requested spawn_loc={spawn_loc}, actual post-setup Location={new_pawn.Location})"
+    )
+    return new_pawn
+
+
+def _cleanup_pawn(clone: UObject) -> None:
+    """
+    Full cleanup for a clone pawn (ours OR the native one). Confirmed in-game that manually
+    replicating individual visual/HUD hide steps (bHidden, Mesh.SetHidden(),
+    bHideInfoOnHud, Destroy()) never fully worked -- the nameplate kept
+    showing no matter what was toggled, meaning the actor was never actually
+    going through a real death. Pawn.Suicide() is the standard UE3 function
+    for a real self-inflicted death: it routes through the same native
+    Died()/cleanup pipeline as any normal combat kill, which is what
+    actually owns unregistering the nameplate/HUD entry -- not something a
+    plain property write can replicate. Called from here, our own
+    independent tick/hook context, never from inside a native
+    TakeDamage->Die() call stack (the specific scenario documented elsewhere
+    in this file as unsafe for Destroy()/UnPossess()), so it should be safe.
+
+    The manual hide/Destroy() calls are kept as a fallback in case Suicide()
+    doesn't apply (e.g. it's already dead from a real combat kill by the
+    time this runs).
+    """
+    if USE_SUICIDE_ON_CLEANUP:
+        try:
+            clone.Suicide()
+            unrealsdk.logging.info(f"[DoppelgangerImport] called Suicide() on clone: {clone}")
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] Suicide() failed:\n{traceback.format_exc()}")
+
+    try:
+        clone.bHidden = True
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] hiding clone failed:\n{traceback.format_exc()}")
+
+    try:
+        if clone.Mesh is not None:
+            clone.Mesh.SetHidden(True)
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] hiding clone mesh failed:\n{traceback.format_exc()}")
+
+    try:
+        clone.bHideInfoOnHud = True
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] hiding clone HUD info failed:\n{traceback.format_exc()}")
+
+    # Matches TPS's own real OzDoppelgangingActionSkill.RemoveInstanceData()
+    # cleanup pattern: clear PlayerMaster/PlayerMasterPRI before letting the
+    # clone go, fully disconnecting it from the player.
+    try:
+        clone.PlayerMaster = None
+        clone.PlayerMasterPRI = None
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] clearing clone PlayerMaster/PlayerMasterPRI failed:\n{traceback.format_exc()}")
+
+    # Retire the controller BEFORE the pawn. Each clone gets its own WillowMind
+    # from SpawnDefaultController(), and destroying the pawn out from under it
+    # leaves the controller ticking a pawn that no longer exists -- the engine
+    # holding a dangling reference, the same failure mode we just fixed on our
+    # own side. The breadcrumbs put the crash exactly here: both Destroy()
+    # calls logged "without error" and the log ended immediately after.
+    try:
+        controller = clone.Controller
+    except Exception:
+        controller = None
+    if controller is not None and EXTRA_TEARDOWN:
+        try:
+            controller.UnPossess()
+            unrealsdk.logging.info("[DoppelgangerImport] UnPossess() ok")
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] UnPossess() failed:\n" + traceback.format_exc())
+        try:
+            controller.Destroy()
+            unrealsdk.logging.info("[DoppelgangerImport] controller destroyed")
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] destroying controller failed:\n" + traceback.format_exc())
+    try:
+        clone.Controller = None
+        clone.MyWillowMind = None
+    except Exception:
+        pass
+
+    # Unregister from the player's allegiance tree before destroying. Spawn
+    # calls PawnAllegiance.SetParent(player, clone), which puts the clone in
+    # the PLAYER's AllegianceChildren -- destroying the pawn without removing
+    # it leaves the player holding a dangling entry. Exactly the failure shape
+    # as the orphaned controller, one level further out, and the crash is still
+    # landing right after these Destroy() calls.
+    try:
+        if EXTRA_TEARDOWN:
+            clone.AllegianceParent = None
+    except Exception:
+        pass
+    try:
+        if EXTRA_TEARDOWN and _pc is not None and _pc.Pawn is not None:
+            children = list(_pc.Pawn.AllegianceChildren)
+            remaining = [c for c in children if c is not None and c != clone]
+            if len(remaining) != len(children):
+                _pc.Pawn.AllegianceChildren = remaining
+                unrealsdk.logging.info(
+                    "[DoppelgangerImport] removed clone from player AllegianceChildren "
+                    f"({len(children)} -> {len(remaining)})"
+                )
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] allegiance cleanup failed:\n" + traceback.format_exc())
+
+    # Detach the head we built by hand, so nothing keeps pointing at a
+    # component whose outer is about to be destroyed.
+    try:
+        if clone.HeadMesh is not None:
+            clone.DetachComponent(clone.HeadMesh)
+            clone.HeadMesh = None
+    except Exception:
+        pass
+
+    if CLONE_RETIRE_MODE != "destroy":
+        unrealsdk.logging.info(f"[DoppelgangerImport] retired WITHOUT Destroy(): {clone}")
+        return
+
+    unrealsdk.logging.info(f"[DoppelgangerImport] cleaning up second clone: {clone} (bHidden={clone.bHidden})")
+    try:
+        clone.Destroy()
+        unrealsdk.logging.info("[DoppelgangerImport] Destroy() called without error")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] destroying clone failed:\n{traceback.format_exc()}")
+
+
+SPAWN_BEHAVIOR_PATHS = (
+    "GD_Doppelganger_Skills.Action.ActionSkill_DeathTrap:"
+    "BehaviorProviderDefinition_15.Behavior_SpawnFromPopulationSystem_8",
+    "GD_Tulip_Mechromancer_Skills.Action.ActionSkill_DeathTrap:"
+    "BehaviorProviderDefinition_15.Behavior_SpawnFromPopulationSystem_8",
+)
+
+def _forward_right(yaw: float) -> tuple[tuple[float, float], tuple[float, float]]:
+    """
+    Unit forward and RIGHT vectors for an unreal yaw (0..65535 == a full turn).
+
+    The right vector here is the real UE3 one, (-sin, cos) -- the previous
+    version of this file used (sin, -cos), which is the LEFT vector, so every
+    "right=" number this project has logged (including the TPS reference dump)
+    was really describing a leftward offset. Sides are now chosen explicitly
+    per clone (see CLONE_SIDES), so the sign has to be honest.
+    """
+    r = yaw / 65535.0 * math.tau
+    return (math.cos(r), math.sin(r)), (-math.sin(r), math.cos(r))
+
+
+def _attach_digijack_head(pawn: UObject) -> None:
+    """
+    Give a clone Jack's head.
+
+    Sourced from the LIVE player pawn rather than an archetype, because the
+    player is already wearing the correct assembled head (mesh + materials)
+    right now, and no archetype in the mod package carries one -- the head is
+    customization data, not part of the body mesh or the BodyClass.
+
+    A head is a second SkeletalMeshComponent driven by the BODY's skeleton via
+    ParentAnimComponent, which is how BL2 pawns wear heads at all; without
+    that it would sit in its own bind pose and never follow the neck.
+    """
+    global _head_counter
+    if _pc is None or _pc.Pawn is None:
+        return
+    source = _pc.Pawn.HeadMesh
+    if source is None or pawn.Mesh is None:
+        unrealsdk.logging.info("[DoppelgangerImport] head: no source HeadMesh on the player pawn")
+        return
+    real_head = _digijack_asset("head_mesh")
+    head_material = _digijack_asset("head_material")
+    _head_counter += 1
+    try:
+        head = unrealsdk.construct_object(
+            "SkeletalMeshComponent", pawn, f"DigiJackHead_{_head_counter}", 0, source
+        )
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] head: construct_object failed:\n{traceback.format_exc()}")
+        return
+
+    # A real clone's head shares the BODY's skeleton (ParentAnimComponent) and
+    # carries no AnimSets of its own -- confirmed in the live dump.
+    if real_head is not None:
+        try:
+            head.SetSkeletalMesh(real_head)
+        except Exception:
+            head.SkeletalMesh = real_head
+    if head_material is not None:
+        try:
+            head.SetMaterial(0, head_material)
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] head material failed:\n{traceback.format_exc()}")
+    try:
+        head.AnimSets = []
+    except Exception:
+        pass
+
+    # THE reason no head has ever rendered. The component is cloned from the
+    # PLAYER's head, where bOwnerNoSee=True is correct -- you should not see
+    # your own head in first person. Copied onto a clone whose Owner is the
+    # player, it hides the head from precisely the person looking at it, which
+    # is why every attach succeeded and nothing appeared.
+    for flag, value in (("bOwnerNoSee", False), ("bOnlyOwnerSee", False), ("HiddenGame", False)):
+        try:
+            setattr(head, flag, value)
+        except Exception:
+            pass
+
+    try:
+        head.SetParentAnimComponent(pawn.Mesh)
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] head: SetParentAnimComponent failed:\n{traceback.format_exc()}")
+
+    try:
+        pawn.HeadMesh = head
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] head: HeadMesh assignment failed:\n{traceback.format_exc()}")
+
+    try:
+        pawn.AttachComponent(head)
+        unrealsdk.logging.info(f"[DoppelgangerImport] head attached: {head} (SkeletalMesh={head.SkeletalMesh})")
+        # The head is created and attached without error every single time, yet
+        # never renders -- so the interesting question is what state it is in
+        # afterwards, not whether the calls succeeded.
+        for field in ("HiddenGame", "bOwnerNoSee", "Translation", "Scale", "ParentAnimComponent", "Materials"):
+            try:
+                unrealsdk.logging.info(f"[DoppelgangerImport]   head.{field} = {getattr(head, field)}")
+            except Exception:
+                pass
+        try:
+            attached = [c._path_name() for c in pawn.AllComponents]
+            unrealsdk.logging.info(
+                f"[DoppelgangerImport]   head in AllComponents = {head._path_name() in attached} "
+                f"({len(attached)} components)"
+            )
+        except Exception:
+            pass
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] head: AttachComponent failed:\n{traceback.format_exc()}")
+
+
+def _apply_shared_data() -> None:
+    """
+    Apply the Digi-Jack-specific values to the definitions Jack shares with
+    Gaige, remembering what was there first. See TURRET_OVERRIDES.
+    """
+    global _saved_aiclass_values, _saved_display_name
+
+    ai_class = _resolve_first("AIClassDefinition", DEATHTRAP_AICLASS_PATHS, "DeathTrap AIClass")
+    if ai_class is not None:
+        if _saved_aiclass_values is None:
+            saved = {}
+            for key in TURRET_OVERRIDES:
+                try:
+                    saved[key] = getattr(ai_class, key)
+                except Exception:
+                    pass
+            _saved_aiclass_values = saved
+            unrealsdk.logging.info(f"[DoppelgangerImport] saved Gaige's CharClass_DeathTrap values: {saved}")
+        for key, value in TURRET_OVERRIDES.items():
+            try:
+                setattr(ai_class, key, value)
+            except Exception:
+                unrealsdk.logging.error(f"[DoppelgangerImport] setting {key} failed:\n{traceback.format_exc()}")
+
+    # The nameplate title. Same story: edited in the .upk it renames Gaige's
+    # Deathtrap too, so drive it from here and put it back afterwards.
+    balance = _resolve_first("AIPawnBalanceDefinition", PAWN_BALANCE_PATHS, "DeathTrap balance")
+    if balance is not None and len(balance.PlayThroughs) > 0:
+        try:
+            play_through = balance.PlayThroughs[0]
+            if _saved_display_name is None:
+                _saved_display_name = play_through.DisplayName
+                unrealsdk.logging.info(f"[DoppelgangerImport] saved Gaige's Deathtrap DisplayName: {_saved_display_name!r}")
+            play_through.DisplayName = DIGIJACK_DISPLAY_NAME
+            unrealsdk.logging.info(
+                f"[DoppelgangerImport] DisplayName now {balance.PlayThroughs[0].DisplayName!r}"
+            )
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] setting DisplayName failed:\n{traceback.format_exc()}")
+
+
+def _restore_shared_data() -> None:
+    """Put Gaige's own values back. Runs whenever our skill ends, for any reason."""
+    global _saved_aiclass_values, _saved_display_name
+
+    if _saved_aiclass_values is not None:
+        ai_class = _resolve_first("AIClassDefinition", DEATHTRAP_AICLASS_PATHS, "DeathTrap AIClass")
+        if ai_class is not None:
+            for key, value in _saved_aiclass_values.items():
+                try:
+                    setattr(ai_class, key, value)
+                except Exception:
+                    unrealsdk.logging.error(f"[DoppelgangerImport] restoring {key} failed:\n{traceback.format_exc()}")
+            unrealsdk.logging.info("[DoppelgangerImport] restored Gaige's CharClass_DeathTrap values")
+        _saved_aiclass_values = None
+
+    if _saved_display_name is not None:
+        balance = _resolve_first("AIPawnBalanceDefinition", PAWN_BALANCE_PATHS, "DeathTrap balance")
+        # The renamed balance definition can have an empty PlayThroughs array,
+        # which threw IndexError here -- and a saved name from an EARLIER
+        # activation (against the pre-rename object) is not valid for it anyway.
+        if balance is not None and len(balance.PlayThroughs) > 0:
+            try:
+                balance.PlayThroughs[0].DisplayName = _saved_display_name
+            except Exception:
+                unrealsdk.logging.error(f"[DoppelgangerImport] restoring DisplayName failed:\n{traceback.format_exc()}")
+        _saved_display_name = None
+
+
+SWEEP_PULLBACK = 20.0     # keep the cylinder off the wall it stopped at
+SWEEP_MIN_DISTANCE = 40.0 # just past the two cylinders' radii; never push a clone INTO a wall to satisfy it
+# Height above the player's centre that a clone digistructs in at. TPS
+# (tpsfallwatch): clones appear ~350 units above where they land, i.e. about
+# 260 above a player standing on that floor, and take ~1s to drop.
+SPAWN_LIFT = 40.0   # user preference: near player level, not the TPS 260 drop-in
+
+
+def collision_extent(archetype: UObject | None) -> WrappedStruct:
+    values = _cached_collision_values
+    if values is None and archetype is not None and archetype.CylinderComponent is not None:
+        cc = archetype.CylinderComponent
+        values = {"CollisionRadius": cc.CollisionRadius, "CollisionHeight": cc.CollisionHeight}
+    if values is None:
+        values = {"CollisionRadius": 30.0, "CollisionHeight": 88.0}
+    return unrealsdk.make_struct(
+        "Vector", X=values["CollisionRadius"], Y=values["CollisionRadius"], Z=values["CollisionHeight"]
+    )
+
+
+def _box_free(player: UObject, point: WrappedStruct, extent: WrappedStruct) -> bool:
+    """
+    True if a box of `extent` centred on `point` overlaps nothing.
+
+    Built on FindSpot, not FastTrace: with the clones out, FastTrace reported
+    a zero-extent line going straight UP from the player's centre, in the
+    open, as blocked at zero -- it returns False unconditionally through the
+    SDK. FindSpot (doppeltrace) genuinely relocates a point that is inside
+    geometry and hands a free point back unchanged, so "unchanged" is a
+    truthful free-space test.
+    """
+    found, out = player.FindSpot(BoxExtent=extent, SpotLocation=point)
+    if not found:
+        return False
+    return abs(out.X - point.X) < 1.0 and abs(out.Y - point.Y) < 1.0 and abs(out.Z - point.Z) < 1.0
+
+
+def _sweep(player: UObject, start: WrappedStruct, target: WrappedStruct, extent: WrappedStruct) -> tuple[float, float]:
+    """
+    Farthest fraction of the start->target line at which the clone's box is
+    still free, and the line's length. Bisection on _box_free: 7 probes for
+    ~3-unit precision over a 350-unit line. `start` itself is not tested.
+    """
+    dx, dy, dz = target.X - start.X, target.Y - start.Y, target.Z - start.Z
+    length = (dx * dx + dy * dy + dz * dz) ** 0.5
+    if length < 1.0:
+        return 1.0, length
+    if _box_free(player, target, extent):
+        return 1.0, length
+    lo, hi = 0.0, 1.0
+    for _ in range(7):
+        mid = (lo + hi) * 0.5
+        point = unrealsdk.make_struct("Vector", X=start.X + dx * mid, Y=start.Y + dy * mid, Z=start.Z + dz * mid)
+        if _box_free(player, point, extent):
+            lo = mid
+        else:
+            hi = mid
+    return lo, length
+
+
+def _place_clone(player: UObject, target: WrappedStruct, extent: WrappedStruct) -> tuple[WrappedStruct, bool]:
+    """
+    Where a clone digistructs in. Leg 1: the clone's box straight UP from a
+    little above the player's centre to the spawn height (a low ceiling
+    shortens it). Leg 2: the box OUT toward the offset spot at that height (a
+    wall stops it short, so the clone appears between the wall and the
+    player -- TPS behaviour). Both legs are FindSpot-based free-space
+    bisections. Returns (spot, True), or (target, False) if the queries raised.
+    """
+    start = player.Location
+    try:
+        base = unrealsdk.make_struct("Vector", X=start.X, Y=start.Y, Z=start.Z + 8.0)
+        top = unrealsdk.make_struct("Vector", X=start.X, Y=start.Y, Z=base.Z + SPAWN_LIFT)
+        up_frac, up_len = _sweep(player, base, top, extent)
+        lift = up_len if up_frac >= 1.0 else max(0.0, up_frac * up_len - SWEEP_PULLBACK)
+        lifted = unrealsdk.make_struct("Vector", X=start.X, Y=start.Y, Z=base.Z + lift)
+        out_target = unrealsdk.make_struct("Vector", X=target.X, Y=target.Y, Z=lifted.Z)
+        out_frac, out_len = _sweep(player, lifted, out_target, extent)
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] placement sweep failed: " + traceback.format_exc())
+        return target, False
+    if out_frac >= 1.0:
+        distance = out_len
+    else:
+        distance = max(SWEEP_MIN_DISTANCE, out_frac * out_len - SWEEP_PULLBACK)
+    frac = min(1.0, distance / out_len) if out_len > 0 else 1.0
+    placed = unrealsdk.make_struct(
+        "Vector",
+        X=lifted.X + (out_target.X - lifted.X) * frac,
+        Y=lifted.Y + (out_target.Y - lifted.Y) * frac,
+        Z=lifted.Z,
+    )
+    unrealsdk.logging.info(
+        f"[DoppelgangerImport] placement: lift {lift:.0f}/{SPAWN_LIFT:.0f}, "
+        f"out {distance:.0f}/{out_len:.0f}" + (" (obstacle)" if out_frac < 1.0 else "")
+    )
+    return placed, True
+
+
+def _trace_ground(near: WrappedStruct) -> float | None:
+    """
+    Real floor height under a candidate spawn point, or None.
+
+    Needed because the clones cannot fall. SetPhysics(PHYS_FALLING) was
+    confirmed inert -- the log shows "physics 0 -> 0" -- since bIsTurret pins
+    these pawns at PHYS_None, and that same flag is what stops them wandering,
+    so it stays. A pawn that can't fall has to be placed on the ground exactly,
+    and the player's own feet height is only correct on flat ground directly
+    underfoot, which is why clones offset onto a slope hung in the air.
+    """
+    global _logged_trace_shape
+    if _pc is None or _pc.Pawn is None:
+        return None
+    try:
+        start = unrealsdk.make_struct("Vector", X=near.X, Y=near.Y, Z=near.Z + GROUND_TRACE_UP)
+        end = unrealsdk.make_struct("Vector", X=near.X, Y=near.Y, Z=near.Z - GROUND_TRACE_DOWN)
+        zero = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=0.0)
+        # Out params are REQUIRED arguments here, not just positional ones:
+        # naming the inputs alone still failed with "Trace() missing 2 required
+        # positional arguments: 'HitLocation', and 'HitNormal'". So hand it
+        # throwaway vectors for both and read the real values off the returned
+        # tuple. (FindSpot needed the same treatment for its single out param.)
+        # bTraceActors=True now: with it False the trace reported no hit at all
+        # (returned actor None) even straight down onto solid ground.
+        # No variant has ever returned a hit, so try several. TPS's own spawn
+        # graph traces to the ground before spawning (Behavior_Trace_26/27), and
+        # NavMeshWalking pawns only snap to the mesh within a small height
+        # tolerance -- which is exactly the "sometimes they fall, mostly they
+        # float" behaviour. A long ray from well above, from more than one
+        # tracing actor, since a pawn's own trace can be blocked by its start
+        # point sitting inside geometry.
+        far_start = unrealsdk.make_struct("Vector", X=near.X, Y=near.Y, Z=near.Z + 1500.0)
+        far_end = unrealsdk.make_struct("Vector", X=near.X, Y=near.Y, Z=near.Z - 4000.0)
+        tracers = [("pawn", _pc.Pawn), ("controller", _pc)]
+        try:
+            tracers.append(("worldinfo", _pc.WorldInfo))
+        except Exception:
+            pass
+        result = None
+        for label, tracer in tracers:
+            for actors in (False, True):
+                try:
+                    r = tracer.Trace(
+                        HitLocation=zero, HitNormal=zero, TraceEnd=far_end, TraceStart=far_start,
+                        bTraceActors=actors, Extent=zero,
+                    )
+                except Exception:
+                    continue
+                if r and r[0] is not None:
+                    result = r
+                    if not _logged_trace_shape:
+                        unrealsdk.logging.info(
+                            f"[DoppelgangerImport] ground trace HIT via {label} bTraceActors={actors}: {r[1]}"
+                        )
+                    break
+            if result is not None:
+                break
+        if result is None:
+            # Trace() never hits world geometry through the SDK, from any actor.
+            # FastTrace only answers "is the line clear?", but a bisection of a
+            # dozen of them finds the floor to within a couple of units, and it
+            # has no out-params to go wrong.
+            floor = _ground_via_fasttrace(near)
+            if not _logged_trace_shape:
+                _logged_trace_shape = True
+                unrealsdk.logging.info(
+                    f"[DoppelgangerImport] ground trace: Trace() missed; FastTrace bisection -> {floor}"
+                )
+            return floor
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] ground trace failed:\n{traceback.format_exc()}")
+        return None
+    # Trace returns (hit actor, HitLocation, HitNormal, ...) -- the actor is
+    # None when nothing was hit, in which case there is no floor to report.
+    try:
+        if not _logged_trace_shape:
+            _logged_trace_shape = True
+            unrealsdk.logging.info(f"[DoppelgangerImport] Trace() returned: {result!r}")
+        hit_actor = result[0]
+        hit_location = result[1]
+        if hit_actor is None:
+            return None
+        return hit_location.Z
+    except Exception:
+        unrealsdk.logging.info(f"[DoppelgangerImport] unexpected Trace() result shape: {result!r}")
+        return None
+
+
+def _fast_clear(tracer: UObject, x: float, y: float, z_from: float, z_to: float) -> bool:
+    """True if the vertical line from z_from down to z_to at (x, y) is unobstructed."""
+    a = unrealsdk.make_struct("Vector", X=x, Y=y, Z=z_from)
+    b = unrealsdk.make_struct("Vector", X=x, Y=y, Z=z_to)
+    return bool(tracer.FastTrace(TraceEnd=b, TraceStart=a))
+
+
+def _ground_via_fasttrace(near: WrappedStruct) -> float | None:
+    """
+    Floor height under `near` by bisecting FastTrace between a high point and a
+    low point: the line from high to mid is clear while mid is above the floor,
+    and blocked once mid is below it. ~12 probes for ~1-unit precision over a
+    5000-unit span. Returns None if the whole span is clear (no floor) or the
+    whole span is blocked (started inside geometry).
+    """
+    if _pc is None or _pc.Pawn is None:
+        return None
+    tracer = _pc.Pawn
+    x, y = near.X, near.Y
+    high = near.Z + 1500.0
+    low = near.Z - 3500.0
+    try:
+        if _fast_clear(tracer, x, y, high, low):
+            return None  # nothing between -- no floor under this point
+        if not _fast_clear(tracer, x, y, high, high - 1.0):
+            return None  # start is inside geometry
+        for _ in range(13):
+            mid = (high + low) * 0.5
+            if _fast_clear(tracer, x, y, high, mid):
+                high = mid
+            else:
+                low = mid
+        return high
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] FastTrace bisection failed: " + traceback.format_exc())
+        return None
+
+
+def _reposition_native(native: UObject) -> None:
+    """
+    Put the natively-spawned pawn where we actually want it, after the fact.
+
+    Driving Behavior_SpawnFromPopulationSystem_8.SpawnLocOffset does not work:
+    with (-290.7, -193.1, 40) written and read back intact, the pawn still
+    appeared ~272 units directly BEHIND the player with no lateral offset at
+    all -- a placement that matches neither the value written nor any rotation
+    of it. So either the running skill uses a different behavior object than
+    the one that path resolves, or the field is not what decides this. Either
+    way, moving the pawn once it exists is deterministic and settles it; the
+    old per-tick Location rewrite that visibly rubber-banded is not what this
+    is -- it happens exactly once, on the tick the pawn first appears.
+    """
+    global _repositioned_native
+    if _repositioned_native or _pc is None or _pc.Pawn is None or _cast_yaw is None:
+        return
+    _repositioned_native = True
+    player = _pc.Pawn
+    (fwd_x, fwd_y), (right_x, right_y) = _forward_right(_cast_yaw)
+    lateral = SPAWN_OFFSET_RIGHT * NATIVE_SIDE
+    try:
+        ground_z = player.Location.Z - player.CylinderComponent.CollisionHeight
+    except Exception:
+        ground_z = player.Location.Z - 44.0
+    target = unrealsdk.make_struct(
+        "Vector",
+        X=player.Location.X + fwd_x * SPAWN_OFFSET_FORWARD + right_x * lateral,
+        Y=player.Location.Y + fwd_y * SPAWN_OFFSET_FORWARD + right_y * lateral,
+        Z=ground_z,
+    )
+    traced = _trace_ground(target)
+    if traced is not None:
+        target = unrealsdk.make_struct("Vector", X=target.X, Y=target.Y, Z=traced)
+    # SetLocation refuses the move if the destination overlaps geometry, and it
+    # did exactly that last run (returned False) because the ground trace was
+    # broken and the target Z came from the player's own feet -- 71 units below
+    # the terrain the pawn was standing on. Try the traced spot, then the
+    # pawn's existing height, then progressively higher, and report which took.
+    before = native.Location
+    candidates = [target]
+    candidates.append(unrealsdk.make_struct("Vector", X=target.X, Y=target.Y, Z=before.Z))
+    for lift in (50.0, 150.0, 300.0):
+        candidates.append(unrealsdk.make_struct("Vector", X=target.X, Y=target.Y, Z=target.Z + lift))
+    for attempt, candidate in enumerate(candidates):
+        try:
+            if native.SetLocation(candidate):
+                unrealsdk.logging.info(
+                    f"[DoppelgangerImport] repositioned native pawn: {before} -> {native.Location} "
+                    f"(candidate #{attempt} {candidate})"
+                )
+                return
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] SetLocation failed:\n{traceback.format_exc()}")
+            return
+    unrealsdk.logging.info(
+        f"[DoppelgangerImport] could not reposition native pawn -- every candidate was rejected "
+        f"(target={target}, still at {native.Location})"
+    )
+
+
+def _dump_spawn_behaviors() -> None:
+    """
+    One-time: list every Behavior_SpawnFromPopulationSystem in memory.
+
+    SPAWN_BEHAVIOR_PATH resolves and accepts writes, but the pawn ignores
+    them, so the obvious suspect is that the running skill uses a different
+    one of these objects entirely. Enumerating them says so outright.
+    """
+    global _dumped_spawn_behaviors
+    if _dumped_spawn_behaviors:
+        return
+    _dumped_spawn_behaviors = True
+    try:
+        found = list(unrealsdk.find_all("Behavior_SpawnFromPopulationSystem"))
+    except Exception:
+        unrealsdk.logging.info(f"[DoppelgangerImport] find_all failed: {traceback.format_exc(limit=0).strip()}")
+        return
+    unrealsdk.logging.info(f"[DoppelgangerImport] {len(found)} Behavior_SpawnFromPopulationSystem objects in memory:")
+    for behavior in found:
+        try:
+            unrealsdk.logging.info(
+                f"[DoppelgangerImport]   {behavior._path_name()} SpawnLocOffset={behavior.SpawnLocOffset} "
+                f"bRelative={behavior.bRelativeSpawnOffset} bOnGround={behavior.bSpawnOnGround} "
+                f"SavedRef={behavior.SavedReferenceName}"
+            )
+        except Exception:
+            unrealsdk.logging.info(f"[DoppelgangerImport]   {behavior} (unreadable)")
+
+
+def _hide_nameplate(pawn: UObject | None) -> None:
+    """
+    Stop the permanent floating title over a clone.
+
+    Deathtrap deliberately shows one so you can always find him; Digi-Jacks
+    don't -- in TPS they behave like any other NPC, showing name and health
+    only when looked at. bHideInfoOnHud is the flag this file was explicitly
+    setting to False to keep the Deathtrap behaviour.
+    """
+    if pawn is None:
+        return
+    global _dumped_hud_flags
+    if CLONE_MASTERED_DISPLAY_NAME is not None:
+        try:
+            before = pawn.MasteredDisplayName
+            pawn.MasteredDisplayName = CLONE_MASTERED_DISPLAY_NAME
+            unrealsdk.logging.info(
+                f"[DoppelgangerImport] MasteredDisplayName {before!r} -> {pawn.MasteredDisplayName!r}"
+            )
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] MasteredDisplayName failed:\n" + traceback.format_exc())
+    try:
+        pawn.bHideInfoOnHud = HIDE_CLONE_NAMEPLATE
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] bHideInfoOnHud failed:\n{traceback.format_exc()}")
+    # If hiding the title also hides the look-at readout, the separate flag
+    # for that is in here somewhere -- dump the candidates once.
+    if not _dumped_hud_flags:
+        _dumped_hud_flags = True
+        try:
+            # bHideInfoOnHud is set True and the floating tag still shows, so
+            # it is not the flag that governs it. Widened to every boolean that
+            # could plausibly drive a pet nameplate -- BL2 draws those for
+            # PlayerMaster-owned pawns (which is what Deathtrap is), so the
+            # answer is likely an allegiance/master flag rather than a HUD one.
+            hits = sorted(
+                n for n in dir(pawn)
+                if not n.startswith("_")
+                and any(k in n.lower() for k in (
+                    "hud", "nameplate", "showname", "infoon", "minimap",
+                    "tag", "master", "ally", "allegiance", "friend", "icon", "display",
+                ))
+            )
+            values = {}
+            for n in hits:
+                try:
+                    v = getattr(pawn, n)
+                except Exception:
+                    continue
+                if not callable(v):
+                    values[n] = v
+            unrealsdk.logging.info(f"[DoppelgangerImport] pawn HUD flags: {values}")
+        except Exception:
+            pass
+
+
+def _resolve_pawn(path: str | None) -> UObject | None:
+    """A pawn by path, or None if it no longer exists. See _clones."""
+    if not path:
+        return None
+    try:
+        return unrealsdk.find_object("WillowAIPawn", path)
+    except Exception:
+        return None
+
+
+def _pawn_path(pawn: UObject) -> str | None:
+    try:
+        return pawn._path_name()
+    except Exception:
+        return None
+
+
+def _live_pool_manager() -> UObject | None:
+    """
+    A ResourcePoolManager that is definitely still alive.
+
+    Sourced from the PLAYER pawn, which by definition outlives every clone --
+    unlike the native DeathTrap pawn this used to be cached from, which gets
+    retired seconds into the skill. Type-checked before returning, because the
+    whole point is to never hand native code something stale.
+    """
+    if _pc is None or _pc.Pawn is None:
+        return None
+    try:
+        manager = _pc.Pawn.HealthPool.PoolManager
+    except Exception:
+        manager = None
+    if manager is None:
+        try:
+            managers = [m for m in unrealsdk.find_all("ResourcePoolManager") if "Default__" not in m._path_name()]
+            manager = managers[0] if managers else None
+        except Exception:
+            manager = None
+    if manager is None:
+        return None
+    try:
+        if manager.Class.Name != "ResourcePoolManager":
+            unrealsdk.logging.info(f"[DoppelgangerImport] pool manager candidate was a {manager.Class.Name} -- ignoring")
+            return None
+    except Exception:
+        return None
+    return manager
+
+
+# Straight from the live TPS Digi-Jack dump (tps_dump.log, clone slot
+# JackClone): value and BaseValue pairs the pawn actually carries.
+# TPS Digi-Jack: GetGravityZ() = -400 on the clone. BL2 world gravity is
+# -500, so scale the clone to match (0.8). Read back through GetGravityZ()
+# to confirm BL2 honours the attribute; the log line says either way.
+DIGIJACK_GRAVITY_SCALE = 0.8
+
+DIGIJACK_PAWN_MOVEMENT = {
+    "CustomGravityScaling": DIGIJACK_GRAVITY_SCALE,
+    "AccelRate": 2048.0,
+    "AirSpeed": 440.0,
+    "AirControl": 0.05,
+    "GroundSpeed": 0.0,
+    "JumpZ": 0.0,
+    "WalkingPct": 1.0,
+    "MaxFallSpeed": 1200.0,
+    "MaxStepHeight": 70.0,
+    "WalkableFloorZ": 0.7,
+}
+
+
+def _apply_pawn_movement(pawn: UObject) -> None:
+    before, after = {}, {}
+    for key, value in DIGIJACK_PAWN_MOVEMENT.items():
+        for name in (key, key + "BaseValue"):
+            try:
+                before[name] = getattr(pawn, name)
+            except Exception:
+                continue
+            try:
+                setattr(pawn, name, value)
+                after[name] = getattr(pawn, name)
+            except Exception:
+                after[name] = "FAILED"
+    unrealsdk.logging.info(f"[DoppelgangerImport] pawn movement before: {before}")
+    unrealsdk.logging.info(f"[DoppelgangerImport] pawn movement after:  {after}")
+    try:
+        unrealsdk.logging.info(
+            f"[DoppelgangerImport] pawn GetGravityZ() = {pawn.GetGravityZ()} (TPS clone: -400; unscaled BL2: -500)"
+        )
+    except Exception:
+        pass
+
+
+SNAP_TO_NAVMESH = False
+
+
+def _snap_to_navmesh(pawn: UObject, probe_only: bool = False) -> None:
+    """
+    Stand the clone on the navmesh at its spawn point.
+
+    First pass used Controller.NavigationHandle.ComputeValidFinalDestination
+    and NavigationHandle.LineCheck; both ran without error and both reported
+    no mesh under every spawn point (the handle has no pathing params cached
+    on a fresh controller, so its polygon lookup has zero search extent).
+    WillowPawn carries its own native navmesh queries -- from WillowGame.upk:
+        GetNearestPositionOnNavMesh() -> Vector   [Final Native]
+        GetVertDistToNavMesh() -> float           [Final Native]
+        IsAboveNavMesh() -> bool                  [Final Native]
+    These are what the pawn's own NavMeshWalking physics uses, so they see the
+    mesh the pawn will stand on. Every value is logged so the first run tells
+    us whether the returned point is floor height or pawn-centre height.
+    """
+    before = pawn.Location
+    try:
+        half_height = float(pawn.CylinderComponent.CollisionHeight)
+    except Exception:
+        half_height = 88.0
+    try:
+        above = pawn.IsAboveNavMesh()
+    except Exception:
+        above = "?"
+    try:
+        vert = pawn.GetVertDistToNavMesh()
+    except Exception:
+        vert = "?"
+    try:
+        nearest = pawn.GetNearestPositionOnNavMesh()
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] GetNearestPositionOnNavMesh failed: " + traceback.format_exc())
+        nearest = None
+    unrealsdk.logging.info(
+        f"[DoppelgangerImport] navmesh probe: loc z={before.Z:.1f} above={above} vertDist={vert} nearest={nearest}"
+    )
+    # It returns a BasedPosition struct, not a Vector: {Base, Position,
+    # CachedBaseLocation, ...}. Reading .X off it raised, which aborted
+    # _spawn_clone AFTER Spawn() and before the pawn was registered -- so the
+    # lifecycle tick spawned another one every 0.1s (218 clones). The numbers
+    # from that run: loc z 7572.1, Position.Z 7337.5, vertDist 146.6, and
+    # 7572.1 - 7337.5 - 146.6 = 88 = CollisionHeight. So Position is the floor,
+    # vertDist is measured from the feet, and the clone stands at
+    # Position.Z + CollisionHeight -- the spawn point was 146 units up in the
+    # air, which is the floating.
+    try:
+        nearest = nearest.Position
+    except Exception:
+        pass
+    if nearest is None or (abs(nearest.X) < 1.0 and abs(nearest.Y) < 1.0 and abs(nearest.Z) < 1.0):
+        unrealsdk.logging.info("[DoppelgangerImport] navmesh probe: no usable point; leaving the clone where it is")
+        return
+    if abs(nearest.Z - before.Z) < 2.0 and abs(nearest.X - before.X) < 2.0 and abs(nearest.Y - before.Y) < 2.0:
+        unrealsdk.logging.info("[DoppelgangerImport] navmesh probe: already on the mesh")
+        return
+    if probe_only:
+        return
+    # SetLocation(Position.Z + CollisionHeight) came back moved=False on every
+    # clone: a teleport whose cylinder ends up touching the floor is an
+    # encroachment and the engine refuses it. Actor.Move(Delta) is a collision
+    # SWEEP instead -- it slides the cylinder down until it contacts the floor
+    # and stops there, which is exactly "stand on the ground". Sweep by the
+    # measured vertical distance plus a margin; contact ends it early.
+    drop = None
+    try:
+        drop = float(vert)
+    except Exception:
+        drop = float(before.Z - (nearest.Z + half_height))
+    delta = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=-(drop + 20.0))
+    moved = None
+    try:
+        moved = pawn.Move(delta)
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] navmesh snap Move failed: " + traceback.format_exc())
+    try:
+        after_z = pawn.Location.Z
+        after_vert = pawn.GetVertDistToNavMesh()
+        after_above = pawn.IsAboveNavMesh()
+    except Exception:
+        after_z, after_vert, after_above = "?", "?", "?"
+    unrealsdk.logging.info(
+        f"[DoppelgangerImport] navmesh snap: Move(z {-(drop + 20.0):.1f}) -> {moved}; "
+        f"z {before.Z:.1f} -> {after_z} vertDist {vert} -> {after_vert} above={after_above}"
+    )
+    # If the sweep left it well above the mesh, try the teleport a little
+    # above the floor so the cylinder is not touching anything.
+    try:
+        still_high = float(after_vert) > 25.0
+    except Exception:
+        still_high = False
+    if still_high:
+        for lift in (4.0, 16.0, 40.0):
+            dest = unrealsdk.make_struct("Vector", X=nearest.X, Y=nearest.Y, Z=nearest.Z + half_height + lift)
+            try:
+                ok = pawn.SetLocation(dest)
+            except Exception:
+                ok = False
+            unrealsdk.logging.info(f"[DoppelgangerImport] navmesh snap: SetLocation(floor+{half_height:.0f}+{lift:.0f}) -> {ok}")
+            if ok:
+                break
+
+
+def _drop_pawn(pawn: UObject | None) -> None:
+    """
+    Put a clone into PHYS_Falling so gravity actually applies to it.
+
+    History: with bIsTurret on, SetPhysics read back 0 -> 0 (PHYS_None
+    pinned); with it off, 12 -> 12 (NavMeshWalking pinned) even after the
+    class def's Physics was cleared to 0. The pawn refuses the call itself.
+    Writing the property directly (FALL_METHOD "direct") is what works.
+    """
+    if pawn is None:
+        return
+    try:
+        before = pawn.Physics
+        _apply_fall_method(pawn, FALL_METHOD)
+        unrealsdk.logging.info(f"[DoppelgangerImport] physics {before} -> {pawn.Physics} ({FALL_METHOD}) on {pawn}")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] fall method {FALL_METHOD!r} failed:\n{traceback.format_exc()}")
+
+
+# Which way a freshly spawned clone is pushed into a real fall. Switchable at
+# runtime by the `doppelphys <method>` console command. RESULT (2026-09-10,
+# doppelfallwatch): SetPhysics(PHYS_Falling) is refused by the pawn and reads
+# back 12 every time, whatever the class def says; writing the Physics
+# property DIRECTLY sticks -- phys=2, velocity ramps -16 -> -467 u/s over
+# 0.45s, then Landed() hands it to NavMeshWalking (12). Same curve shape as a
+# TPS Digi-Jack.
+FALL_METHOD = "direct"
+
+
+def _apply_fall_method(pawn: UObject, method: str) -> None:
+    if method == "setphysics":
+        pawn.SetPhysics(PHYS_FALLING)
+    elif method == "direct":
+        pawn.Physics = PHYS_FALLING
+    elif method == "walkingphys":
+        pawn.WalkingPhysics = 1
+        pawn.SetPhysics(PHYS_FALLING)
+    elif method == "movement":
+        pawn.SetMovementPhysics()
+    elif method == "drop":
+        pawn.DropToGround()
+    elif method == "velocity":
+        pawn.Velocity = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=-600.0)
+    elif method == "nomind":
+        ctrl = pawn.Controller
+        if ctrl is not None:
+            ctrl.UnPossess()
+        pawn.SetPhysics(PHYS_FALLING)
+        if ctrl is not None:
+            ctrl.Possess(pawn, False)
+    elif method == "lift":
+        pawn.Physics = PHYS_FALLING
+        pawn.Move(unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=1.0))
+    elif method == "none":
+        return
+    else:
+        raise ValueError(f"unknown fall method {method!r}")
+
+
+def _capture_balance_state(pawn: UObject) -> None:
+    """
+    Remember the native pawn's BalanceDefinitionState field-by-field.
+
+    The "Digi-Jack" half of a clone's nameplate comes from the balance
+    definition's PlayThroughs[0].DisplayName, which the engine attaches when
+    it spawns a pawn through the population system. Our own Spawn()'d clones
+    skip that entirely, which is why the first (native) clone is titled and
+    every replacement after it shows only the player's name.
+
+    Captured as plain field VALUES rather than by holding the struct, for the
+    same reason every other cache in this file does: the pawn it came off gets
+    destroyed, and a respawn has to work when nothing live is left.
+    """
+    global _cached_balance_fields
+    if _cached_balance_fields is not None:
+        return
+    try:
+        state = pawn.BalanceDefinitionState
+    except Exception:
+        unrealsdk.logging.info("[DoppelgangerImport] pawn has no BalanceDefinitionState property")
+        _cached_balance_fields = {}
+        return
+    fields = {}
+    try:
+        for name in dir(state):
+            if name.startswith("_"):
+                continue
+            try:
+                value = getattr(state, name)
+            except Exception:
+                continue
+            if callable(value):
+                continue
+            fields[name] = value
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] reading BalanceDefinitionState failed:\n{traceback.format_exc()}")
+    _cached_balance_fields = fields
+    unrealsdk.logging.info(f"[DoppelgangerImport] captured BalanceDefinitionState: {fields}")
+
+
+def _apply_balance_state(pawn: UObject, reference_pawn: UObject | None) -> None:
+    """Give a hand-spawned clone the same balance state (and so the same
+    nameplate title) the natively-spawned one gets for free."""
+    if reference_pawn is not None:
+        try:
+            pawn.BalanceDefinitionState = reference_pawn.BalanceDefinitionState
+            unrealsdk.logging.info("[DoppelgangerImport] copied BalanceDefinitionState from the live native pawn")
+            return
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] copying BalanceDefinitionState failed:\n{traceback.format_exc()}")
+    # The struct's real type name is BalanceDefSpawnedActorState (it showed up
+    # in the pawn dump as ScriptStruct'Engine.Pawn:BalanceDefSpawnedActorState')
+    # -- "BalanceDefinitionState" is only the PROPERTY name, which is why
+    # make_struct kept reporting "Couldn't find struct". That failure is
+    # exactly why every clone after the first lost its title: the first one
+    # copies the struct off the live native pawn and works, and every
+    # replacement after it had to rebuild and couldn't.
+    if _cached_balance_fields:
+        try:
+            pawn.BalanceDefinitionState = unrealsdk.make_struct(
+                "BalanceDefSpawnedActorState", **_cached_balance_fields
+            )
+            unrealsdk.logging.info(
+                f"[DoppelgangerImport] rebuilt BalanceDefinitionState -> {pawn.BalanceDefinitionState}"
+            )
+            return
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] rebuilding BalanceDefinitionState failed:\n{traceback.format_exc()}")
+
+
+def _dump_name_state(pawn: UObject, label: str) -> None:
+    """
+    One-time comparison of every name/title-ish member on a pawn.
+
+    The nameplate title is confirmed to come from the balance definition (the
+    DisplayName edit in Pawn_Balance_DeathTrap is what put "Digi-Jack" there),
+    but which property the HUD actually reads it through is a guess -- so dump
+    both pawns' name-ish state once and compare a titled clone against an
+    untitled one instead of guessing again.
+    """
+    try:
+        hits = sorted(
+            n for n in dir(pawn)
+            if not n.startswith("_")
+            and any(k in n.lower() for k in ("name", "balance", "display", "title"))
+        )
+    except Exception:
+        return
+    values = {}
+    for n in hits:
+        try:
+            v = getattr(pawn, n)
+        except Exception:
+            continue
+        if callable(v):
+            continue
+        values[n] = v
+    unrealsdk.logging.info(f"[DoppelgangerImport] name state [{label}]: {values}")
+
+
+_resolved_paths: dict = {}
+
+
+def _resolve_first(class_name: str, paths, label: str):
+    """
+    First of `paths` that actually resolves, or None. Logged once per label.
+
+    Renaming a package inside our .upk moves every object under it, so a single
+    hardcoded path would break the moment a rename lands (and silently -- the
+    lookups here are all wrapped). Trying the candidates in order and reporting
+    the winner makes a rename a no-op for the code and tells us what the file
+    really holds.
+    """
+    if label in _resolved_paths:
+        found, _ = _resolved_paths[label]
+        if found is not None:
+            return found
+    # A miss is never cached. Package content loads on demand, so "not found"
+    # means "not loaded yet" at least as often as it means "does not exist" --
+    # caching that would permanently pin us to the fallback name after one
+    # early lookup.
+    from .characterslot import ensure_our_packages_loaded
+
+    ensure_our_packages_loaded()
+    for path in paths:
+        try:
+            found = unrealsdk.find_object(class_name, path)
+        except Exception:
+            found = None
+        if found is not None:
+            _resolved_paths[label] = (found, path)
+            unrealsdk.logging.info(f"[DoppelgangerImport] resolved {label}: {path}")
+            return found
+    if label not in _resolved_paths:
+        unrealsdk.logging.info(f"[DoppelgangerImport] resolved {label}: NONE of {list(paths)}")
+        _resolved_paths[label] = (None, None)
+    return None
+
+
+def _finish_reskin(pawn: UObject, jack: UObject) -> None:
+    """
+    The BodyClass + re-attach tail of a reskin.
+
+    Split out because the real-anim-tree path returns early from
+    _apply_digijack_look, and skipping the re-attach would leave the render
+    proxy showing the old mesh -- the detach/reattach is what actually makes
+    a swap appear (established with the player mesh swap).
+    """
+    try:
+        if jack.BodyClass is not None:
+            pawn.BodyClass = jack.BodyClass
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] reskin BodyClass failed:\n{traceback.format_exc()}")
+    try:
+        pawn.ForceUpdateComponents(False, False)
+    except Exception:
+        pass
+    try:
+        pawn.DetachComponent(pawn.Mesh)
+        pawn.AttachComponent(pawn.Mesh)
+        unrealsdk.logging.info(f"[DoppelgangerImport] reskin applied to {pawn}")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] reskin detach/reattach failed:\n{traceback.format_exc()}")
+
+
+def _digijack_asset(key: str):
+    """
+    Resolve one entry of DIGIJACK_ASSETS, or None if it is not in BL2 yet.
+
+    Deliberately soft: an asset that has not been imported simply leaves its
+    own piece of the reskin alone rather than failing the whole thing, so the
+    imports can land one at a time and each takes effect on its own.
+    """
+    global _logged_asset_report
+    # Hits are cached, misses are not -- same reasoning as _resolve_first: an
+    # asset that is not resident yet would otherwise stay "missing" forever.
+    if _asset_cache.get(key) is not None:
+        return _asset_cache[key]
+    class_name, path = DIGIJACK_ASSETS[key]
+    try:
+        found = unrealsdk.find_object(class_name, path)
+    except Exception:
+        found = None
+    if found is not None:
+        _asset_cache[key] = found
+    return found
+
+
+def _report_digijack_assets() -> None:
+    """One line per asset saying whether it is present -- an import checklist."""
+    global _logged_asset_report
+    if _logged_asset_report:
+        return
+    _logged_asset_report = True
+    missing = []
+    for key in DIGIJACK_ASSETS:
+        class_name, path = DIGIJACK_ASSETS[key]
+        present = _digijack_asset(key) is not None
+        unrealsdk.logging.info(f"[DoppelgangerImport] asset {'OK  ' if present else 'MISS'} {key}: {path}")
+        if not present:
+            missing.append(path)
+    if missing:
+        unrealsdk.logging.info(f"[DoppelgangerImport] {len(missing)} Digi-Jack asset(s) still to import")
+
+
+def _apply_digijack_look(pawn: UObject | None) -> None:
+    """
+    Reskin a spawned clone from Deathtrap into Jack, at runtime.
+
+    Same recipe characterslot.py uses on the player pawn, which is already
+    confirmed working in-game: SetSkeletalMesh/SetMaterial (the setters, not
+    property writes -- those don't dirty the render state), then
+    ForceUpdateComponents, then a full detach/reattach of the mesh component,
+    which is the step that actually made the player's swap appear.
+
+    Every part is individually guarded: this runs at the very end of a spawn
+    that is otherwise already working, so a failure here must never cost us a
+    clone. Idempotent per pawn via _reskinned_pawns.
+    """
+    if not APPLY_DIGIJACK_LOOK or pawn is None:
+        return
+    try:
+        if pawn.Mesh is None:
+            return
+        # Full path, not pawn.Name -- bare names are only unique within a level,
+        # and clones live in Loader.TheWorld while the native pawn lives in the
+        # map's own level, so a collision would silently skip a whole reskin.
+        name = pawn._path_name()
+    except Exception:
+        return
+    if name in _reskinned_pawns:
+        return
+    _reskinned_pawns.add(name)
+
+    try:
+        jack = unrealsdk.find_object("WillowPlayerPawn", JACK_PAWN_ARCHETYPE_PATH)
+    except Exception:
+        jack = None
+    if jack is None or jack.Mesh is None or jack.Mesh.SkeletalMesh is None:
+        unrealsdk.logging.info(
+            f"[DoppelgangerImport] reskin skipped: {JACK_PAWN_ARCHETYPE_PATH} not resolvable"
+        )
+        return
+
+    _report_digijack_assets()
+
+    # Prefer TPS's real clone body; fall back to whatever the player archetype
+    # is wearing, which is the same skeleton under a different name.
+    body_mesh = _digijack_asset("body_mesh") or jack.Mesh.SkeletalMesh
+
+    # If the archetype already carries Jack's body (the data-side rebuild of
+    # Pawn_DeathTrap), there is nothing for this pass to do -- and doing it
+    # anyway means a detach/reattach of the body mesh underneath an archetype
+    # HeadMesh that is parented to it. Leave a pawn that is born correct alone.
+    try:
+        if pawn.Mesh.SkeletalMesh is not None and pawn.Mesh.SkeletalMesh == body_mesh:
+            unrealsdk.logging.info("[DoppelgangerImport] archetype already carries Jack's body -- reskin skipped")
+            return
+    except Exception:
+        pass
+    try:
+        pawn.Mesh.SetSkeletalMesh(body_mesh)
+        unrealsdk.logging.info(f"[DoppelgangerImport] reskin: SetSkeletalMesh({body_mesh})")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] reskin SetSkeletalMesh failed:\n{traceback.format_exc()}")
+        return
+
+    physics_asset = _digijack_asset("physics_asset")
+    if physics_asset is not None:
+        try:
+            pawn.Mesh.PhysicsAsset = physics_asset
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] reskin PhysicsAsset failed:\n{traceback.format_exc()}")
+
+    # Real Digi-Jacks use a much narrower, taller capsule than Deathtrap's
+    # (88/30 against 75/40) -- Jack is a person, Deathtrap is a robot.
+    try:
+        if pawn.CylinderComponent is not None:
+            pawn.CylinderComponent.CollisionHeight = DIGIJACK_COLLISION_HEIGHT
+            pawn.CylinderComponent.CollisionRadius = DIGIJACK_COLLISION_RADIUS
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] reskin collision size failed:\n{traceback.format_exc()}")
+
+    # The holo material is the whole "digistructed" look -- confirmed from the
+    # live dump that it is a MATERIAL, not particles (the only ParticleSystem
+    # on a real clone is the wrist-gun muzzle effect).
+    material = _digijack_asset("body_material")
+    if material is None:
+        try:
+            material = unrealsdk.find_object("MaterialInstanceConstant", JACK_BODY_MATERIAL_PATH)
+        except Exception:
+            material = None
+    if material is not None:
+        try:
+            pawn.Mesh.SetMaterial(0, material)
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] reskin SetMaterial failed:\n{traceback.format_exc()}")
+
+    # Jack's skeleton sits at a different origin than Deathtrap's, so the
+    # component offset the pawn ships with would bury or float him.
+    try:
+        pawn.Mesh.Translation = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=DIGIJACK_MESH_TRANSLATION_Z)
+        pawn.Mesh.Scale = DIGIJACK_MESH_SCALE
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] reskin translation/scale failed:\n{traceback.format_exc()}")
+
+    # Deathtrap's AnimTree driving Jack's skeleton is what bent the clones
+    # double, so the original anim data can't just be left alone. Copy the
+    # player archetype's tree if we can, and fall back to clearing the anim
+    # data outright -- a clean bind pose beats a contorted one.
+    # AnimTreeTemplate is only a template: writing the property does NOT
+    # re-instance the tree the component is already running, so a pawn that
+    # was initialized with Deathtrap's tree kept driving Jack's skeleton with
+    # Deathtrap's animation data no matter what the property said -- that is
+    # what bent the clones double. The only one that ever came out right was
+    # the very first, because it was Spawn()'d from a template that had
+    # already been reskinned, so it never instanced the wrong tree at all.
+    # SetAnimTreeTemplate is the real setter and does re-instance.
+    # TPS's own clone anim tree + animset, once imported, is the correct
+    # answer and replaces the player-tree stand-in entirely.
+    real_tree = _digijack_asset("anim_tree")
+    real_animset = _digijack_asset("anim_set")
+    if real_tree is not None:
+        try:
+            if real_animset is not None:
+                pawn.Mesh.AnimSets = [real_animset]
+            try:
+                pawn.Mesh.SetAnimTreeTemplate(real_tree)
+            except Exception:
+                pawn.Mesh.AnimTreeTemplate = real_tree
+            unrealsdk.logging.info(f"[DoppelgangerImport] reskin: real Digi-Jack anim tree {real_tree}")
+            _finish_reskin(pawn, jack)
+            return
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] real anim tree failed:\n{traceback.format_exc()}")
+
+    copied_anims = False
+    if COPY_JACK_ANIMTREE:
+        try:
+            pawn.Mesh.AnimSets = jack.Mesh.AnimSets
+            try:
+                pawn.Mesh.SetAnimTreeTemplate(jack.Mesh.AnimTreeTemplate)
+                setter = "SetAnimTreeTemplate"
+            except Exception:
+                pawn.Mesh.AnimTreeTemplate = jack.Mesh.AnimTreeTemplate
+                setter = "property assignment (SetAnimTreeTemplate unavailable)"
+            copied_anims = True
+            unrealsdk.logging.info(
+                f"[DoppelgangerImport] reskin: anim tree via {setter} -> {pawn.Mesh.AnimTreeTemplate}"
+            )
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] reskin anim copy failed:\n{traceback.format_exc()}")
+    if not copied_anims:
+        try:
+            pawn.Mesh.AnimSets = []
+            pawn.Mesh.AnimTreeTemplate = None
+            unrealsdk.logging.info("[DoppelgangerImport] reskin: cleared Deathtrap anim data (bind pose)")
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] reskin anim clear failed:\n{traceback.format_exc()}")
+
+    # BodyClassDefinition.BodyComposition -- not the pawn's own Mesh/HeadMesh
+    # properties -- is what drives real body/head assembly via its
+    # CustomSkin/CustomHead attachments (established for the player swap in
+    # characterslot.py). Jack's body mesh is headless on its own, which is why
+    # the clones have no head; his BodyClass is what knows about the separate
+    # head mesh.
+    try:
+        if jack.BodyClass is not None:
+            pawn.BodyClass = jack.BodyClass
+            unrealsdk.logging.info(f"[DoppelgangerImport] reskin: BodyClass -> {pawn.BodyClass}")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] reskin BodyClass failed:\n{traceback.format_exc()}")
+
+    try:
+        pawn.ForceUpdateComponents(False, False)
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] reskin ForceUpdateComponents failed:\n{traceback.format_exc()}")
+
+    try:
+        pawn.DetachComponent(pawn.Mesh)
+        pawn.AttachComponent(pawn.Mesh)
+        unrealsdk.logging.info(f"[DoppelgangerImport] reskin applied to {pawn}")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] reskin detach/reattach failed:\n{traceback.format_exc()}")
+
+
+def _get_pawn_archetype() -> UObject | None:
+    """
+    The permanent Pawn_DeathTrap archetype -- see NATIVE_PAWN_ARCHETYPE_PATH.
+    Looked up once and kept; unlike the live-pawn references cached elsewhere
+    in this file, an archetype is a package object that is never destroyed, so
+    it deliberately survives _on_ended's cache reset.
+    """
+    global _cached_archetype, _archetype_lookup_failed
+    if _cached_archetype is not None or _archetype_lookup_failed:
+        return _cached_archetype
+    found = _resolve_first("WillowAIPawn", NATIVE_PAWN_ARCHETYPE_PATHS, "pawn archetype")
+    if found is None:
+        _archetype_lookup_failed = True
+        unrealsdk.logging.info(
+            "[DoppelgangerImport] no pawn archetype found -- respawns will only work while a "
+            "live native pawn exists"
+        )
+        return None
+    _cached_archetype = found
+    unrealsdk.logging.info(
+        f"[DoppelgangerImport] cached pawn archetype: {found} "
+        f"(CylinderComponent={found.CylinderComponent}, Mesh={found.Mesh}, AIClass={found.AIClass})"
+    )
+    # Decisive test for whether a data reference pulls an imported asset in:
+    # if the archetype's own AnimSets lists Anim_JackClone, the object IS
+    # loaded and find_object should see it. If it lists it but find_object
+    # still reports MISS, the path or class in DIGIJACK_ASSETS is wrong rather
+    # than the loading.
+    try:
+        unrealsdk.logging.info(
+            f"[DoppelgangerImport] archetype Mesh.AnimSets = {list(found.Mesh.AnimSets)}, "
+            f"AnimTreeTemplate = {found.Mesh.AnimTreeTemplate}"
+        )
+        # Spawned pawns come back with HeadMesh None. This says whether the
+        # ARCHETYPE has it (edit took, Spawn() just doesn't copy it) or not
+        # (the .upk edit didn't land) -- two different fixes.
+        try:
+            head = found.HeadMesh
+            detail = "" if head is None else f" (SkeletalMesh={head.SkeletalMesh}, class={head.Class.Name})"
+            unrealsdk.logging.info(f"[DoppelgangerImport] archetype HeadMesh = {head}{detail}")
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.info(f"[DoppelgangerImport] archetype HeadMesh unreadable: {e!r}")
+        # Is HeadMesh even loadable from disk on this class? A property flagged
+        # transient (CPF_Transient = 0x2000) is never deserialized, so a value
+        # sitting in the .upk is simply ignored -- which would explain a
+        # correctly-edited file reading None at runtime twice in a row, with
+        # two different components.
+        for owner in ("WillowGame.WillowAIPawn", "WillowGame.WillowPawn", "Engine.Pawn", "WillowGame.WillowPlayerPawn"):
+            try:
+                prop = unrealsdk.find_object("ObjectProperty", f"{owner}:HeadMesh")
+            except Exception:
+                prop = None
+            if prop is None:
+                continue
+            try:
+                flags = int(prop.PropertyFlags)
+                unrealsdk.logging.info(
+                    f"[DoppelgangerImport] {owner}:HeadMesh PropertyFlags=0x{flags:x} "
+                    f"transient={bool(flags & 0x2000)} component={bool(flags & 0x800000)}"
+                )
+            except Exception as e:  # noqa: BLE001
+                unrealsdk.logging.info(f"[DoppelgangerImport] {owner}:HeadMesh flags unreadable: {e!r}")
+            break
+        else:
+            unrealsdk.logging.info("[DoppelgangerImport] no HeadMesh ObjectProperty found on any candidate class")
+    except Exception:
+        unrealsdk.logging.info("[DoppelgangerImport] couldn't read archetype AnimSets")
+    return found
+
+
+def _apply_native_spawn_offset() -> None:
+    """
+    Write the native pawn's spawn placement live, instead of editing the UPK.
+
+    Behavior_SpawnFromPopulationSystem_8.SpawnLocOffset was written off
+    earlier as an engine-only OUTPUT, because reading it back after a cast
+    showed a value nobody had set. The read-back is real, but the conclusion
+    was wrong: zeroing the field in the UPK visibly moved the native pawn from
+    in front of the player to consistently behind them, which only makes sense
+    if the field is also an input. So it is read at spawn time and overwritten
+    afterwards -- writing it fresh on every activation covers that, and does
+    it without a manual file swap between tests.
+
+    SUPERSEDED, kept because it is harmless and still worth a data point:
+    with an offset written and read back intact, the native pawn still landed
+    ~272 units directly behind the player with no lateral component, matching
+    neither the value written nor any rotation of it. _reposition_native does
+    the real work now.
+    """
+    behavior = _resolve_first(
+        "Behavior_SpawnFromPopulationSystem", SPAWN_BEHAVIOR_PATHS, "native spawn behavior"
+    )
+    if behavior is None:
+        unrealsdk.logging.info("[DoppelgangerImport] native spawn behavior not found -- leaving placement to the engine")
+        return
+
+    # bRelativeSpawnOffset turns out to mean "relative to the context actor's
+    # LOCATION", not its rotation: with a fixed offset written, the native pawn
+    # landed at a constant position relative to the player but a constant
+    # direction in the WORLD, unaffected by which way the player faced. So the
+    # rotation has to be applied on this side -- write an offset already
+    # rotated into world axes using the player's facing at cast time.
+    yaw = None
+    try:
+        if _pc is not None:
+            yaw = _pc.Rotation.Yaw if _pc.Rotation is not None else _pc.Pawn.Rotation.Yaw
+    except Exception:
+        yaw = None
+    if yaw is None:
+        unrealsdk.logging.info("[DoppelgangerImport] no yaw available -- skipping native spawn placement")
+        return
+    (fwd_x, fwd_y), (right_x, right_y) = _forward_right(yaw)
+    lateral = SPAWN_OFFSET_RIGHT * NATIVE_SIDE
+
+    try:
+        behavior.SpawnLocOffset = unrealsdk.make_struct(
+            "Vector",
+            X=fwd_x * SPAWN_OFFSET_FORWARD + right_x * lateral,
+            Y=fwd_y * SPAWN_OFFSET_FORWARD + right_y * lateral,
+            Z=0.0,
+        )
+        behavior.bRelativeSpawnOffset = True
+        behavior.bSpawnOnGround = True
+        unrealsdk.logging.info(
+            f"[DoppelgangerImport] wrote native SpawnLocOffset={behavior.SpawnLocOffset} for yaw={yaw} "
+            f"(bRelativeSpawnOffset={behavior.bRelativeSpawnOffset}, bSpawnOnGround={behavior.bSpawnOnGround})"
+        )
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] writing SpawnLocOffset failed:\n{traceback.format_exc()}")
+
+
+def _retire_native(skill: UObject, native: UObject) -> None:
+    """
+    Remove the native pawn AND free the skill's DeathTrap slot, together.
+
+    DeathtrapActionSkill.OnActionSkillTick ends the entire action skill the
+    moment it sees `DeathTrap != none && DeathTrap.IsDead()`. Destroying the
+    pawn alone is not enough -- the reference survives as pending-kill but
+    non-null, so that check still passes and the skill still ends. That single
+    line is what made walking out of leash range kill both clones, and what
+    made the native pawn's own decay timeout end the skill early.
+    RemoveInstanceData is DeathtrapActionSkill's own native API for clearing
+    the slot, so the two always happen as a pair.
+    """
+    # Anything cached OFF this pawn dies with it. _cached_max_health is a plain
+    # float and the class/AIClass references are permanent package objects, so
+    # those survive -- but the mesh component and pool manager are subobjects of
+    # the pawn about to be destroyed, and keeping them is how a dangling pointer
+    # reaches native code later.
+    global _cached_mesh_component, _cached_pool_manager
+    _cached_mesh_component = None
+    _cached_pool_manager = None
+
+    _cleanup_pawn(native)
+    try:
+        skill.RemoveInstanceData("DeathTrap")
+        unrealsdk.logging.info(f"[DoppelgangerImport] retired native pawn -- DeathTrap slot now {skill.DeathTrap}")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] RemoveInstanceData('DeathTrap') failed:\n{traceback.format_exc()}")
+
+
+def _queue_cleanup_all(reason: str) -> None:
+    """
+    Hand every tracked clone to the deferred queue instead of destroying it now.
+    See _pending_cleanup for why this cannot happen inline on skill end.
+    """
+    if not _clones:
+        return
+    unrealsdk.logging.info(f"[DoppelgangerImport] queueing {len(_clones)} clone(s) for cleanup: {reason}")
+    for entry in list(_clones):
+        _pending_cleanup.append(entry["path"])
+    _clones.clear()
+
+
+def _drain_pending_cleanup() -> None:
+    """Destroy anything queued, from our own tick rather than the engine's."""
+    if not _pending_cleanup:
+        return
+    # One pawn per tick. Destroying two actors in the same frame is what every
+    # crash so far has landed immediately after; staggering costs nothing and
+    # removes a whole class of ordering problems inside the engine.
+    pending = [_pending_cleanup.pop(0)]
+    drained_last = not _pending_cleanup
+    for path in pending:
+        pawn = _resolve_pawn(path)
+        if pawn is None:
+            continue
+        try:
+            _cleanup_pawn(pawn)
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] deferred cleanup failed:\n{traceback.format_exc()}")
+
+    # Every clone is gone now, so it is finally safe to hand Gaige her AI
+    # class values back -- see the note in _on_ended for why this cannot
+    # happen while any clone is still alive.
+    if drained_last and not _active:
+        _restore_shared_data()
+
+
+def _cleanup_all_clones(reason: str) -> None:
+    """Retire every clone we own. Used on skill end and on a fresh activation."""
+    if not _clones:
+        return
+    unrealsdk.logging.info(f"[DoppelgangerImport] cleaning up {len(_clones)} tracked clone(s): {reason}")
+    for entry in list(_clones):
+        pawn = _resolve_pawn(entry["path"])
+        if pawn is None:
+            continue
+        try:
+            _cleanup_pawn(pawn)
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] cleanup of {entry} failed:\n{traceback.format_exc()}")
+    _clones.clear()
+
+
+def _drive_duration() -> None:
+    """
+    Run the action-skill duration ourselves and feed the HUD bar.
+
+    The controller reports GetActionSkillDuration() == 40.0, but its
+    ActionSkillTime is -1.0 and all three ActionSkillTimers are stopped
+    (bIsRunning=False, Delay=0, EventTime=0) -- nothing native is counting
+    anything down, which is one root cause for both the missing bar and the
+    skill running forever. SetActionSkillTime is a real function on
+    WillowPlayerController (it showed up in the live member dump), so push the
+    remaining time into it every frame and deactivate at zero.
+    """
+    global _duration_expired, _set_action_skill_time_failed
+    if _pc is None or _started_time is None or _duration_expired:
+        return
+    duration = _skill_duration if _skill_duration is not None else ACTION_SKILL_DURATION_FALLBACK
+    remaining = max(0.0, duration - (time.monotonic() - _started_time))
+
+    # SetActionSkillTime turned out to take NO arguments ("takes 0 positional
+    # args, but 1 were given") -- it is the engine's own recalculate call, not
+    # a setter we can feed. ActionSkillTime is a plain float property, so write
+    # it directly.
+    #
+    # UNCONFIRMED that this is what the HUD reads, though -- see
+    # _on_deferred_skill_time below, which is the likelier route for Deathtrap
+    # specifically. Harmless either way.
+    # MEASURED, not assumed (doppelbarwatch, Gaige with Deathtrap out): the
+    # controller's ActionSkillTime rises linearly 0.0156 -> 0.9887 over the
+    # 60s, the HUD movie caches exactly that value, and the skill's
+    # GetDeferredActionSkillTime() returns 0.0 the whole time. So the bar reads
+    # ActionSkillTime as the FRACTION ELAPSED, 0..1. We had been writing
+    # seconds remaining (39.3 -> 0.9), which is off the top of the bar for the
+    # entire activation -- and the "split-second flash" the user saw was the
+    # last second, when the value finally dipped below 1.0.
+    if not _set_action_skill_time_failed:
+        try:
+            _pc.ActionSkillTime = min(1.0, max(0.0, (duration - remaining) / duration)) if duration > 0 else 1.0
+        except Exception:
+            _set_action_skill_time_failed = True
+            unrealsdk.logging.error(
+                "[DoppelgangerImport] writing ActionSkillTime failed -- the bar stays unavailable, "
+                f"but the skill will still be ended on time:\n{traceback.format_exc()}"
+            )
+
+    # Decoded from WillowGame.upk's bytecode, not guessed: ActionSkill's
+    # EnableActionSkillHUD / TickActionSkillHUD / DisableActionSkillHUD are
+    # EMPTY events in the base class ("04 0b 53" -- return nothing) and
+    # DeathtrapActionSkill does not override them (only Buzzaxe, DualWield,
+    # Execute and Lift do). Calling them did nothing, which is why the bar never
+    # drew. The real switch is native: WillowHUDGFxMovie.EnableActionSkill(
+    # bEnable, Skill), reached through WillowPawn.NotifyHUDOfEnableActionSkill(
+    # bEnable, Skill) -- a script function whose whole body is
+    #   PC = PlayerController(Controller); HUD = WillowHUD(PC.myHUD);
+    #   HUD.GetHUDMovie().EnableActionSkill(bEnable, Skill)
+    # After that the native WillowHUDGFxMovie.UpdateActionSkill() drives the
+    # fill on its own from the controller's ActionSkillTime, kept written above.
+    global _hud_bar_enabled, _hud_tick_failed
+    skill = _action_skill
+    if skill is not None and not _hud_bar_enabled and not _hud_tick_failed:
+        _hud_bar_enabled = True
+        try:
+            pawn = _pc.Pawn
+            # Keyword args only: the .upk export table lists params in reverse
+            # declaration order, and positional (True, skill) was rejected with
+            # "Unable to cast bool to UObject".
+            pawn.NotifyHUDOfEnableActionSkill(Skill=skill, bEnable=True)
+            unrealsdk.logging.info(f"[DoppelgangerImport] NotifyHUDOfEnableActionSkill(True, {skill}) ok")
+        except Exception:
+            _hud_tick_failed = True
+            unrealsdk.logging.error("[DoppelgangerImport] NotifyHUDOfEnableActionSkill failed: " + traceback.format_exc())
+
+    if remaining <= 0.0:
+        _duration_expired = True
+        unrealsdk.logging.info(f"[DoppelgangerImport] duration of {duration}s elapsed -- ending the action skill")
+        _end_action_skill()
+
+
+def _end_action_skill() -> None:
+    """
+    Deactivate the running action skill.
+
+    The exact call isn't documented anywhere we have access to -- the
+    decompiled tick body only shows `MyWillowPC.ServerDeactivateSkill(...)`
+    with its arguments elided -- so try the plausible shapes and log which one
+    lands, the same probe-and-record approach that settled FindSpot's real
+    return type. Once one is confirmed the rest can be deleted.
+    """
+    # Settled by the probe: ServerDeactivateSkill takes a SkillToDeactivate,
+    # and it must be a SkillDefinition -- passing the running ActionSkill
+    # instance was rejected with "Object is not instance of SkillDefinition".
+    # The definition is the one the skill tree hands out.
+    skill = _action_skill
+    definition = None
+    if _pc is not None:
+        try:
+            definition = _pc.PlayerSkillTree.GetActionSkill()
+        except Exception:
+            definition = None
+    if definition is None and skill is not None:
+        for attr in ("Definition", "SkillDef", "MySkillDefinition"):
+            try:
+                definition = getattr(skill, attr)
+            except Exception:
+                definition = None
+            if definition is not None:
+                break
+
+    attempts = []
+    if _pc is not None and definition is not None:
+        attempts.append(
+            (f"pc.ServerDeactivateSkill({definition})", lambda: _pc.ServerDeactivateSkill(definition))
+        )
+    if skill is not None:
+        attempts += [
+            ("skill.ClientActionSkillWantsToDeactivate()", lambda: skill.ClientActionSkillWantsToDeactivate()),
+            ("skill.OnActionSkillWantsToDeactivate()", lambda: skill.OnActionSkillWantsToDeactivate()),
+        ]
+    for label, call in attempts:
+        try:
+            call()
+        except Exception as e:  # noqa: BLE001 -- probing unknown signatures
+            unrealsdk.logging.info(f"[DoppelgangerImport] end skill: {label} rejected ({e!r})")
+            continue
+        unrealsdk.logging.info(f"[DoppelgangerImport] end skill: {label} ACCEPTED")
+        return
+    unrealsdk.logging.info(
+        "[DoppelgangerImport] end skill: no call shape accepted -- leaving the skill running"
+    )
+
+
+@hook("WillowGame.ActionSkill:GetDeferredActionSkillTime", Type.PRE)
+def _on_deferred_skill_time(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: None,
+    func: BoundFunction,
+) -> tuple[type[Block], float] | None:
+    """
+    Report our remaining duration when the HUD asks the skill for it.
+
+    A string scan of BL2's own WillowGame.upk turned up the real duration-bar
+    machinery, and none of it was on the objects probed until now:
+    GFxActionSkillHasBar, GFxActionSkillBarPath, GFxActionSkillDeferTimeToSkill,
+    CachedActionSkillTime, TickActionSkillHUD -- all members of
+    WillowHUDGFxMovie, the Scaleform HUD movie, which is a different object
+    from pc.myHUD. Crucially there is a "defer time to skill" switch, and
+    DeathtrapActionSkill really does carry GetDeferredActionSkillTime. So for
+    Deathtrap the bar is most likely fed by the SKILL reporting its own
+    remaining time -- which would also mean the controller's ActionSkillTime
+    sitting at -1.0 is completely normal and never was the problem.
+
+    Cheap to test either way: if Deathtrap doesn't use the deferred path this
+    hook simply never fires for it.
+    """
+    # Retired as an override. doppelbarwatch on Gaige shows the native
+    # DeathtrapActionSkill returning 0.0 here for the whole activation while
+    # her bar works, so feeding it seconds was at best ignored and at worst
+    # the thing pushing ActionSkillTime off-scale. Left in place only to log
+    # that the engine still asks, once.
+    if not _active or _started_time is None:
+        return None
+    global _logged_deferred_time
+    if not _logged_deferred_time:
+        _logged_deferred_time = True
+        unrealsdk.logging.info("[DoppelgangerImport] GetDeferredActionSkillTime called; leaving the native 0.0")
+    return None
+
+
+@hook("WillowGame.ActionSkill:OnActionSkillTick")
+def _on_skill_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    """
+    Per-frame guard that runs BEFORE DeathtrapActionSkill's own tick body.
+
+    Two jobs, both of which have to happen at frame rate rather than on this
+    file's 0.5s lifecycle tick: unslot a dead native pawn before the native
+    code can see it and end the whole skill (see _retire_native), and keep the
+    duration bar moving smoothly (see _drive_duration).
+    """
+    if not _active:
+        return
+    global _last_frame_delta
+    try:
+        _last_frame_delta = float(args.DeltaTime)
+    except Exception:
+        pass
+    if _skill_has_deathtrap:
+        try:
+            native = obj.DeathTrap
+        except Exception:
+            native = None
+        if native is not None and not USE_NATIVE_PAWN:
+            # Hide it the same frame it appears. The real retire still happens
+            # on the lifecycle tick (never Destroy() inside the engine's own
+            # tick stack), but this stops it being visible behind the player
+            # for the half-second in between.
+            try:
+                if not native.bHidden:
+                    native.bHidden = True
+                    if native.Mesh is not None:
+                        native.Mesh.SetHidden(True)
+            except Exception:
+                pass
+        if native is not None:
+            try:
+                dead = native.IsDead()
+            except Exception:
+                dead = False
+            if dead:
+                unrealsdk.logging.info(
+                    "[DoppelgangerImport] native pawn is dead -- unslotting it before the native tick "
+                    "can end the skill"
+                )
+                _retire_native(obj, native)
+    _drive_duration()
+
+
+# A native fault cannot be caught or logged after the fact, so the only way
+# to localise one is to leave a trail before it happens: the last breadcrumb
+# in the log names the phase we died in. Cheap to leave on while crashes are
+# still being chased.
+LOG_TICK_PHASES = True
+
+
+def _phase(name: str) -> None:
+    if LOG_TICK_PHASES:
+        unrealsdk.logging.info("[DoppelgangerImport] .. " + name)
+
+
+def _tick_lifecycle() -> None:
+    global _dumped_reference_turret, _dumped_next_tick_physics, _duration_expired
+    skill = _action_skill
+    if skill is None or _pc is None or _pc.Pawn is None:
+        if _DEBUG:
+            unrealsdk.logging.info(
+                f"[DoppelgangerImport] tick skipped: skill={skill}, pc={_pc}, "
+                f"pc.Pawn={_pc.Pawn if _pc is not None else 'N/A'}"
+            )
+        return
+
+    if _DEBUG:
+        deathtrap_hp = skill.DeathTrap.GetHealth() if skill.DeathTrap else "N/A"
+        unrealsdk.logging.info(
+            f"[DoppelgangerImport] tick: DeathTrap={skill.DeathTrap} (hp={deathtrap_hp}), "
+            f"clones={[(e['side'], e['path']) for e in _clones]}"
+        )
+
+    if _DEBUG and not _dumped_reference_turret and skill.DeathTrap is not None:
+        _dumped_reference_turret = True
+        _dump_reference_turret(skill.DeathTrap)
+
+    # Cache reference values from the native DeathTrap pawn -- must happen
+    # before we can build our own custom clone from them.
+    _phase("cache reference values")
+    _cache_reference_values_if_needed(skill)
+
+    # Decay and leash are the same rules for every Digi-Jack, native or ours,
+    # so settle whether this tick applies decay before touching any of them.
+    global _last_decay_apply_time
+    now = time.monotonic()
+    should_decay = _last_decay_apply_time is None or now - _last_decay_apply_time >= HEALTH_DECAY_INTERVAL
+    if should_decay:
+        _last_decay_apply_time = now
+
+    # --- retire the native pawn outright -----------------------------------
+    # Everything it needs to be copied has been cached by now (see
+    # _cache_reference_values_if_needed, which runs just above), so it has no
+    # further use -- and leaving it alive means one clone that is placed,
+    # animated and assembled differently from the other. See USE_NATIVE_PAWN.
+    if not USE_NATIVE_PAWN and skill.DeathTrap is not None and _cached_max_health is not None:
+        unrealsdk.logging.info("[DoppelgangerImport] retiring the native pawn -- running both clones ourselves")
+        _retire_native(skill, skill.DeathTrap)
+
+    # --- the native pawn ---------------------------------------------------
+    # Treated as just another Digi-Jack: it decays and leashes exactly like
+    # ours do. The one thing that must never happen is leaving it sitting in
+    # the DeathTrap slot while dead, so its health is deliberately never
+    # written down to 0 -- once decay WOULD take it there it gets retired
+    # instead, slot and all. (A kill by anything else is caught a frame later
+    # by _on_skill_tick, which does the same thing.)
+    _phase("native upkeep")
+    native = skill.DeathTrap
+    if native is not None and NATIVE_RETIRE_ON_DECAY:
+        try:
+            reason = None
+            health = native.GetHealth()
+            if health <= 0:
+                reason = "died"
+            elif _distance(_pc.Pawn.Location, native.Location) > LEASH_DISTANCE:
+                reason = "leashed"
+            elif should_decay:
+                new_health = health - native.GetMaxHealth() * HP_DECAY_PERCENT_PER_SEC * HEALTH_DECAY_INTERVAL
+                if new_health <= 0:
+                    reason = "decayed"
+                else:
+                    native.SetHealth(new_health)
+            if reason is not None:
+                unrealsdk.logging.info(f"[DoppelgangerImport] native pawn {reason} -- retiring it")
+                _retire_native(skill, native)
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] native pawn upkeep failed:\n{traceback.format_exc()}")
+
+    # --- our own clones ----------------------------------------------------
+    # Each is leashed against its OWN distance from the player, which is the
+    # per-clone leash asked for: walking away from one no longer has any
+    # bearing on the other, and neither one leaving ends the skill.
+    _phase("clone upkeep")
+    for entry in list(_clones):
+        pawn = _resolve_pawn(entry["path"])
+        if pawn is None:
+            # Gone already -- the engine got there first. Drop the entry rather
+            # than touching it.
+            unrealsdk.logging.info(f"[DoppelgangerImport] clone no longer exists, dropping: {entry['path']}")
+            _clones.remove(entry)
+            continue
+        try:
+            reason = None
+            health = pawn.GetHealth()
+            if health <= 0:
+                reason = "died"
+            elif _distance(_pc.Pawn.Location, pawn.Location) > LEASH_DISTANCE:
+                reason = "leashed"
+            elif should_decay:
+                new_health = health - pawn.GetMaxHealth() * HP_DECAY_PERCENT_PER_SEC * HEALTH_DECAY_INTERVAL
+                if new_health <= 0:
+                    reason = "decayed"
+                else:
+                    pawn.SetHealth(new_health)
+            if reason is not None:
+                unrealsdk.logging.info(
+                    f"[DoppelgangerImport] clone {reason} (side={entry['side']}) -- cleaning up {pawn}"
+                )
+                _cleanup_pawn(pawn)
+                _clones.remove(entry)
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] clone upkeep failed, dropping it:\n{traceback.format_exc()}")
+            if entry in _clones:
+                _clones.remove(entry)
+
+    # --- top back up to MAX_CLONES ----------------------------------------
+    # Real Digi-Jacks are replaced whenever one dies, for as long as the skill
+    # runs (confirmed in the live TPS dump: clone health snapped straight back
+    # to full the instant it hit 0). The old version could only ever refill
+    # one slot, and gave up entirely once the native pawn was gone, because it
+    # used that live pawn as its spawn template -- the archetype fallback in
+    # _spawn_clone is what lifts that restriction.
+    global _last_spawn_attempt_time
+    alive = len(_clones) + (1 if skill.DeathTrap is not None else 0)
+    # The RESPAWN_DELAY gate is for replacements after a death; the initial
+    # fill should put every clone down at once, so it only applies once the
+    # first spawn has happened.
+    # One spawn per tick, gated by CLONE_SPAWN_STAGGER during the initial
+    # fill and by RESPAWN_DELAY for replacements after a death -- TPS staggers
+    # its first two clones slightly rather than placing both at once.
+    # "Initial fill" means the activation has not yet placed its full set --
+    # not "no clones yet". The old test flipped to False the moment clone 1
+    # existed, so clone 2 waited out the 2s RESPAWN_DELAY meant for deaths.
+    global _initial_spawns
+    initial_fill = _initial_spawns < MAX_CLONES
+    gap = CLONE_SPAWN_STAGGER if initial_fill else RESPAWN_DELAY
+    gate_ok = _last_spawn_attempt_time is None or now - _last_spawn_attempt_time >= gap
+    if (
+        alive < MAX_CLONES
+        and not _duration_expired
+        and _started_time is not None
+        and now - _started_time >= SECOND_CLONE_SPAWN_DELAY
+        and gate_ok
+    ):
+        alive += 1
+        _last_spawn_attempt_time = now
+        if initial_fill:
+            _initial_spawns += 1
+        taken = {round(e["side"], 3) for e in _clones}
+        if skill.DeathTrap is not None:
+            taken.add(round(NATIVE_SIDE, 3))
+        side = next((s for s in CLONE_SIDES if round(s, 3) not in taken), CLONE_SIDES[-1])
+        _dumped_next_tick_physics = 0
+        # Circuit breaker. If _spawn_clone raises after Spawn() has already
+        # succeeded, the pawn exists but is never registered, and this block
+        # runs again next tick -- that is exactly how one AttributeError put
+        # 218 clones in the level. Any exception here ends the activation.
+        global _spawn_failures
+        try:
+            new_pawn = _spawn_clone(skill.DeathTrap, side)
+        except Exception:
+            _spawn_failures += 1
+            unrealsdk.logging.error(
+                f"[DoppelgangerImport] _spawn_clone raised ({_spawn_failures}); ending the skill rather than "
+                "retrying every tick: " + traceback.format_exc()
+            )
+            _duration_expired = True
+            _end_action_skill()
+            return
+        if new_pawn is not None:
+            path = _pawn_path(new_pawn)
+            if path is not None:
+                _clones.append({"path": path, "side": side})
+
+    _phase("duration")
+    _drive_duration()

@@ -1,0 +1,9 @@
+# Decompressed game packages, working copies and backups of .upk files --
+# hundreds of MB of binaries that live in the game folders / UPK Explorer.
+extracted-assets/
+Mods/upk backups/
+*.upk
+
+# Python
+__pycache__/
+*.pyc
