@@ -2540,3 +2540,257 @@ def _ringwatch_command(line: str, cmd_len: int) -> None:
 
 
 add_command("doppelringwatch", _ringwatch_command)
+
+
+# ---------------------------------------------------------------- doppelsound
+# `doppelsound <AkEvent path or object name>`: PlayAkEvent on the player pawn.
+# Checks that the merged Tulip banks (build_jack_audio.py) really carry Jack's
+# Wwise objects -- an AkEvent object whose bank is missing plays nothing.
+# `doppelsound list` prints every Ake_Quince event object loaded.
+_sound_pending = {"at": 0.0, "event": None, "mode": "pawn", "hooked": False}
+
+
+def _doppelsound_fire(obj, args, ret, func):
+    st = _sound_pending
+    if st["event"] is None or _time.monotonic() < st["at"]:
+        return
+    event = st["event"]
+    st["event"] = None
+    mode = st["mode"]
+    try:
+        pc = [c for c in unrealsdk.find_all("WillowPlayerController") if "Default__" not in c._path_name()][0]
+        actor = pc.Pawn
+        if mode == "clone":
+            clones = [c for _, c in _fall_find_clones() if c is not None]
+            if not clones:
+                _log("doppelsound: no live clone to play on -- cast first")
+                return
+            actor = clones[0]
+        loc = actor.Location
+        where = f"actor {actor} at ({loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f})"
+        if mode == "ui":
+            actor.PlayUIAkEvent(Event=event)
+            _log(f"doppelsound[ui]: PlayUIAkEvent {event.Name} on {where}")
+        elif mode == "world":
+            mgr = unrealsdk.find_class("WorldSoundManager").ClassDefaultObject
+            info = mgr.StaticPlayWorldAkEvent(InSoundCue=event, SoundLocation=loc)
+            _log(f"doppelsound[world]: StaticPlayWorldAkEvent {event.Name} at {where} -> {info}")
+        elif mode == "client":
+            pc.ClientPlayAkEvent(Event=event, Location=loc)
+            _log(f"doppelsound[client]: pc.ClientPlayAkEvent {event.Name} at {where}")
+        elif mode == "nr":
+            actor.PlayAkEvent(InSoundCue=event, bNotReplicated=True)
+            _log(f"doppelsound[nr]: PlayAkEvent(bNotReplicated) {event.Name} on {where}")
+        else:
+            info = actor.PostAkEvent(InAkEvent=event, bStopWhenOwnerDestroyed=True)
+            comp = None
+            try:
+                comp = info.SourceComponent
+            except Exception:
+                pass
+            detail = ""
+            if comp is not None:
+                try:
+                    cl = comp.Location if hasattr(comp, "Location") else None
+                    tr = comp.Translation
+                    detail = (f" emitter {comp.Name}: Translation=({tr.X:.0f},{tr.Y:.0f},{tr.Z:.0f}) Owner={comp.Owner} "
+                              f"attached={getattr(comp, 'bAttached', '?')} active={getattr(comp, 'bIsActive', '?')} occlusion={getattr(comp, 'Occlusion', '?')}")
+                except Exception as e:  # noqa: BLE001
+                    detail = f" emitter probe failed {e!r}"
+            _log(f"doppelsound[pawn]: PostAkEvent {event.Name} on {where} -> {info}{detail}")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelsound: play failed {e!r}")
+
+
+def _doppelsound_command(line: str, cmd_len: int) -> None:
+    """`doppelsound <name> [delay s=5] [ui]` -- waits so the console can be closed first; 3D PostAkEvent on the pawn (the path the clones use), `ui` for the 2D path."""
+    _stamp("doppelsound", line)
+    parts = line[cmd_len:].split()
+    events = []
+    try:
+        events = [e for e in unrealsdk.find_all("AkEvent") if "Default__" not in e._path_name()]
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelsound: find_all failed {e!r}")
+    if not parts or parts[0] == "list":
+        jack = sorted(e._path_name() for e in events if e._path_name().startswith("Ake_Quince"))
+        _log(f"doppelsound: {len(events)} AkEvents loaded, {len(jack)} from Quince:")
+        for path in jack:
+            _log("   " + path)
+        _log("usage: doppelsound <path | object name> [delay seconds=5] [pawn|clone|ui|world|client|nr]")
+        return
+    arg = parts[0]
+    delay = 5.0
+    mode = "nr"      # the path that is audible on the local player's pawn
+    for extra in parts[1:]:
+        if extra.lower() in ("ui", "clone", "pawn", "3d", "world", "client", "nr"):
+            mode = {"3d": "pawn"}.get(extra.lower(), extra.lower())
+        else:
+            try:
+                delay = float(extra)
+            except ValueError:
+                pass
+
+    def find():
+        return [e for e in events if e._path_name() == arg or e.Name == arg or e._path_name().endswith("." + arg)]
+
+    match = find()
+    if not match and "." in arg:
+        try:
+            direct = unrealsdk.find_object("AkEvent", arg)     # base-game events (imports) by full path
+            if direct is not None:
+                match = [direct]
+        except Exception:
+            pass
+    if not match:
+        # the streaming package's AkEvents are collected while nothing references them (before the first cast)
+        try:
+            unrealsdk.load_package("GD_Doppelganger_Streaming")
+            events = [e for e in unrealsdk.find_all("AkEvent") if "Default__" not in e._path_name()]
+            match = find()
+            _log(f"doppelsound: reloaded the streaming package ({len(events)} AkEvents now)")
+        except Exception as e:  # noqa: BLE001
+            _log(f"doppelsound: reload failed {e!r}")
+    if not match:
+        _log(f"doppelsound: no loaded AkEvent matches {arg!r}")
+        return
+    _sound_pending.update({"at": _time.monotonic() + delay, "event": match[0], "mode": mode})
+    if not _sound_pending["hooked"]:
+        unrealsdk.hooks.add_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "doppelsound_fire", _doppelsound_fire)
+        _sound_pending["hooked"] = True
+    _log(f"doppelsound: {match[0]._path_name()} in {delay:.0f}s ({mode}) -- close the console now")
+
+
+add_command("doppelsound", _doppelsound_command)
+
+
+# ---------------------------------------------------------------- doppelbanks
+# `doppelbanks`: which Wwise banks the engine has objects for (it creates AkBank
+# objects for banks it loads), the DLC expansion definitions' string fields
+# (where a bank name might be configured), and how the loaded streaming
+# packages are named -- to settle which bank name BL2 asks for with our file.
+# `doppelbanks play` additionally test-plays a Tulip Deathtrap event and a Jack
+# event back to back (Deathtrap audible + Jack silent = merge problem; both
+# silent = the bank is not loaded at all).
+def _doppelbanks_command(line: str, cmd_len: int) -> None:
+    _stamp("doppelbanks", line)
+    try:
+        banks = [b for b in unrealsdk.find_all("AkBank") if "Default__" not in b._path_name()]
+        _log(f"doppelbanks: {len(banks)} AkBank object(s)")
+        for b in banks:
+            info = {}
+            for field in ("ShortID", "ShortId", "AutoLoad", "NumAsyncLoaders", "GenerateDefinition"):
+                try:
+                    info[field] = getattr(b, field)
+                except Exception:
+                    pass
+            _log(f"   {b._path_name()} {info}")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelbanks: AkBank scan failed {e!r}")
+    for cls in ("DownloadableExpansionDefinition", "DownloadableItemSetDefinition"):
+        try:
+            for d in unrealsdk.find_all(cls):
+                if "Default__" in d._path_name():
+                    continue
+                vals = {}
+                for field in ("AlwaysLoadedMapSoundBankName", "PackageName", "DLCName", "ContentName", "StreamingPackageName"):
+                    try:
+                        vals[field] = getattr(d, field)
+                    except Exception:
+                        pass
+                _log(f"   {cls} {d._path_name()} {vals}")
+        except Exception as e:  # noqa: BLE001
+            _log(f"doppelbanks: {cls} scan failed {e!r}")
+    try:
+        pkgs = sorted({o._path_name() for o in unrealsdk.find_all("Package") if "Streaming" in o._path_name() or "Tulip" in o._path_name() or "Doppel" in o._path_name()})
+        _log(f"   packages: {pkgs[:30]}")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelbanks: package scan failed {e!r}")
+    try:
+        mgr = [m for m in unrealsdk.find_all("WillowDownloadableContentManager") if "Default__" not in m._path_name()]
+        for m in mgr:
+            for field in ("LoadedAudioPackageToId", "AudioPackageFilePathmap"):
+                try:
+                    _log(f"   {m._path_name()}.{field} = {getattr(m, field)}")
+                except Exception as e:  # noqa: BLE001
+                    _log(f"   {m._path_name()}.{field}: unreadable ({e!r})")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelbanks: DLC manager scan failed {e!r}")
+    if line[cmd_len:].strip() == "play":
+        try:
+            pc = [c for c in unrealsdk.find_all("WillowPlayerController") if "Default__" not in c._path_name()][0]
+            pawn = pc.Pawn
+            for name in ("Ak_Play_DLC_Tulip_Deahtrap_VO_Pain", "Ak_Play_Dlc_Quince_FX_Jack_Digi_Start"):
+                ev = [e for e in unrealsdk.find_all("AkEvent") if e.Name == name]
+                if not ev:
+                    _log(f"   {name}: no AkEvent object loaded")
+                    continue
+                pawn.PlayUIAkEvent(Event=ev[0])
+                _log(f"   played (UI/2D) {ev[0]._path_name()}")
+        except Exception as e:  # noqa: BLE001
+            _log(f"doppelbanks: play failed {e!r}")
+
+
+add_command("doppelbanks", _doppelbanks_command)
+
+
+# ---------------------------------------------------------------- doppeldialogwatch
+# `doppeldialogwatch [off]`: log every GearboxDialogComponent.TriggerEvent (who,
+# which tag) -- shows which dialog events actually fire on summon / melee / hits.
+_DIALOG_HOOKS = (
+    # explicit triggers from the SDK (ours)
+    ("GearboxFramework.GearboxDialogComponent:TriggerEvent", "trigger"),
+    # behaviour graphs (melee anims, skills, AI) -- the native TriggerEvent they call never shows, this script wrapper does
+    ("GearboxFramework.Behavior_TriggerDialogEvent:ApplyBehaviorToContext", "behavior"),
+    # every line that actually starts, with the talker
+    ("WillowGame.WillowDialogAct_Talk:TalkStarted", "talk"),
+)
+
+
+def _dialog_watch_hook(obj, args, ret, func):
+    try:
+        fname = str(func).split(".")[-1].split(" ")[0]
+        if "TriggerEvent" in str(func):
+            tag = args.EventTag
+            _log(f"dialog trigger: {obj.Owner} <- {tag._path_name() if tag is not None else None}")
+        elif "ApplyBehaviorToContext" in str(func):
+            tag = obj.EventTag
+            grp = obj.Group
+            ctx = None
+            try:
+                ctx = args.ContextObject
+            except Exception:
+                pass
+            _log(f"dialog behavior: {obj._path_name()} tag={tag._path_name() if tag is not None else None} group={grp._path_name() if grp is not None else None} context={ctx}")
+        else:
+            talker = args.InTalker
+            events = []
+            try:
+                for td in obj.TalkData:
+                    ev = td.TalkAkEvent
+                    events.append(f"{td.NameTag.Name if td.NameTag is not None else None}:{ev.Name if ev is not None else None}")
+            except Exception:
+                pass
+            _log(f"dialog talk: {obj._path_name()} talker={talker} lines={events}")
+    except Exception as e:  # noqa: BLE001
+        _log(f"dialog: (unreadable {e!r})")
+
+
+def _doppeldialogwatch_command(line: str, cmd_len: int) -> None:
+    _stamp("doppeldialogwatch", line)
+    if line[cmd_len:].strip().lower() == "off":
+        for fn, _ in _DIALOG_HOOKS:
+            try:
+                unrealsdk.hooks.remove_hook(fn, unrealsdk.hooks.Type.PRE, "doppeldialogwatch")
+            except Exception:
+                pass
+        _log("doppeldialogwatch: off")
+        return
+    for fn, _ in _DIALOG_HOOKS:
+        try:
+            unrealsdk.hooks.add_hook(fn, unrealsdk.hooks.Type.PRE, "doppeldialogwatch", _dialog_watch_hook)
+        except Exception as e:  # noqa: BLE001
+            _log(f"doppeldialogwatch: hook {fn} failed {e!r}")
+    _log("doppeldialogwatch: logging dialog triggers, behaviour nodes and started lines (doppeldialogwatch off to stop)")
+
+
+add_command("doppeldialogwatch", _doppeldialogwatch_command)

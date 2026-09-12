@@ -163,7 +163,84 @@ DEREZ_RAMP_END = 0.3          # p_DigiStructEnable at the end: below 1 even the 
 # second, then the replacement.
 DEATH_SECONDS = 1.0           # TPS (tpstiming): health 0 -> body gone -> replacement spawned
 DEATH_DISSOLVE_SECONDS = 0.25 # our stand-in for the instant shatter
-DEATH_SOUND = "Ake_FX_Global.Ak_Play_FX_Death_and_Dying_Start_3D"   # what the KillVolume effect played
+# Jack's Wwise events (TPS's Ake_Quince_FX_Player_Jack, already in our file;
+# the bank objects behind them come from build_jack_audio.py merging Quince's
+# banks into Tulip's, which BL2 loads with the streaming package). Which event
+# plays where is TPS's own wiring: the clone AI posts Digi_Start + Hologram_Amb
+# at spawn, BodyDeath_DigiJack posts Digi_Death_TEST, Anim_DigiJack_Derez posts
+# Digi_UnSummon_01, ActionSkill_SummonDigiJack posts ActionSkill_Foley on start
+# and ActionSkill_End_UI on end.
+JACK_FX = "Ake_Quince_FX_Player_Jack"
+DEATH_SOUND = JACK_FX + ".DigiJack.Ak_Play_Dlc_Quince_FX_Jack_Digi_Death_TEST"
+DEATH_SOUND_FALLBACK = "Ake_FX_Global.Ak_Play_FX_Death_and_Dying_Start_3D"   # what the KillVolume effect played
+SUMMON_SOUNDS = (JACK_FX + ".DigiJack.Ak_Play_Dlc_Quince_FX_Jack_Digi_Start",)
+# TPS's AI also posts this hologram hum at spawn; its Sound sits at -18 dB in
+# the bank (barely audible in TPS) but came through loud here and, being a
+# loop, outlived the pawn. Off until the level/stop question is settled.
+HOLOGRAM_HUM = JACK_FX + ".DigiJack.Ak_Play_Hologram_Amb_TEST"
+PLAY_HOLOGRAM_HUM = False
+# Clone lines through the DigiJack dialog group: TPS's AI triggers a spawn
+# line on summon and nothing on death (a clone bursting is silent apart from
+# the FX), so no death tag here.
+CLONE_SPAWN_TAG = "GD_Quince_DialogName.EventTags.VOBD_DigiJack_Spawn"
+CLONE_DEATH_TAG = ""
+# In TPS the clones' spawn lines wait for Jack's own cast line to finish (and
+# don't talk over each other): spawn lines are queued and released one at a
+# time while nobody in the party is talking, with a deadline so a stuck
+# IsTalking() can't swallow them.
+SPAWN_LINE_MIN_DELAY = 0.3
+SPAWN_LINE_GAP = 0.6
+SPAWN_LINE_TIMEOUT = 8.0
+# The DigiJack group itself enables React_Death (TPS's clones still never say
+# it -- they never die the normal way). Here the native Deathtrap pawn we
+# retire at skill start DID die normally, with the DigiJack group bound to its
+# body class, and spoke a Jack death line as the "hurt sound" on every cast.
+CLONE_GROUP_DISABLE_TAGS = ("VOBD_GEN_React_Death",)
+# Melee line / melee hit: both come from the SMNotifies of the third-person
+# melee special move. Our weapon hold used to point at
+# GD_Doppelganger_Streaming.Anims.WeaponAnim_Melee, a hollowed-out copy with no
+# notifies; since package v8 it points at GD_PlayerShared.Anims.WeaponAnim_Melee
+# like TPS's own Jack hold does (upk_set_objref.py), so nothing to do here.
+# Anim_DigiJack_Derez's own behaviour graph posts UnSummon_01 when the special
+# move plays (as in TPS); posting it here as well made the skill end sound
+# doubled and loud, so the graph is left to do it.
+DEREZ_SOUND = ""
+DEREZ_SOUND_EVENT = JACK_FX + ".DigiJack.Ak_Play_Dlc_Quince_FX_Jack_Digi_UnSummon_01"
+SKILL_START_SOUND = JACK_FX + ".Skills.Ak_Play_Dlc_Quince_FX_Jack_ActionSkill_Foley"
+SKILL_END_SOUND = JACK_FX + ".Skills.Ak_Play_Dlc_Quince_FX_Jack_ActionSkill_End_UI"
+# Jack's line on casting: the generic VOBD_PL_Start_Action_Skill event links
+# straight to his Start_Action_Skill talk act (dialog events with no
+# OutputAction are graph nodes of their own, NodeID = index + 1, wired through
+# OutputLinksToStructs). Nothing fires that event for our skill -- there is no
+# DET_ActionSkill in the dialog globals, each action skill class raises it
+# itself, and Deathtrap's never did for us -- so it is triggered here. TPS's
+# skill graph additionally triggers VOBD_Gen_Start_Askill_Promote (the Promote
+# the Ranks lines, which outrank the plain one); keep that for when the skill
+# exists and only when it is specced.
+SKILL_START_LINE_TAG = "GD_Dialog_Player.VOBD_PL_Events.VOBD_PL_Start_Action_Skill"
+SKILL_PROMOTE_LINE_TAG = "GD_Quince_Dialog_Player.VOBD_Player_Doppel.VOBD_Gen_Start_Askill_Promote"
+
+# Voice: a pawn's lines come from BodyClassDefinition.DialogGroups[0] (+ the
+# name tag), read through WillowPawn.GetDialogGroups() when an event fires, so
+# pointing our body classes at TPS's groups is enough. The groups, their acts
+# and the Ake_Quince_VOBD events are imported from Quince_Doppel_Streaming_SF;
+# until they are, this silently keeps Gaige's group.
+JACK_VO = "Ake_Quince_VOBD.Dlc_Quince_VOBD_PL_Doppelganger"
+JACK_DIALOG = {
+    # body class -> (dialog group, dialog name tag)
+    "GD_Doppelganger_Streaming.BodyClass_Mechromancer": (
+        "GD_Quince_Dialog_Player.VOBD_Player_Doppel.DialogGroup_PL_Doppel",
+        "GD_Quince_Dialog_Player.VOBD_Player_Doppel.DialogName_PL_Doppel"),
+    "GD_Doppelganger_Streaming.BodyClass_DigiJack": (
+        "GD_Quince_DialogName.Groups.DialogGroup_DigiJack", "GD_Quince_DialogName.Names.DialogName_DigiJack"),
+    "GD_Doppelganger_DeathTrap.Character.BodyClass_DeathTrap": (
+        "GD_Quince_DialogName.Groups.DialogGroup_DigiJack", "GD_Quince_DialogName.Names.DialogName_DigiJack"),
+}
+JACK_BREATHING = (JACK_VO + ".Ak_Play_Dlc_Quince_VOBD_Doppelganger_PL_Start_Breathing",
+                  JACK_VO + ".Ak_Break_Dlc_Quince_VOBD_Doppelganger_PL_Start_Breathing")
+JACK_MENU_SELECT = JACK_VO + ".Ak_Play_Dlc_Quince_VOBD_Doppelganger_PL_Menu_Select"
+# the clone body's pain line (BodyClass_DeathTrap carries Deathtrap's VO otherwise)
+JACK_CLONE_PAIN = "Ake_Quince_VOBD.Dlc_Quince_VOBD_Doppelganger_DigiJack.Ak_Play_Dlc_Quince_VOBD_DigiJack_GEN_React_Pain_3D"
 # (particle system path, height above the feet). Deathtrap's own summon flash
 # (Anim_DeathTrap_Summoned spawns it on the Root bone) is, side by side, the
 # closest thing in BL2 to the TPS clones blowing apart -- user's call after
@@ -278,7 +355,14 @@ PLAYER_SUMMON_SM = "Quince_Doppel_Skills.SpecialMoves.SpecialMove_Summon"     # 
 CLONE_SUMMON_SM = "GD_Quince_JackClone.Anims.DigiJack_Summon"                 # Idle at 1.75x = 0.8s
 CLONE_DEREZ_SM = "GD_Quince_JackClone.Anims.Anim_DigiJack_Derez"              # Idle at 1.2x, held on the last frame
 CLONE_IDLECHAT_SM = "GD_Quince_JackClone.Anims.Anim_DigiJack_IdleChat"        # Talking_Var1, 5.4s
-IDLE_CHAT_INTERVAL = (8.0, 14.0)   # seconds between chats per clone (TPS interval not measured yet)
+# From TPS's AI tree (AIDef_DigiJack_BaseAndBadass NodeList[21] "Idle chat",
+# the lowest-priority node under the combat priority): TimedStart 10-15 s
+# after the tree starts before it may run at all, TimedReset 15-20 s between
+# runs, condition FullySpawned. With an 11 s life that is why a clone chats
+# at most once, late -- exactly the "starts about halfway through their
+# lifespan" observation. It runs only when nothing above it can (no target).
+IDLE_CHAT_FIRST = (10.0, 15.0)
+IDLE_CHAT_RESET = (15.0, 20.0)
 
 # Gap between the first and second clone on the initial summon. TPS's own graph
 # (ActionSkill_SummonDigiJack:BehaviorProviderDefinition_0) has a
@@ -657,6 +741,86 @@ def _retarget_deathtrap_ai_anims() -> bool:
     return _deathtrap_ai_retargeted
 
 
+_dialog_bound: bool | None = None
+_dialog_last_attempt = 0.0
+
+
+def _bind_jack_dialog(controller: UObject | None = None) -> bool:
+    """
+    Point the body classes at Jack's dialog groups / name tags / breathing
+    loops (JACK_DIALOG). Retried now and then until the imported objects exist;
+    True once the player body speaks with Jack's group. With a controller it
+    only acts for our own character (the tick calls it before any cast).
+    """
+    global _dialog_bound, _dialog_last_attempt
+    if _dialog_bound:
+        return True
+    now = time.monotonic()
+    if now - _dialog_last_attempt < 5.0:
+        return False
+    _dialog_last_attempt = now
+    if controller is not None:
+        try:
+            if not is_doppelganger(controller):
+                return False
+        except Exception:
+            return False
+    bound = 0
+    for body_path, (group_path, name_path) in JACK_DIALOG.items():
+        body = _find_object_any(body_path, "BodyClassDefinition")
+        group = _find_object_any(group_path, "GearboxDialogGroup")
+        if body is None or group is None:
+            if _dialog_bound is None:
+                unrealsdk.logging.info(f"[DoppelgangerImport] dialog: {body_path} -> {group_path}: body={body} group={group} -- not bound")
+            continue
+        try:
+            body.DialogGroups = [group]
+            name_tag = _find_object_any(name_path, "WillowDialogNameTag")
+            if name_tag is not None:
+                body.DialogName = name_tag
+            if body_path.endswith("BodyClass_Mechromancer"):
+                start = _find_object_any(JACK_BREATHING[0], "AkEvent")
+                stop = _find_object_any(JACK_BREATHING[1], "AkEvent")
+                try:
+                    if start is not None and stop is not None and len(body.BreathingLoops):
+                        body.BreathingLoops[0].StartAkEvent = start
+                        body.BreathingLoops[0].StopAkEvent = stop
+                except Exception:
+                    unrealsdk.logging.error("[DoppelgangerImport] dialog: breathing loop swap failed: " + traceback.format_exc())
+                menu = _find_object_any(JACK_MENU_SELECT, "AkEvent")
+                if menu is not None:
+                    try:
+                        body.MenuSelectDialog = menu
+                    except Exception:
+                        pass
+                bound += 1
+            else:
+                # Deathtrap's body class carries its own pain VO line; the
+                # DigiJack group's React_Pain event covers pain now (as in TPS)
+                try:
+                    for line in body.PainDialogLines:
+                        line.AkEvent = None
+                except Exception:
+                    pass
+            if not body_path.endswith("BodyClass_Mechromancer") and CLONE_GROUP_DISABLE_TAGS:
+                disabled = 0
+                try:
+                    for event in group.DialogEvents:
+                        tag = event.Tag
+                        if tag is not None and str(tag.Name).startswith(CLONE_GROUP_DISABLE_TAGS) and event.bEnabled:
+                            event.bEnabled = False
+                            disabled += 1
+                except Exception:
+                    unrealsdk.logging.error("[DoppelgangerImport] dialog: disabling clone death lines failed: " + traceback.format_exc())
+                if disabled:
+                    unrealsdk.logging.info(f"[DoppelgangerImport] dialog: {group.Name}: disabled {disabled} death event(s)")
+            unrealsdk.logging.info(f"[DoppelgangerImport] dialog: {body_path.split('.')[-1]} -> {group.Name} / {name_tag.Name if name_tag is not None else None}")
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] dialog: binding {body_path} failed: " + traceback.format_exc())
+    _dialog_bound = bound > 0
+    return _dialog_bound
+
+
 _cfx_counter = 0
 
 
@@ -1014,6 +1178,15 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     _pc = args.TheController
     _action_skill = obj
     _started_time = _game_now()
+    _bind_jack_dialog()
+    try:
+        if _pc.Pawn is not None:
+            if SKILL_START_SOUND:
+                _play_sound(_pc.Pawn, SKILL_START_SOUND, "skill start", not_replicated=True)
+            if SKILL_START_LINE_TAG:
+                _trigger_dialog(_pc.Pawn, SKILL_START_LINE_TAG, "skill start line")
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] skill start sound/line failed: " + traceback.format_exc())
 
     # Defensive: OnActionSkillEnded should always have cleared this already,
     # but if a fresh activation somehow starts with a stale clone still
@@ -1109,6 +1282,12 @@ def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction)
     _active = False
     _action_skill = None
     _restore_shared_data()
+    if SKILL_END_SOUND and _pc is not None:
+        try:
+            if _pc.Pawn is not None:
+                _play_sound(_pc.Pawn, SKILL_END_SOUND, "skill end", not_replicated=True)
+        except Exception:
+            pass
     # Play the clip's end flourish; the HUD-off notify follows from the tick
     # once it has had BAR_END_FLOURISH_SECONDS (immediately if no clip).
     _bar_finish(obj)
@@ -1186,6 +1365,8 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
             _drain_pending_cleanup()
         except Exception:
             unrealsdk.logging.error(f"[DoppelgangerImport] drain failed:\n{traceback.format_exc()}")
+    # Jack's voice from the first line, not the first cast (cheap: returns at once when bound / throttled).
+    _bind_jack_dialog(obj)
 
     if obj.Pawn is None:
         if _active or _pc is not None or _action_skill is not None:
@@ -1241,6 +1422,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         try:
             if _active:
                 _drive_spawn_in(_game_now())
+                _drive_spawn_lines(_game_now())
                 _drive_idle_chat(_game_now())
             _drive_derez(_game_now() if _active else 0.0)
         except Exception:
@@ -1587,6 +1769,70 @@ def _ensure_burst_material() -> None:
         unrealsdk.logging.error("[DoppelgangerImport] burst material setup failed: " + traceback.format_exc())
 
 
+_sound_warned: set[str] = set()
+
+
+def _trigger_dialog(pawn: UObject, tag_path: str, label: str) -> bool:
+    """GearboxDialogComponent.TriggerEvent(EventTag) on the pawn's own dialog component -- what Behavior_TriggerDialogEvent does."""
+    tag = _find_object_any(tag_path, "WillowDialogEventTag")
+    if tag is None:
+        if tag_path not in _sound_warned:
+            _sound_warned.add(tag_path)
+            unrealsdk.logging.warning(f"[DoppelgangerImport] {label} line: event tag {tag_path} not found")
+        return False
+    try:
+        comp = pawn.DialogComponent
+        if comp is None:
+            return False
+        comp.TriggerEvent(EventTag=tag)
+        return True
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] {label} line: TriggerEvent failed: " + traceback.format_exc())
+        return False
+
+
+def _stop_sounds(pawn: UObject, label: str) -> None:
+    """WillowPawn.StopSounds (native): silence what the pawn is still playing -- the hologram hum -- before its death / de-rez sound."""
+    try:
+        pawn.StopSounds()
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] {label}: StopSounds failed: " + traceback.format_exc())
+
+
+def _play_sound(actor: UObject, path: str, label: str, fallback: str | None = None, not_replicated: bool = False) -> bool:
+    """
+    PlayAkEvent `path` on the actor. bStopWhenOwnerDestroyed is off by default
+    in Actor.PlayAkEvent -- without it the clone's hologram hum outlived the
+    pawn -- so every sound here dies with its actor. One warning per missing event.
+
+    not_replicated: a replicated PlayAkEvent on the LOCAL PLAYER's own pawn is
+    inaudible (measured: PostAkEvent/PlayAkEvent returned playing ids yet
+    nothing was heard; bNotReplicated=True and a world post at the pawn's
+    location were heard) -- the owner is skipped as if a client would hear it
+    itself. Sounds meant for the player's pawn pass True; clones keep the
+    replicated default, which is audible for them.
+    """
+    for candidate in (path, fallback):
+        if not candidate:
+            continue
+        try:
+            event = _find_object_any(candidate, "AkEvent")
+        except Exception:
+            event = None
+        if event is None:
+            if candidate not in _sound_warned:
+                _sound_warned.add(candidate)
+                unrealsdk.logging.warning(f"[DoppelgangerImport] {label} sound: AkEvent {candidate} not found")
+            continue
+        try:
+            actor.PlayAkEvent(InSoundCue=event, bNotReplicated=not_replicated, bStopWhenOwnerDestroyed=True)
+            return True
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] {label} sound failed: " + traceback.format_exc())
+            return False
+    return False
+
+
 def _play_death_burst(pawn: UObject) -> None:
     """The TPS death burst at the body's centre, scaled like the de-summon entry, plus the death sound."""
     _ensure_burst_material()
@@ -1602,12 +1848,7 @@ def _play_death_burst(pawn: UObject) -> None:
         except Exception:
             unrealsdk.logging.error("[DoppelgangerImport] death burst particle failed: " + traceback.format_exc())
     if DEATH_SOUND:
-        try:
-            event = _find_object_any(DEATH_SOUND, "AkEvent")
-            if event is not None:
-                pawn.PlayAkEvent(InSoundCue=event)
-        except Exception:
-            unrealsdk.logging.error("[DoppelgangerImport] death sound failed: " + traceback.format_exc())
+        _play_sound(pawn, DEATH_SOUND, "death", fallback=DEATH_SOUND_FALLBACK)
     unrealsdk.logging.info(f"[DoppelgangerImport] death burst on {pawn}: {spawned} particle system(s)")
 
 
@@ -1624,6 +1865,9 @@ def _begin_death(entry: dict, pawn: UObject, now: float) -> None:
         pawn.SetHealth(max(1.0, pawn.GetHealth()))
     except Exception:
         pass
+    _stop_sounds(pawn, "death")
+    if CLONE_DEATH_TAG:
+        _trigger_dialog(pawn, CLONE_DEATH_TAG, "clone death")
     if DEATH_EFFECT:
         _apply_coordinated_effect(pawn, DEATH_EFFECT, label="death burst")
     else:
@@ -1638,7 +1882,10 @@ def _begin_derez(entry: dict, pawn: UObject, now: float) -> None:
         pawn.SetHealth(max(1.0, pawn.GetHealth()))
     except Exception:
         pass
+    _stop_sounds(pawn, "de-rez")
     _play_special_move(pawn, CLONE_DEREZ_SM, label="clone derez")
+    if DEREZ_SOUND:
+        _play_sound(pawn, DEREZ_SOUND, "de-rez")
     entry["cfx"] = USE_TPS_EFFECTS and _apply_coordinated_effect(pawn, DESUMMON_EFFECT, label="de-summon effect")
 
 
@@ -1673,8 +1920,76 @@ def _drive_derez(now: float) -> None:
             _hide_pawn_now(pawn)
 
 
+def _has_target(pawn: UObject) -> bool:
+    """Whether the clone's AI is on someone (the tree's combat nodes outrank the chat)."""
+    try:
+        controller = pawn.Controller
+        for field in ("Enemy", "Target", "CurrentTarget"):
+            try:
+                if getattr(controller, field) is not None:
+                    return True
+            except Exception:
+                pass
+        mind = getattr(pawn, "MyWillowMind", None)
+        if mind is not None:
+            try:
+                if mind.GetTarget() is not None:
+                    return True
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return False
+
+
+_last_line_release = 0.0
+
+
+def _is_talking(actor: UObject | None) -> bool:
+    try:
+        comp = actor.DialogComponent if actor is not None else None
+        return bool(comp is not None and comp.IsTalking())
+    except Exception:
+        return False
+
+
+def _party_talking() -> bool:
+    """The player or any live clone mid-line (GearboxDialogComponent.IsTalking)."""
+    try:
+        if _pc is not None and _is_talking(_pc.Pawn):
+            return True
+    except Exception:
+        pass
+    for other in _clones:
+        if _is_talking(_resolve_pawn(other["path"])):
+            return True
+    return False
+
+
+def _drive_spawn_lines(now: float) -> None:
+    """Release queued clone spawn lines one at a time, once nobody is talking (see SPAWN_LINE_*)."""
+    global _last_line_release
+    if now - _last_line_release < SPAWN_LINE_GAP:
+        return          # a line just started; IsTalking() needs a moment to reflect it
+    for entry in _clones:
+        due = entry.get("spawn_line_due")
+        if due is None or now < due:
+            continue
+        if entry.get("derez_start") is not None or entry.get("death_start") is not None:
+            entry["spawn_line_due"] = None
+            continue
+        if now < entry.get("spawn_line_deadline", now) and _party_talking():
+            return
+        entry["spawn_line_due"] = None
+        pawn = _resolve_pawn(entry["path"])
+        if pawn is not None:
+            _trigger_dialog(pawn, CLONE_SPAWN_TAG, "clone spawn")
+            _last_line_release = now
+        return          # one per tick
+
+
 def _drive_idle_chat(now: float) -> None:
-    """TPS's AI plays Anim_DigiJack_IdleChat (Talking_Var1) now and then; interval is a guess for now."""
+    """TPS's AI tree: Anim_DigiJack_IdleChat first 10-15 s after spawn, then every 15-20 s, only while idle."""
     if not USE_SPECIAL_MOVES:
         return
     for entry in _clones:
@@ -1682,13 +1997,17 @@ def _drive_idle_chat(now: float) -> None:
             continue
         due = entry.get("chat_due")
         if due is None:
-            entry["chat_due"] = now + random.uniform(*IDLE_CHAT_INTERVAL)
+            entry["chat_due"] = entry.get("spawned", now) + random.uniform(*IDLE_CHAT_FIRST)
             continue
         if now >= due:
-            entry["chat_due"] = now + random.uniform(*IDLE_CHAT_INTERVAL)
             pawn = _resolve_pawn(entry["path"])
-            if pawn is not None:
-                _play_special_move(pawn, CLONE_IDLECHAT_SM, label="clone idle chat")
+            if pawn is None:
+                continue
+            if _has_target(pawn):
+                entry["chat_due"] = now + 1.0      # a combat node has priority; look again shortly
+                continue
+            entry["chat_due"] = now + random.uniform(*IDLE_CHAT_RESET)
+            _play_special_move(pawn, CLONE_IDLECHAT_SM, label="clone idle chat")
 
 
 _pending_cfx: dict[str, bool] = {}   # pawn path -> summon effect applied (read when the clone entry is made)
@@ -1739,6 +2058,13 @@ def _drive_spawn_in(now: float) -> None:
                 entry["fx_start"] = now
                 unrealsdk.logging.info(f"[DoppelgangerImport] summon effect start {'(landed)' if landed else '(timeout)'} "
                                        f"{now - entry.get('spawned', now):.2f}s after spawn: {pawn}")
+                for sound in SUMMON_SOUNDS:
+                    _play_sound(pawn, sound, "summon")
+                if PLAY_HOLOGRAM_HUM:
+                    _play_sound(pawn, HOLOGRAM_HUM, "summon hum")
+                if CLONE_SPAWN_TAG:
+                    entry["spawn_line_due"] = now + SPAWN_LINE_MIN_DELAY
+                    entry["spawn_line_deadline"] = now + SPAWN_LINE_TIMEOUT
             else:
                 continue          # still falling: primed invisible, nothing playing yet
         age = now - entry["fx_start"]
@@ -4422,7 +4748,10 @@ def _queue_cleanup_all(reason: str) -> None:
         if entry.get("derez_until") is None:
             pawn = _resolve_pawn(path)
             if pawn is not None:
+                _stop_sounds(pawn, "de-rez")
                 _play_special_move(pawn, CLONE_DEREZ_SM, label="clone derez (skill end)")
+                if DEREZ_SOUND:
+                    _play_sound(pawn, DEREZ_SOUND, "de-rez")
                 cfx = USE_TPS_EFFECTS and _apply_coordinated_effect(pawn, DESUMMON_EFFECT, label="de-summon effect")
                 _ending_derez.append({"path": path, "start": now, "cfx": cfx})
             _pending_not_before[path] = now + DEREZ_SECONDS
