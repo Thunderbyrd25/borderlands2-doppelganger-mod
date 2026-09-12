@@ -1428,3 +1428,45 @@ function call that could interfere with in-progress native processing the way `D
 apparently does. Doesn't actually remove the actor from the world (still exists, might still
 collide/be targetable — not yet addressed), but achieves the actual visual goal without the
 crash risk. **Not yet tested in-game.**
+
+## Install layout (hygiene pass, 2026-09-12)
+
+Goal: nothing of Tulip's (Mechromancer DLC) is modified any more; every file the mod
+needs is an addition, and the mod's own DLC folder carries what the engine can take
+from a late-installed folder. `python Mods/DoppelgangerImport/install_dlc.py install`
+puts everything in place (`status` / `rollback` / `audio` also exist).
+
+- `DLC/Tulip/Compat/Content/` (added files): `GD_Doppelganger_Streaming.upk`,
+  `Doppelganger_Startup_SF.upk`, `CD_Doppelganger_Head_Default_SF.upk`,
+  `CD_Doppelganger_Skin_Default_SF.upk`. These must resolve **by name** from the
+  first frame (the menu loads the head/skin itself), and the engine's package file
+  cache only covers `WillowGame/CookedPCConsole` plus DLC folders installed at
+  startup. Ours is installed too late for that, and loading them from
+  `CookedPCConsole` raced the engine's own startup linking (intermittent
+  `MainGameRefs_SF mislinked` crash, 3 of 10 launches). Tulip's own files are vanilla.
+- `WillowGame/CookedPCConsole/GD_Doppelganger_UI.upk` (added file).
+- `DLC/Doppelganger/Compat/`: `contver.bin` (Tulip's engine version + cooked GUID under
+  our name), `Config/WillowDlc.ini` (PackageId 26), `Textures/CharTextures_doppelganger.tfc`,
+  `Audio/*.pck` (Jack's TPS banks, see below), an empty `Content/`.
+- `dlcbundle.py` registers the folder: the engine's native scan does find it but flags it
+  corrupt (no Steam app id); a PRE hook on `DownloadableContentEnumerator:InstallAllDLC`
+  swaps in a complete `NamedDLCBundle` struct. That pass runs ~30 s after mod init, after
+  the main menu is up. Rules measured the hard way: never call `InstallNamedDLC` during
+  startup (linker crash), never list already-resident packages in a bundle (relink crash),
+  `[Core.System] Paths` in the user ini does nothing for cooked packages.
+- Audio: banks are `<package file>_SFX` / `_Voice`, so Jack's are named after the
+  streaming file and shipped in `Audio_Banks_doppelganger.pck` (+ `English(US)/`), with
+  the streamed .wem files in `Audio_Streaming_doppelganger.pck`. The engine creates its
+  `Transient.GD_Doppelganger_Streaming_SFX/_Voice` bank objects, loads the banks and sets
+  `AkEvent.RequiredBank` on the package's events only when **it** loads the character's
+  pawn data (not when the SDK loads the package at import). Measured twice, once clicking
+  through the menu as fast as possible: the bundle install came 10-28 s after mod init,
+  the character load 20 s after that, so the pck is mapped in time. `jackbanks.py` keeps
+  `RequiredBank` in place as a safety net (after the install, at skill start, before each
+  sound the mod plays; ids read from the pck's HIRC); `doppelbankfix [status|bind]`.
+- Console: `doppeldlc [install|load]` dumps the DLC bundles / manager state;
+  `doppelbanks [play]` lists AkBank objects; `doppelsound <event> [delay] [nr|world|...]`.
+- Retired on the way: an empty "carrier" package whose banks would load after the
+  install (no bank objects ever appeared for packages loaded through the SDK or through
+  `WillowPlayerPawnDataManager.LoadDataPackage`), and merging Jack's banks into Tulip's
+  own pck files (worked, but modified Tulip; `build_jack_audio.py` still builds it).

@@ -8,6 +8,8 @@ import unrealsdk
 from mods_base import build_mod, hook
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
+from . import dlcbundle  # noqa: F401 -- registers DLC/Doppelganger with the DLC enumerator (hooks) before anything loads our packages
+from . import jackbanks  # noqa: F401 -- binds Jack's Wwise banks to his AkEvents once the bundle is installed (doppelbankfix)
 from . import digijack  # noqa: F401 -- registers the digi-jack decay/leash hooks
 from . import characterslot
 from . import spawndiag  # noqa: F401 -- TEMPORARY native-spawn placement diagnostic
@@ -79,6 +81,7 @@ build_mod(
         spawndiag._diag_on_started,
         spawndiag._diag_on_tick,
         *characterslot.ALL_HOOKS,
+        *dlcbundle.ALL_HOOKS,
     ),
 )
 
@@ -87,3 +90,4 @@ build_mod(
 # singletons exist the very first character-select build will simply miss it and
 # self-correct next time that screen is entered -- see characterslot.py for details.
 characterslot.register_doppelganger_slot()
+characterslot._import_phase = False

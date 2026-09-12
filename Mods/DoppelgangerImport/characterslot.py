@@ -34,6 +34,7 @@ from unrealsdk.commands import add_command
 from unrealsdk.hooks import Block, Type
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 from mods_base import hook
+from . import dlcbundle
 
 _PACKAGE_NAME = "GD_Doppelganger_Package"
 _PACKAGE_DEF_NAME = "PackageDef_Doppelganger"
@@ -81,6 +82,13 @@ _OUR_PACKAGES = (
     "Char_Quince_Doppel",
     "GD_Quince_JackClone",
     "Quince_FX",
+    # GD_Doppelganger_UI is loaded on its own during registration; the startup
+    # package (a Tulip_Startup_SF clone) and the head/skin customizations are
+    # loaded on demand by the engine, by name -- our Content folder is on the
+    # search path via install_dlc.py (user WillowEngine.ini [Core.System] Paths).
+    # Never load the startup clone during the engine's own startup: its inner
+    # packages carry Tulip's names and collide with the real ones ("mislinked").
+    "GD_Doppelganger_UI",
 )
 _loaded_our_packages = False
 
@@ -104,10 +112,16 @@ def ensure_our_packages_loaded() -> None:
     global _loaded_our_packages
     if _loaded_our_packages:
         return
+    if not dlcbundle.ready():
+        # Loading the streaming file before its DLC bundle is installed leaves
+        # its Wwise banks empty for the whole session (see dlcbundle.ready);
+        # dlcbundle calls back here as soon as the install has happened.
+        unrealsdk.logging.info("[DoppelgangerImport] our packages: deferred until the Doppelganger bundle is installed")
+        return
     _loaded_our_packages = True
     for package in _OUR_PACKAGES:
         try:
-            unrealsdk.load_package(package)
+            dlcbundle.load_package(package)
             unrealsdk.logging.info(f"[DoppelgangerImport] loaded package {package}")
         except Exception as e:  # noqa: BLE001 -- a package we haven't created yet is fine
             unrealsdk.logging.info(f"[DoppelgangerImport] load_package({package}) failed: {e!r}")
@@ -137,15 +151,11 @@ def _find_doppelganger_skill_tree():
     # Gaige's tree definitely exists at a known path, so ask IT what class a
     # skill tree is and search exactly that.
     class_names = ["SkillTreeBranchDefinition", "SkillTreeDefinition", "SkillTreeBranchDef"]
-    # Gaige's tree package has to be resident before we can ask it anything --
-    # the lookup failed outright last run ("Couldn't find object
-    # 'GD_Tulip_Mechro_Streaming.SkillTree.SkillTree_Mechromancer'"), which is
-    # why the class stayed unknown and the scan found nothing to report.
-    for gaige_package in ("GD_Tulip_Mechro_Streaming", "GD_Tulip_Mechro_Streaming_SF", "GD_Tulip_Mechromancer"):
-        try:
-            unrealsdk.load_package(gaige_package)
-        except Exception:
-            pass
+    # This used to load Gaige's streaming package here just to read her tree's
+    # class. Loading GD_Tulip_Mechro_Streaming_SF also loads its Wwise bank
+    # (GD_Tulip_Mechro_Streaming_SF_SFX), and Deathtrap's AI graphs -- which our
+    # clones run on -- then play Deathtrap's hover loop, laser loop and pain VO
+    # on the Jack clones. Only look at what is already resident.
     try:
         gaige_tree = unrealsdk.find_object(
             "Object", "GD_Tulip_Mechro_Streaming.SkillTree.SkillTree_Mechromancer"
@@ -275,6 +285,20 @@ def register_doppelganger_slot() -> None:
     re-registration hooks below firing repeatedly). Checks for our own objects by name
     before constructing/registering anything new.
     """
+    if not dlcbundle.ready():
+        # Registration needs our packages (Jack's class def is built from the
+        # objects in the streaming file), and loading them before the bundle
+        # is installed leaves their Wwise banks empty for the session. At
+        # import the engine is still starting up and installing is unsafe, so
+        # bail out untouched (a half-registered slot would never be redone --
+        # see the early return below); the hooks ask for the install first.
+        if _import_phase:
+            unrealsdk.logging.info("[DoppelgangerImport] roster registration deferred until the Doppelganger bundle is installed")
+            return
+        dlcbundle.ensure_installed("roster registration")
+        if not dlcbundle.ready():
+            unrealsdk.logging.warning("[DoppelgangerImport] bundle still not installed -- roster registration skipped for now")
+            return
     willow_globals = _get_willow_globals()
     dlc_manager = _get_dlc_manager()
 
@@ -340,7 +364,7 @@ def register_doppelganger_slot() -> None:
     # (content-version checksum) that isn't feasible to fabricate; CookedPCConsole only needs
     # a plain load_package() file-search, no DLC-scan validation at all.
     try:
-        unrealsdk.load_package("GD_Doppelganger_UI")
+        dlcbundle.load_package("GD_Doppelganger_UI")
     except ValueError:
         unrealsdk.logging.warning(
             "[DoppelgangerImport] could not load GD_Doppelganger_UI -- portrait/icon art "
@@ -374,14 +398,14 @@ def register_doppelganger_slot() -> None:
     # only CharacterNameId gets overridden to point back at our own
     # PlayerNameIdentifierDefinition instead of hers.
     try:
-        unrealsdk.load_package("GD_Tulip_Mechromancer")
+        dlcbundle.load_package("GD_Tulip_Mechromancer")
     except ValueError:
         unrealsdk.logging.warning(
             "[DoppelgangerImport] could not load GD_Tulip_Mechromancer -- can't build a "
             "placeholder PlayerClassDefinition without Gaige's CharClass_Mechromancer as a template."
         )
     try:
-        unrealsdk.load_package("GD_TulipPackageDef")
+        dlcbundle.load_package("GD_TulipPackageDef")
     except ValueError:
         unrealsdk.logging.warning(
             "[DoppelgangerImport] could not load GD_TulipPackageDef -- can't build a "
@@ -536,7 +560,7 @@ def register_doppelganger_slot() -> None:
         )
 
         try:
-            unrealsdk.load_package("GD_Doppelganger_Streaming")
+            dlcbundle.load_package("GD_Doppelganger_Streaming")
         except ValueError:
             unrealsdk.logging.warning(
                 "[DoppelgangerImport] could not load GD_Doppelganger_Streaming -- real mesh/"
@@ -1097,7 +1121,7 @@ def _attach_third_person_wrist_lasers(pawn: UObject) -> list[UObject]:
     if pawn.Name not in _swapped_pawn_names or pawn.Mesh is None:
         return []
     try:
-        unrealsdk.load_package(_STREAMING_PACKAGE_NAME)
+        dlcbundle.load_package(_STREAMING_PACKAGE_NAME)
     except ValueError:
         pass
     comps = []
@@ -1314,7 +1338,46 @@ add_command("dopplebonecheck", _dopplebonecheck_command)
 
 
 
+# --- Earliest main-menu moments: install our DLC bundle, load, register -------------
+#
+# Registration cannot happen at import (our packages must not load before the
+# bundle maps their audio, and installing the bundle during startup crashes the
+# engine), and the menu evaluates the last-used save before any of the hooks
+# above run. These three fire as the frontend comes up, before that evaluation;
+# register_doppelganger_slot() installs the bundle itself when it finds it missing.
+def _early_register(where: str) -> None:
+    try:
+        if not dlcbundle.ready():
+            unrealsdk.logging.info(f"[DoppelgangerImport] {where}: first chance after startup -- installing the bundle and registering")
+        register_doppelganger_slot()
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[DoppelgangerImport] {where}: early registration failed: {e!r}")
+
+
+@hook("WillowGame.WillowGFxMenuHelperSaveGame:Init", Type.PRE)
+def _register_on_save_helper_init(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    _early_register("WillowGFxMenuHelperSaveGame:Init")
+
+
+@hook("WillowGame.WillowGFxMenuHelperSaveGame:BeginGetSaveList", Type.PRE)
+def _register_on_save_list(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    _early_register("WillowGFxMenuHelperSaveGame:BeginGetSaveList")
+
+
+@hook("WillowGame.WillowGFxMovie:Start", Type.PRE)
+def _register_on_frontend_start(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    try:
+        cls = str(obj.Class.Name)
+    except Exception:
+        cls = ""
+    if "Frontend" in cls:
+        _early_register(f"{cls}:Start")
+
+
 ALL_HOOKS = (
+    _register_on_save_helper_init,
+    _register_on_save_list,
+    _register_on_frontend_start,
     _force_can_play_as,
     _force_content_licensed,
     _force_content_installed,
@@ -1335,3 +1398,12 @@ ALL_HOOKS = (
     _reregister_on_level_start,
     _reregister_before_character_select_switch,
 )
+
+
+# Our packages load only once the Doppelganger bundle is installed (their Wwise
+# banks come from its pck); dlcbundle calls this the moment that has happened.
+dlcbundle.on_installed(ensure_our_packages_loaded)
+
+# True while the mod's own import is running (set False by __init__ afterwards):
+# registration must not trigger a DLC install in that window.
+_import_phase = True

@@ -95,6 +95,8 @@ from unrealsdk.hooks import Block, Type
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
 from .characterslot import is_doppelganger
+from . import dlcbundle
+from . import jackbanks
 
 TICK_INTERVAL = 0.1  # seconds between lifecycle checks (was 0.5; the spawn stagger needs the resolution)
 
@@ -179,6 +181,15 @@ SUMMON_SOUNDS = (JACK_FX + ".DigiJack.Ak_Play_Dlc_Quince_FX_Jack_Digi_Start",)
 # loop, outlived the pawn. Off until the level/stop question is settled.
 HOLOGRAM_HUM = JACK_FX + ".DigiJack.Ak_Play_Hologram_Amb_TEST"
 PLAY_HOLOGRAM_HUM = False
+# The clones run on Deathtrap's AI definition, whose behaviour graphs post
+# Deathtrap's own sounds (hover loop lp_On, laser loop, swipes, pain VO). They
+# are silent only while no loaded bank carries them; the moment Gaige's
+# streaming package is resident they all play on the Jack clones. So every
+# Behavior_PostAkEvent under GD_Doppelganger_DeathTrap is retargeted once per
+# session: names listed here get Jack's event, everything else gets none.
+DEATHTRAP_SOUND_RETARGET = {
+    "Ak_Play_DLC_Tulip_Deathtrap_Laser_Lp_Start": JACK_FX + ".DigiJack.Ak_Play_Dlc_Quince_FX_Jack_Digi_Laser_BA",
+}
 # Clone lines through the DigiJack dialog group: TPS's AI triggers a spawn
 # line on summon and nothing on death (a clone bursting is silent apart from
 # the FX), so no death tag here.
@@ -640,7 +651,7 @@ def _find_material_instance(path: str):
     for package in (None, _OUR_STREAMING_PACKAGE):
         if package is not None:
             try:
-                unrealsdk.load_package(package)
+                dlcbundle.load_package(package)
             except Exception:
                 pass
         try:
@@ -670,7 +681,7 @@ def _find_object_any(path: str, cls: str = "Object"):
     for package in (None, _OUR_STREAMING_PACKAGE):
         if package is not None:
             try:
-                unrealsdk.load_package(package)
+                dlcbundle.load_package(package)
             except Exception:
                 pass
         try:
@@ -819,6 +830,41 @@ def _bind_jack_dialog(controller: UObject | None = None) -> bool:
             unrealsdk.logging.error(f"[DoppelgangerImport] dialog: binding {body_path} failed: " + traceback.format_exc())
     _dialog_bound = bound > 0
     return _dialog_bound
+
+
+_deathtrap_sounds_done = False
+
+
+def _silence_deathtrap_sounds() -> None:
+    """Retarget every Behavior_PostAkEvent under GD_Doppelganger_DeathTrap (see DEATHTRAP_SOUND_RETARGET); once per session."""
+    global _deathtrap_sounds_done
+    if _deathtrap_sounds_done:
+        return
+    changed = 0
+    kept = 0
+    try:
+        nodes = [n for n in unrealsdk.find_all("Behavior_PostAkEvent") if n._path_name().startswith("GD_Doppelganger_DeathTrap.")]
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] deathtrap sounds: scan failed: " + traceback.format_exc())
+        return
+    if not nodes:
+        return              # package not resident yet; try again next time
+    for node in nodes:
+        try:
+            event = node.Event
+            if event is None:
+                continue
+            replacement = DEATHTRAP_SOUND_RETARGET.get(str(event.Name))
+            new_event = _find_object_any(replacement, "AkEvent") if replacement else None
+            if replacement and new_event is None:
+                kept += 1
+                continue
+            node.Event = new_event
+            changed += 1
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] deathtrap sounds: {node} failed: " + traceback.format_exc())
+    _deathtrap_sounds_done = True
+    unrealsdk.logging.info(f"[DoppelgangerImport] deathtrap sounds: {changed} PostAkEvent node(s) retargeted/silenced, {kept} kept (replacement missing)")
 
 
 _cfx_counter = 0
@@ -1179,6 +1225,8 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     _action_skill = obj
     _started_time = _game_now()
     _bind_jack_dialog()
+    _silence_deathtrap_sounds()
+    jackbanks.bind(quiet=True)      # events reloaded since the install-time sweep need their RequiredBank again
     try:
         if _pc.Pawn is not None:
             if SKILL_START_SOUND:
@@ -1825,6 +1873,7 @@ def _play_sound(actor: UObject, path: str, label: str, fallback: str | None = No
                 unrealsdk.logging.warning(f"[DoppelgangerImport] {label} sound: AkEvent {candidate} not found")
             continue
         try:
+            jackbanks.ensure(event)
             actor.PlayAkEvent(InSoundCue=event, bNotReplicated=not_replicated, bStopWhenOwnerDestroyed=True)
             return True
         except Exception:
@@ -2156,7 +2205,7 @@ def _apply_zero_hologram(pawn: UObject) -> None:
             holo = None
     if holo is None:
         try:
-            unrealsdk.load_package(REPARENT_PACKAGE)
+            dlcbundle.load_package(REPARENT_PACKAGE)
             holo = unrealsdk.find_object("MaterialInterface", REPARENT_PARENT)
         except Exception:
             unrealsdk.logging.error(f"[DoppelgangerImport] {REPARENT_PARENT} unavailable: " + traceback.format_exc())

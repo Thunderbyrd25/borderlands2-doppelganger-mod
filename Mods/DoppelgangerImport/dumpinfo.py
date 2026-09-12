@@ -25,6 +25,8 @@ Commands, all safe to run any time in-game:
 """
 
 import unrealsdk
+from . import dlcbundle
+from . import jackbanks
 from unrealsdk.commands import add_command
 
 # Kept modest: some of these classes have thousands of loaded instances and the
@@ -140,7 +142,7 @@ def _doppelclass_command(line: str, cmd_len: int) -> None:
         # in; characterslot does this at registration, but not necessarily
         # before this command runs.
         try:
-            unrealsdk.load_package("GD_Tulip_Mechromancer")
+            dlcbundle.load_package("GD_Tulip_Mechromancer")
         except Exception as e:  # noqa: BLE001
             _log(f"load_package('GD_Tulip_Mechromancer') failed: {e!r}")
         gaige = _safe_find_object(
@@ -1128,7 +1130,7 @@ def _find_any(path):
     # first, then (re)load the files the mod ships.
     for package in (path.split(".")[0], "GD_Doppelganger_Streaming", "GD_Doppelganger_UI"):
         try:
-            unrealsdk.load_package(package)
+            dlcbundle.load_package(package)
         except Exception:
             continue
         try:
@@ -2644,7 +2646,7 @@ def _doppelsound_command(line: str, cmd_len: int) -> None:
     if not match:
         # the streaming package's AkEvents are collected while nothing references them (before the first cast)
         try:
-            unrealsdk.load_package("GD_Doppelganger_Streaming")
+            dlcbundle.load_package("GD_Doppelganger_Streaming")
             events = [e for e in unrealsdk.find_all("AkEvent") if "Default__" not in e._path_name()]
             match = find()
             _log(f"doppelsound: reloaded the streaming package ({len(events)} AkEvents now)")
@@ -2653,6 +2655,7 @@ def _doppelsound_command(line: str, cmd_len: int) -> None:
     if not match:
         _log(f"doppelsound: no loaded AkEvent matches {arg!r}")
         return
+    jackbanks.ensure(match[0])
     _sound_pending.update({"at": _time.monotonic() + delay, "event": match[0], "mode": mode})
     if not _sound_pending["hooked"]:
         unrealsdk.hooks.add_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "doppelsound_fire", _doppelsound_fire)
