@@ -1115,6 +1115,724 @@ def _doppelcomp_command(line: str, cmd_len: int) -> None:
 
 
 add_command("doppelcomp", _doppelcomp_command)
+# ---------------------------------------------------------------- material dump
+def _find_any(path):
+    try:
+        return unrealsdk.find_object("Object", path)
+    except Exception:
+        pass
+    # The top-level name in an object path is usually a group inside one of
+    # our streaming files, not a file of its own (Quince_Char_Doppelganger.*
+    # lives in GD_Doppelganger_Streaming.upk), and an object nothing
+    # references is gone after the first GC -- so try the path's own package
+    # first, then (re)load the files the mod ships.
+    for package in (path.split(".")[0], "GD_Doppelganger_Streaming", "GD_Doppelganger_UI"):
+        try:
+            unrealsdk.load_package(package)
+        except Exception:
+            continue
+        try:
+            return unrealsdk.find_object("Object", path)
+        except Exception:
+            pass
+    return None
+
+
+def _dump_material(obj, depth=0):
+    ind = "  " * depth
+    if obj is None:
+        _log(ind + "<None>")
+        return
+    try:
+        cls = obj.Class.Name
+    except Exception:
+        cls = "?"
+    _log(f"{ind}=== [{cls}] {_path(obj)} ===")
+    # instance: parent + overridden parameters
+    for field in ("ScalarParameterValues", "VectorParameterValues", "TextureParameterValues", "FontParameterValues"):
+        try:
+            entries = list(getattr(obj, field))
+        except Exception:
+            continue
+        for e in entries:
+            try:
+                name = e.ParameterName
+            except Exception:
+                name = "?"
+            val = None
+            for vf in ("ParameterValue",):
+                try:
+                    val = getattr(e, vf)
+                except Exception:
+                    pass
+            _log(f"{ind}  {field[:-15]:8s} {name} = {val}")
+    for field in ("BlendMode", "LightingModel", "TwoSided", "bUsedWithSkeletalMesh", "OpacityMaskClipValue", "bIsMasked", "PhysMaterial"):
+        try:
+            _log(f"{ind}  {field} = {getattr(obj, field)}")
+        except Exception:
+            pass
+    # master: parameter expressions
+    try:
+        expressions = list(obj.Expressions)
+    except Exception:
+        expressions = []
+    params = []
+    for ex in expressions:
+        if ex is None:
+            continue
+        try:
+            ecls = ex.Class.Name
+        except Exception:
+            continue
+        if "Parameter" not in ecls:
+            continue
+        try:
+            pname = ex.ParameterName
+        except Exception:
+            pname = "?"
+        default = ""
+        for df in ("DefaultValue", "Texture"):
+            try:
+                default = f" default={getattr(ex, df)}"
+                break
+            except Exception:
+                pass
+        try:
+            group = f" group={ex.Group}"
+        except Exception:
+            group = ""
+        params.append(f"{ind}  param [{ecls.replace('MaterialExpression', '')}] {pname}{default}{group}")
+    if expressions:
+        _log(f"{ind}  {len(expressions)} expression(s), {len(params)} parameter(s):")
+        for line in sorted(params):
+            _log(line)
+    # walk up
+    try:
+        parent = obj.Parent
+    except Exception:
+        parent = None
+    if parent is not None and depth < 4:
+        _dump_material(parent, depth + 1)
+
+
+def _matdump_command(line: str, cmd_len: int, name: str) -> None:
+    _stamp(name, line)
+    target = line[cmd_len:].strip()
+    if not target:
+        _log(f"usage: {name} <material or instance path>")
+        return
+    obj = _find_any(target)
+    if obj is None:
+        _log(f"{target}: not found (even after load_package)")
+        return
+    _dump_material(obj)
+
+
+add_command("doppelmat", lambda line, cmd_len: _matdump_command(line, cmd_len, "doppelmat"))
+# ---------------------------------------------------------------- material graph dump
+_ROOT_INPUTS = ("DiffuseColor", "DiffusePower", "EmissiveColor", "SpecularColor", "SpecularPower", "Opacity",
+                "OpacityMask", "Distortion", "TwoSidedLightingMask", "TwoSidedLightingColor", "Normal",
+                "CustomLighting", "CustomSkylightDiffuse", "AnisotropicDirection", "WorldPositionOffset",
+                "WorldDisplacement", "TessellationMultiplier", "SubsurfaceInscatteringColor",
+                "SubsurfaceAbsorptionColor", "SubsurfaceScatteringRadius")
+_EXPR_SCALARS = ("ParameterName", "Texture", "DefaultValue", "R", "G", "B", "A", "Period", "SpeedX", "SpeedY",
+                 "CoordinateIndex", "UTiling", "VTiling", "Exponent", "ConstA", "ConstB", "ConstAlpha", "Const",
+                 "Desc", "Group", "Function", "MinValue", "MaxValue", "ClampMode", "Value", "SamplerType",
+                 "Fraction", "MaskR", "MaskG", "MaskB", "MaskA", "ConstCoordinate", "Sequence", "bUnMirrorU", "bUnMirrorV",
+                 "Code", "Description", "Variable", "InputName", "Component", "bRelative", "MaterialFunction",
+                 "AGreaterThanB", "AEqualsB", "ALessThanB", "ThresholdSum", "Threshold", "Mode", "TextureOverrides")
+
+
+def _expr_inputs(expr):
+    """[(input name, target expression, mask string)] for every ExpressionInput on an expression."""
+    out = []
+    try:
+        names = [n for n in dir(expr) if not n.startswith("_")]
+    except Exception:
+        return out
+    for n in names:
+        if n in _EXPR_SCALARS or n in ("Class", "Outer", "Name", "ObjectArchetype", "Material", "Expressions", "Comments", "Compiler"):
+            continue
+        try:
+            v = getattr(expr, n)
+        except Exception:
+            continue
+        if callable(v):
+            continue
+        try:
+            target = v.Expression
+        except Exception:
+            continue
+        mask = ""
+        try:
+            if v.Mask:
+                mask = "." + "".join(ch for ch, on in (("r", v.MaskR), ("g", v.MaskG), ("b", v.MaskB), ("a", v.MaskA)) if on)
+        except Exception:
+            pass
+        out.append((n, target, mask))
+    return out
+
+
+def _matgraph_command(line: str, cmd_len: int, name: str) -> None:
+    _stamp(name, line)
+    target = line[cmd_len:].strip()
+    obj = _find_any(target) if target else None
+    if obj is None:
+        _log(f"usage: {name} <material or instance path>  (not found: {target!r})")
+        return
+    mat = obj
+    for _ in range(6):
+        try:
+            parent = mat.Parent
+        except Exception:
+            break
+        if parent is None:
+            break
+        mat = parent
+    _log(f"=== graph of {_path(mat)} (reached from {_path(obj)}) ===")
+    try:
+        exprs = [e for e in mat.Expressions]
+    except Exception as e:  # noqa: BLE001
+        _log(f"no Expressions ({e!r})")
+        return
+    index = {}
+    for i, e in enumerate(exprs):
+        if e is not None:
+            index[_path(e)] = i
+    def ref(e, index=index):
+        if e is None:
+            return "None"
+        return f"#{index.get(_path(e), '?')}"
+    for f in ("BlendMode", "LightingModel", "TwoSided", "bIsMasked", "OpacityMaskClipValue", "bUsedWithSkeletalMesh", "bUsedWithParticleSprites"):
+        try:
+            _log(f"  {f} = {getattr(mat, f)}")
+        except Exception:
+            pass
+    for f in _ROOT_INPUTS:
+        try:
+            v = getattr(mat, f)
+            if v.Expression is not None:
+                mask = ""
+                try:
+                    if v.Mask:
+                        mask = "." + "".join(ch for ch, on in (("r", v.MaskR), ("g", v.MaskG), ("b", v.MaskB), ("a", v.MaskA)) if on)
+                except Exception:
+                    pass
+                _log(f"  ROOT {f} <- {ref(v.Expression)}{mask}")
+        except Exception:
+            pass
+    for i, e in enumerate(exprs):
+        if e is None:
+            _log(f"  #{i}: None")
+            continue
+        try:
+            cls = e.Class.Name.replace("MaterialExpression", "")
+        except Exception:
+            cls = "?"
+        props = []
+        for f in _EXPR_SCALARS:
+            try:
+                v = getattr(e, f)
+            except Exception:
+                continue
+            if v is None or v == "" or (isinstance(v, (int, float)) and v == 0 and f not in ("DefaultValue", "R", "G", "B", "A")):
+                continue
+            props.append(f"{f}={v}")
+        inputs = [f"{n}<-{ref(t)}{m}" for n, t, m in _expr_inputs(e) if t is not None]
+        _log(f"  #{i} [{cls}] " + " ".join(props) + ((" | " + " ".join(inputs)) if inputs else ""))
+
+
+add_command("doppelmatgraph", lambda line, cmd_len: _matgraph_command(line, cmd_len, "doppelmatgraph"))
+
+
+
+def _doppeldump_command(line: str, cmd_len: int) -> None:
+    _stamp('doppeldump', line)
+    """Console command: `doppeldump <object path>` -- full property list of one object (loads its package if needed)."""
+    target = line[cmd_len:].strip()
+    obj = _find_any(target) if target else None
+    if obj is None:
+        _log(f"{target!r}: not found")
+        return
+    _dump_properties(obj, target)
+
+
+add_command("doppeldump", _doppeldump_command)
+
+# ---------------------------------------------------------------- hologram look probe
+_holo_state = {"head_mics": {}, "head_originals": {}}
+
+_HOLO_SCALARS = ("p_DigiStructEnable", "p_DigistructToggle", "p_EnablePowerEmissive", "p_Hologram_Enable", "p_ColorStructEnable")
+_HOLO_PRESETS = {
+    "none": {"scalars": {}, "vectors": {}},
+    # BL2 Master_Player digistruct branch; Toggle is the dissolve amount
+    "digi": {"scalars": {"p_DigiStructEnable": 1.0, "p_DigistructToggle": 1.0}, "vectors": {"p_DigiStructColor": (0.0, 3.0, 4.0, 1.0)}},
+    "digi0": {"scalars": {"p_DigiStructEnable": 1.0, "p_DigistructToggle": 0.0}, "vectors": {"p_DigiStructColor": (0.0, 3.0, 4.0, 1.0)}},
+    "digihalf": {"scalars": {"p_DigiStructEnable": 1.0, "p_DigistructToggle": 0.5}, "vectors": {"p_DigiStructColor": (0.0, 3.0, 4.0, 1.0)}},
+    "digiblue": {"scalars": {"p_DigiStructEnable": 1.0, "p_DigistructToggle": 1.0}, "vectors": {}},
+    "digipower": {"scalars": {"p_DigiStructEnable": 1.0, "p_DigistructToggle": 1.0, "p_EnablePowerEmissive": 1.0}, "vectors": {"p_DigiStructColor": (0.0, 3.0, 4.0, 1.0)}},
+    "holo": {"scalars": {"p_Hologram_Enable": 1.0}, "vectors": {}},
+    "colorstruct": {"scalars": {"p_ColorStructEnable": 1.0}, "vectors": {}},
+    "power": {"scalars": {"p_EnablePowerEmissive": 1.0}, "vectors": {}},
+}
+
+
+def _holo_apply(mic, preset, color):
+    """Write a preset's parameters onto a material instance (zeroing the others first)."""
+    spec = _HOLO_PRESETS[preset]
+    for name in _HOLO_SCALARS:
+        mic.SetScalarParameterValue(ParameterName=name, Value=float(spec["scalars"].get(name, 0.0)))
+    vectors = {"p_DigiStructColor": (0.2, 1.0, 3.0, 1.0)}
+    vectors.update(spec["vectors"])
+    if color is not None:
+        vectors["p_DigiStructColor"] = color
+    for name, (r, g, b, a) in vectors.items():
+        mic.SetVectorParameterValue(ParameterName=name, Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+
+
+def _doppelholo_command(line: str, cmd_len: int) -> None:
+    _stamp('doppelholo', line)
+    """
+    Console command: `doppelholo <preset> [R G B]` -- hologram-style presets
+    from BL2's own Master_Player shader on the live clones.
+      body: written straight onto the clone's existing per-pawn material
+            instance (creating a new instance on the body was fine but
+            unnecessary).
+      head: the archetype's shared instance must NOT be written to (that
+            blanked the head), so an engine-made child instance is created
+            once per head and written to instead.
+    Presets: none digi digi0 digihalf digiblue digipower holo colorstruct power; `off` restores.
+    """
+    parts = line[cmd_len:].split()
+    if not parts:
+        _log("usage: doppelholo <none|digi|digi0|digihalf|digiblue|digipower|holo|colorstruct|power|off> [R G B]")
+        return
+    preset = parts[0].lower()
+    color = None
+    if len(parts) >= 4:
+        try:
+            color = (float(parts[1]), float(parts[2]), float(parts[3]), 1.0)
+        except ValueError:
+            pass
+    if preset == "zero":
+        # doppelholo zero [p_Hologram_Enable]: Zer0's decoy shader with Jack's textures
+        from . import digijack
+        value = None
+        if len(parts) >= 2:
+            try:
+                value = float(parts[1])
+            except ValueError:
+                pass
+        digijack.holo_zero(value)
+        _log(f"zero hologram mode (p_Hologram_Enable={digijack.ZERO_HOLO_ENABLE}) -- applies to clones on the next tick")
+        return
+    if preset == "creature":
+        # doppelholo creature [threshold] [multiplier] [enable] [R G B]:
+        # BL2's Master_CreatureDigistruct (the creature/NPC skin shader with
+        # the digistruct branch that has p_DigistructThreshold and
+        # p_DigistructMultiplier) as parent, Jack's textures on top. The
+        # multiplier scales the noise against the height sweep -- large
+        # values should let the chunks cover the whole body.
+        from . import digijack
+        nums = []
+        for tok in parts[1:]:
+            try:
+                nums.append(float(tok))
+            except ValueError:
+                pass
+        threshold = nums[0] if len(nums) >= 1 else 0.0
+        multiplier = nums[1] if len(nums) >= 2 else 8.0
+        enable = nums[2] if len(nums) >= 3 else 1.0
+        color = tuple(nums[3:6]) + (1.0,) if len(nums) >= 6 else (0.0, 3.0, 4.0, 1.0)
+        digijack.holo_reparent(
+            "Common_Materials.Creature.Master_CreatureDigistruct", "Common_Materials",
+            {"p_DigiStructEnable": enable, "p_DigistructThreshold": threshold, "p_DigistructMultiplier": multiplier, "p_fade": 1.0, "p_HighlightsIntensity": 2.0, "p_ShadowsIntensity": 2.0},
+            {"p_DissolveColor": color, "p_EmissiveScale": (1.0, 1.0, 1.0, 1.0)},
+        )
+        _log(f"creature digistruct: threshold={threshold} multiplier={multiplier} enable={enable} color={color} -- applies on the next tick")
+        return
+    if preset != "off" and preset not in _HOLO_PRESETS:
+        _log(f"unknown preset {preset!r}")
+        return
+    clones = [c for _, c in _fall_find_clones() if c is not None]
+    if not clones:
+        _log("no live clones -- cast first")
+        return
+    for pawn in clones:
+        # body
+        try:
+            body = pawn.Mesh
+            mats = [body.GetMaterial(i) for i in range(len(list(body.Materials)) or 1)]
+        except Exception as e:  # noqa: BLE001
+            _log(f"  body materials unreadable {e!r}")
+            mats = []
+        for i, m in enumerate(mats):
+            if m is None:
+                continue
+            try:
+                _holo_apply(m, "none" if preset == "off" else preset, color)
+                _log(f"  body[{i}] {_path(m).split('.')[-1]} <- {preset} {color or ''}")
+            except Exception as e:  # noqa: BLE001
+                _log(f"  body[{i}] failed: {e!r}")
+        # head
+        try:
+            head = pawn.HeadMesh
+        except Exception:
+            head = None
+        if head is None:
+            continue
+        hkey = _path(head)
+        try:
+            if preset == "off":
+                orig = _holo_state["head_originals"].get(hkey)
+                if orig is not None:
+                    head.SetMaterial(ElementIndex=0, Material=orig)
+                    _holo_state["head_mics"].pop(hkey, None)
+                    _log("  head restored")
+                continue
+            mic = _holo_state["head_mics"].get(hkey)
+            if mic is None:
+                _holo_state["head_originals"][hkey] = head.GetMaterial(0)
+                mic = head.CreateAndSetMaterialInstanceConstant(ElementIndex=0)
+                _holo_state["head_mics"][hkey] = mic
+            _holo_apply(mic, preset, color)
+            _log(f"  head {_path(mic).split('.')[-1]} <- {preset} {color or ''}")
+        except Exception as e:  # noqa: BLE001
+            _log(f"  head failed: {e!r}")
+
+
+add_command("doppelholo", _doppelholo_command)
+
+
+def _doppelfindall_command(line: str, cmd_len: int) -> None:
+    _stamp('doppelfindall', line)
+    """Console command: `doppelfindall <text>` -- every loaded object of ANY class whose path contains <text>."""
+    needle = line[cmd_len:].strip().lower()
+    if not needle:
+        _log("usage: doppelfindall <text>")
+        return
+    hits = []
+    try:
+        for obj in unrealsdk.find_all("Object", exact=False):
+            try:
+                path = obj._path_name()
+            except Exception:
+                continue
+            if needle in path.lower():
+                try:
+                    hits.append(f"[{obj.Class.Name}] {path}")
+                except Exception:
+                    hits.append(path)
+    except Exception as e:  # noqa: BLE001
+        _log(f"scan failed: {e!r}")
+    for h in sorted(hits)[:200]:
+        _log("   " + h)
+    _log(f"doppelfindall '{needle}': {len(hits)} match(es)")
+
+
+add_command("doppelfindall", _doppelfindall_command)
+
+
+def _doppelpulse_command(line: str, cmd_len: int) -> None:
+    _stamp('doppelpulse', line)
+    """
+    Console command -- drives Master_Player's digistruct branch the way the
+    game's own re-rez effect does (Toggle held, ENABLE is the amount):
+      doppelpulse ramp [seconds] [max]   Enable sweeps 0 -> max (default 5) over seconds (default 20), repeating
+      doppelpulse hold <enable>          freeze Enable at a value (e.g. 2.5)
+      doppelpulse toggle <0|1>           set the held Toggle mode flag (default 1)
+      doppelpulse <lo> <hi> <hz> [R G B] [power]   pulse Enable between lo..hi
+      doppelpulse on | off
+    """
+    from . import digijack
+    parts = line[cmd_len:].split()
+    if not parts:
+        _log(f"pulse: enable {digijack.HOLO_TOGGLE_LO}..{digijack.HOLO_TOGGLE_HI} hz={digijack.HOLO_PULSE_HZ} toggle={digijack.HOLO_TOGGLE_VALUE} color={digijack.HOLO_COLOR} power={digijack.HOLO_POWER_EMISSIVE} enabled={digijack.HOLO_ENABLED} mode={digijack.HOLO_MODE}")
+        return
+    cmd = parts[0].lower()
+    if cmd == "off":
+        digijack.holo_reconfigure(digijack.HOLO_TOGGLE_LO, digijack.HOLO_TOGGLE_HI, digijack.HOLO_PULSE_HZ, enabled=False)
+        _log("pulse off")
+        return
+    if cmd == "on":
+        digijack.holo_reconfigure(1.5, 3.0, 0.5, (0.0, 3.0, 4.0, 1.0), 0.0, enabled=True, toggle=1.0)
+        _log("pulse on (defaults)")
+        return
+    if cmd == "toggle":
+        try:
+            v = float(parts[1])
+        except (ValueError, IndexError):
+            _log("usage: doppelpulse toggle <0|1>")
+            return
+        digijack.holo_reconfigure(digijack.HOLO_TOGGLE_LO, digijack.HOLO_TOGGLE_HI, digijack.HOLO_PULSE_HZ, enabled=True, ramp=digijack.HOLO_RAMP_SECONDS, toggle=v)
+        _log(f"toggle held at {v}")
+        return
+    if cmd == "hold":
+        try:
+            v = float(parts[1])
+        except (ValueError, IndexError):
+            _log("usage: doppelpulse hold <enable value>")
+            return
+        digijack.holo_reconfigure(v, v, 0.0, enabled=True)
+        _log(f"enable held at {v}")
+        return
+    if cmd == "saw":
+        # doppelpulse saw <lo> <hi> <hz>: Enable rises lo -> hi then snaps back (scan band)
+        try:
+            lo, hi, hz = float(parts[1]), float(parts[2]), float(parts[3])
+        except (ValueError, IndexError):
+            _log("usage: doppelpulse saw <lo> <hi> <hz>")
+            return
+        digijack.holo_reconfigure(lo, hi, hz, enabled=True, wave="saw")
+        _log(f"saw: Enable {lo} -> {hi} at {hz} Hz")
+        return
+    if cmd == "ramp":
+        try:
+            secs = float(parts[1]) if len(parts) > 1 else 20.0
+            mx = float(parts[2]) if len(parts) > 2 else 5.0
+        except ValueError:
+            secs, mx = 20.0, 5.0
+        digijack.holo_reconfigure(0.0, mx, 0.0, enabled=True, ramp=secs, ramp_max=mx)
+        _log(f"ramp: Enable 0 -> {mx} over {secs:.0f}s, repeating (value = {mx} * seconds / {secs:.0f})")
+        return
+    try:
+        lo, hi, hz = float(parts[0]), float(parts[1]), float(parts[2])
+    except (ValueError, IndexError):
+        _log("usage: doppelpulse ramp [s] [max] | hold <v> | toggle <0|1> | <lo> <hi> <hz> [R G B] [power] | on | off")
+        return
+    color = None
+    power = None
+    rest = parts[3:]
+    if len(rest) >= 3:
+        try:
+            color = (float(rest[0]), float(rest[1]), float(rest[2]), 1.0)
+            rest = rest[3:]
+        except ValueError:
+            pass
+    if rest:
+        try:
+            power = float(rest[0])
+        except ValueError:
+            pass
+    digijack.holo_reconfigure(lo, hi, hz, color, power, enabled=True)
+    _log(f"pulse: enable {lo}..{hi} hz={hz} color={color or digijack.HOLO_COLOR} power={power if power is not None else digijack.HOLO_POWER_EMISSIVE}")
+
+
+add_command("doppelpulse", _doppelpulse_command)
+
+
+def _doppelgfx_command(line: str, cmd_len: int) -> None:
+    _stamp('doppelgfx', line)
+    """
+    Console command: `doppelgfx <actionscript path> [frame]` -- resolve a
+    Scaleform object in the live HUD movie, report its _name/_totalframes/
+    _currentframe, and optionally GotoAndStopI(frame) it. With no path, tries
+    the likely homes of the action-skill bar clip.
+    """
+    from mods_base import get_pc
+    pc = get_pc()
+    try:
+        movie = pc.myHUD.HUDMovie
+    except Exception:
+        movie = None
+    if movie is None:
+        _log("no HUD movie")
+        return
+    parts = line[cmd_len:].split()
+    frame = None
+    if len(parts) >= 2:
+        try:
+            frame = int(parts[1])
+        except ValueError:
+            pass
+    if parts:
+        paths = [parts[0]]
+    else:
+        # LiftActionSkill.EnableActionSkillHUD (WillowGame.upk bytecode) talks to
+        # "p1.activeAbility.gotoAndStop", so the player HUD sits under a p1 panel.
+        prefixes = ("_root.p1.", "p1.", "_root.", "", "_root.hud.p1.", "_level0.p1.")
+        suffixes = ("activeAbility", "activeAbility.placeholderTexture", "activeAbility.bar",
+                    "activeAbility.placeholderTexture.bar", "activeAbility.meter", "activeAbility.clip")
+        paths = [pre + suf for pre in prefixes for suf in suffixes]
+    found_any = False
+    gfx_class = unrealsdk.find_class("GFxObject")
+    for path in paths:
+        try:
+            obj = movie.GetVariableObject(Path=path, Type=gfx_class)
+        except Exception as e:  # noqa: BLE001
+            _log(f"  {path}: GetVariableObject raised {e!r}")
+            continue
+        if obj is None:
+            if parts:
+                _log(f"  {path}: <no object>")
+            continue
+        found_any = True
+        info = {}
+        for member in ("_name", "_totalframes", "_currentframe", "_visible", "_alpha", "_x", "_y", "_width", "_height"):
+            try:
+                info[member] = obj.GetFloat(Member=member) if member != "_name" else obj.GetString(Member=member)
+            except Exception:
+                pass
+        _log(f"  {path}: {info}")
+        if frame is not None and parts:
+            try:
+                obj.GotoAndStopI(frame=frame)
+                _log(f"    GotoAndStopI({frame}) -> _currentframe={obj.GetFloat(Member='_currentframe')}")
+            except Exception as e:  # noqa: BLE001
+                _log(f"    GotoAndStopI raised {e!r}")
+    if not found_any:
+        _log("  nothing resolved at any candidate path")
+
+
+add_command("doppelgfx", _doppelgfx_command)
+
+
+_PATTERN_TEXTURES = {
+    "cube": "FX_Shared_Digistruct.Textures.Tex_Cube_Scanlines",
+    "grainy": "FX_Shared_Digistruct.Textures.GrainyScanLines",
+    "sides": "FX_CharacterAbilities.Textures.Digistruct_CubeSides",
+    "uv": "FX_CharacterAbilities.Smesh.DigistructUV_Template",
+}
+
+
+def _doppelpattern_command(line: str, cmd_len: int) -> None:
+    _stamp('doppelpattern', line)
+    """
+    Console command: `doppelpattern <cube|grainy|sides|uv|path> [intensity] [R G B A] [scale] [scroll]`
+    -- paint a digistruct pattern texture over the clones' real skin through
+    Master_Player's pattern overlay layer, scrolling over time.
+    `doppelpattern off` disables all hologram driving.
+    """
+    from . import digijack
+    parts = line[cmd_len:].split()
+    if not parts:
+        _log("usage: doppelpattern <cube|grainy|sides|uv|texture path> [intensity] [R G B A] [scale] [scroll] | off")
+        return
+    if parts[0].lower() == "off":
+        digijack.holo_reconfigure(digijack.HOLO_TOGGLE_LO, digijack.HOLO_TOGGLE_HI, digijack.HOLO_PULSE_HZ, enabled=False)
+        _log("pattern off")
+        return
+    tex = _PATTERN_TEXTURES.get(parts[0].lower(), parts[0])
+    nums = []
+    for tok in parts[1:]:
+        try:
+            nums.append(float(tok))
+        except ValueError:
+            pass
+    intensity = nums[0] if len(nums) >= 1 else None
+    color = tuple(nums[1:5]) if len(nums) >= 5 else None
+    scale = nums[5] if len(nums) >= 6 else None
+    scroll = nums[6] if len(nums) >= 7 else None
+    digijack.holo_pattern(tex, intensity, color, scale, scroll)
+    _log(f"pattern: tex={tex} intensity={digijack.HOLO_PATTERN_INTENSITY} color={digijack.HOLO_PATTERN_COLOR} scale={digijack.HOLO_PATTERN_SCALE} scroll={digijack.HOLO_PATTERN_SCROLL}")
+
+
+add_command("doppelpattern", _doppelpattern_command)
+
+
+_matswap_originals = {}
+
+
+def _doppelmatswap_command(line: str, cmd_len: int) -> None:
+    _stamp('doppelmatswap', line)
+    """
+    Console command: `doppelmatswap [body path] [head path]` -- put material
+    instances straight onto the live clones' body and head (defaults: the
+    TPS Digi-Jack instances imported into the streaming file). `off` restores.
+    Rendering as the grey default material means the instance's shader is
+    not available; rendering as TPS's Digi-Jack means the shader cache took.
+    """
+    parts = line[cmd_len:].split()
+    body_path = parts[0] if parts else "Quince_Char_Doppelganger.Materials.MI_DigiJack_Body"
+    head_path = parts[1] if len(parts) > 1 else "Quince_Char_Doppelganger.Materials.MI_DigiJack_Head"
+    clones = [c for _, c in _fall_find_clones() if c is not None]
+    if not clones:
+        _log("no live clones -- cast first")
+        return
+    if parts and parts[0].lower() == "off":
+        for pawn in clones:
+            for comp_name in ("Mesh", "HeadMesh"):
+                comp = getattr(pawn, comp_name, None)
+                if comp is None:
+                    continue
+                orig = _matswap_originals.get(_path(comp))
+                if orig is not None:
+                    comp.SetMaterial(ElementIndex=0, Material=orig)
+        _log("restored")
+        return
+    body = _find_any(body_path)
+    head = _find_any(head_path)
+    _log(f"body instance: {body}  head instance: {head}")
+    for pawn in clones:
+        for comp_name, mic in (("Mesh", body), ("HeadMesh", head)):
+            comp = getattr(pawn, comp_name, None)
+            if comp is None or mic is None:
+                continue
+            key = _path(comp)
+            if key not in _matswap_originals:
+                _matswap_originals[key] = comp.GetMaterial(0)
+            try:
+                comp.SetMaterial(ElementIndex=0, Material=mic)
+                _log(f"  {comp_name} <- {_path(mic)}")
+            except Exception as e:  # noqa: BLE001
+                _log(f"  {comp_name} failed: {e!r}")
+
+
+add_command("doppelmatswap", _doppelmatswap_command)
+
+
+def _doppelhole_command(line: str, cmd_len: int) -> None:
+    _stamp('doppelhole', line)
+    """
+    Console command: `doppelhole <scale> [glow]` -- tune the Digi-Jack hole
+    density live. The patched shader kills a pixel where
+    saturate(scale * LUT_A.g * LUT_B.g + 0.075) < 1/3, i.e. where the noise
+    product is below 0.258 / scale: SMALLER scale = MORE holes (TPS ships 40).
+    `glow` scales the cyan scanline glow (1 = TPS). Values land on the shared
+    MI_DigiJack instances and on every per-clone child, so they apply at once.
+    """
+    parts = line[cmd_len:].split()
+    if not parts:
+        _log("usage: doppelhole <scale> [glow]   (TPS: 40 1; try 20, 10, 5)")
+        return
+    scale = float(parts[0])
+    glow = float(parts[1]) if len(parts) > 1 else None
+    targets = []
+    for path in ("Quince_Char_Doppelganger.Materials.MI_DigiJack_Body", "Quince_Char_Doppelganger.Materials.MI_DigiJack_Head"):
+        mic = _find_any(path)
+        if mic is not None:
+            targets.append(mic)
+    for _, pawn in _fall_find_clones():
+        if pawn is None:
+            continue
+        for comp_name in ("Mesh", "HeadMesh"):
+            comp = getattr(pawn, comp_name, None)
+            try:
+                mat = comp.GetMaterial(0) if comp is not None else None
+            except Exception:  # noqa: BLE001
+                mat = None
+            if mat is not None and mat not in targets:
+                targets.append(mat)
+    n = 0
+    for mat in targets:
+        try:
+            mat.SetScalarParameterValue(ParameterName="p_HoleScale", Value=scale)
+            if glow is not None:
+                mat.SetScalarParameterValue(ParameterName="p_GlowIntensity", Value=glow)
+            n += 1
+        except Exception as e:  # noqa: BLE001
+            _log(f"  {_path(mat)}: {e!r}")
+    _log(f"p_HoleScale={scale}" + (f" p_GlowIntensity={glow}" if glow is not None else "") + f" on {n} material(s)")
+
+
+add_command("doppelhole", _doppelhole_command)
+
+
+
+
+
+
+
 
 
 
@@ -1128,3 +1846,34 @@ add_command("doppeltree", _doppeltree_command)
 add_command("doppelclass", _doppelclass_command)
 add_command("doppelfind", _doppelfind_command)
 add_command("doppelspawn", _doppelspawn_command)
+
+
+def _doppelseqscan_command(line: str, cmd_len: int) -> None:
+    _stamp('doppelseqscan', line)
+    """
+    Console command: `doppelseqscan` -- list every AnimSequence in memory whose
+    RotationCompressionFormat is ACF_None (0): that is exactly what the
+    engine's "0: unknown or unsupported animation compression format" crash
+    is complaining about, so whatever shows up here is the culprit.
+    """
+    total = 0; bad = []
+    for seq in unrealsdk.find_all("AnimSequence"):
+        total += 1
+        try:
+            rot = int(seq.RotationCompressionFormat)
+            key = int(seq.KeyEncodingFormat)
+            frames = int(seq.NumFrames)
+            name = str(seq.SequenceName)
+        except Exception as e:  # noqa: BLE001
+            bad.append(f"{_path(seq)}: unreadable {e!r}")
+            continue
+        if rot == 0 or frames == 0:
+            bad.append(f"{_path(seq)} seq={name} rot={rot} key={key} frames={frames}")
+    _log(f"{total} AnimSequences in memory; {len(bad)} with ACF_None rotation / zero frames:")
+    for b in bad[:80]:
+        _log("   " + b)
+    if not bad:
+        _log("   none -- the bad sequence is created later (at scope time)")
+
+
+add_command("doppelseqscan", _doppelseqscan_command)

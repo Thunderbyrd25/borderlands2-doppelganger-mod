@@ -26,6 +26,8 @@
 # PRE-hooks on the actual roster-building/save-load functions themselves, immediately
 # before each point that reads it, in addition to the one-time run at import.
 
+import traceback
+
 import unrealsdk
 from unrealsdk import construct_object
 from unrealsdk.commands import add_command
@@ -429,6 +431,48 @@ def register_doppelganger_slot() -> None:
             unrealsdk.logging.info(
                 f"[DoppelgangerImport] copied {copied} GFxActionSkill* HUD properties from {gaige_name_id}"
             )
+            # Jack's own duration-bar art. From TPS's live name id (tpsdump):
+            #   GFxActionSkillStartExternalClip = SwfMovie'UI_HUD_Qu_JackAAMeter.UI_HUD_Qu_JackAAMeter'
+            #   GFxActionSkillStartPath   = "activeAbility"
+            #   GFxActionSkillStartString = "dlc"
+            # The clip is imported into GD_Doppelganger_UI like the AA icon
+            # was; until it is there, Gaige's clip (copied above) stays.
+            # Imported into the streaming file under a GD_Doppelganger_UI
+            # sub-package (first path); the TPS-native path is kept as a
+            # fallback in case it is ever moved into GD_Doppelganger_UI.upk.
+            # The clip lives in the streaming file, which the skill-tree
+            # lookup only loads LATER in this function (the log shows the
+            # HUD copy before "loaded package GD_Doppelganger_Streaming").
+            ensure_our_packages_loaded()
+            # The package was loaded and the object still was not at
+            # GD_Doppelganger_UI.UI_HUD_Qu_JackAAMeter (a real file already
+            # owns that package name), so find it by NAME among every loaded
+            # SwfMovie and log the path the engine actually gave it.
+            jack_meter = None
+            try:
+                for movie in unrealsdk.find_all("SwfMovie"):
+                    try:
+                        movie_path = movie._path_name()
+                    except Exception:
+                        continue
+                    if movie_path.endswith(".UI_HUD_Qu_JackAAMeter"):
+                        jack_meter = movie
+                        unrealsdk.logging.info(f"[DoppelgangerImport] JackAAMeter clip found at {movie_path}")
+                        break
+            except Exception:
+                unrealsdk.logging.error("[DoppelgangerImport] SwfMovie scan failed: " + traceback.format_exc())
+            if jack_meter is not None:
+                try:
+                    name_id_def.GFxActionSkillStartExternalClip = jack_meter
+                    name_id_def.GFxActionSkillStartPath = "activeAbility"
+                    name_id_def.GFxActionSkillStartString = "dlc"
+                    unrealsdk.logging.info(f"[DoppelgangerImport] duration bar clip -> {jack_meter}")
+                except Exception:
+                    unrealsdk.logging.error("[DoppelgangerImport] setting the bar clip failed: " + traceback.format_exc())
+            else:
+                unrealsdk.logging.info(
+                    "[DoppelgangerImport] UI_HUD_Qu_JackAAMeter not in GD_Doppelganger_UI yet -- using Gaige's bar clip"
+                )
         else:
             unrealsdk.logging.warning("[DoppelgangerImport] Gaige's CharacterNameId unreadable -- HUD bar will be missing")
 

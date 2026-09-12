@@ -193,7 +193,7 @@ EXTRA_TEARDOWN = False
 # clone1 (forward=285.8, right=202.1), clone2 (forward=287.7, right=-199.3).
 SPAWN_OFFSET_FORWARD = 286.0
 SPAWN_OFFSET_RIGHT = 200.0
-CLONE_SIDES = (1.0, -1.0)  # right, left -- one clone per side
+CLONE_SIDES = (-1.0, 1.0)  # left first, then right -- TPS order (user-confirmed)
 
 # UE3 EPhysics. Clones are spawned a little off the ground in PHYS_Falling and
 # allowed to drop, which is what real Digi-Jacks do (they appear slightly
@@ -376,12 +376,95 @@ DIGIJACK_ASSETS = {
     "anim_tree": ("WillowAnimTree", "GD_Quince_JackClone.Anims.AnimTree_DigiJack_Holo"),
     "anim_set": ("AnimSet", "Anim_JackClone_NPC.Anim_JackClone"),
     "physics_asset": ("PhysicsAsset", "Char_Quince_Doppel.PhAT.Phat_Doppel"),
-    "body_material": ("MaterialInstanceConstant", "Quince_FX.Materials.MI_DigiJack_Body"),
-    "head_material": ("MaterialInstanceConstant", "Quince_FX.Materials.MI_DigiJack_Head"),
-    "laser_material": ("MaterialInstanceConstant", "Quince_FX.Materials.MI_DigiJackWristLasers"),
+    "body_material": ("MaterialInstanceConstant", "Quince_Char_Doppelganger.Materials.MI_DigiJack_Body"),
+    "head_material": ("MaterialInstanceConstant", "Quince_Char_Doppelganger.Materials.MI_DigiJack_Head"),
+    "laser_material": ("MaterialInstanceConstant", "Quince_Char_Doppelganger.Materials.MI_DigiJack_WristLasers"),
 }
 _asset_cache: dict = {}
 _logged_asset_report = False
+
+# --- Digi-Jack materials ---------------------------------------------------
+# TPS's MI_DigiJack_Body/_Head (imported into the streaming file) rendered by
+# BL2's own Master_Player shaders, patched for the holes + glow and shipped
+# in the file's SeekFreeShaderCache (see digijack_shadercache.py). Put on
+# every clone at spawn; nothing references the instances so they can be
+# collected between casts, hence the package reload fallback.
+DIGIJACK_MATERIALS_ON_SPAWN = True
+_OUR_STREAMING_PACKAGE = "GD_Doppelganger_Streaming"
+# The hole mask multiplies two samples of this block-noise texture; its
+# 128x128 mip lives in CharTextures.tfc and the streamer never pulled it in
+# for the clones, leaving the 64x64 in-package mip -- which, simulated against
+# the real texture, gives ~3% holes instead of TPS's ~15-20%. Forcing the mips
+# resident restores the density (LODBias 2 caps it at 128 anyway).
+DIGIJACK_EFFECT_TEXTURES = (
+    "FX_CharacterAbilities.Textures.FastTravel_Enter_LUT",
+    "FX_Shared_Digistruct.Textures.GrainyScanLines",
+)
+_effect_textures_forced = False
+
+
+def _find_material_instance(path: str):
+    for package in (None, _OUR_STREAMING_PACKAGE):
+        if package is not None:
+            try:
+                unrealsdk.load_package(package)
+            except Exception:
+                pass
+        try:
+            found = unrealsdk.find_object("MaterialInstanceConstant", path)
+        except Exception:
+            found = None
+        if found is not None:
+            return found
+    return None
+
+
+def _force_effect_textures_resident() -> None:
+    global _effect_textures_forced
+    if _effect_textures_forced:
+        return
+    _effect_textures_forced = True
+    for path in DIGIJACK_EFFECT_TEXTURES:
+        try:
+            tex = unrealsdk.find_object("Texture2D", path)
+            tex.bForceMiplevelsToBeResident = True
+            unrealsdk.logging.info(f"[DoppelgangerImport] forced mips resident: {path}")
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.info(f"[DoppelgangerImport] could not force mips for {path}: {e!r}")
+
+
+def _apply_digijack_materials(pawn: UObject) -> None:
+    """What `doppelmatswap` did by hand: the Digi-Jack instances on body and head."""
+    if not DIGIJACK_MATERIALS_ON_SPAWN:
+        return
+    _force_effect_textures_resident()
+    body = _find_material_instance(DIGIJACK_ASSETS["body_material"][1])
+    head = _find_material_instance(DIGIJACK_ASSETS["head_material"][1])
+    for comp_name, mic in (("Mesh", body), ("HeadMesh", head)):
+        try:
+            comp = getattr(pawn, comp_name, None)
+            if comp is None or mic is None:
+                unrealsdk.logging.info(f"[DoppelgangerImport] digijack material skipped: {comp_name} comp={comp} mic={mic}")
+                continue
+            comp.SetMaterial(ElementIndex=0, Material=mic)
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] digijack material on {comp_name} failed:" + chr(10) + traceback.format_exc())
+    # The wrist lasers are StaticMeshComponents instanced from BodyClass_DigiJack's
+    # composition; they have no property on the pawn, so find them by mesh name.
+    laser = _find_material_instance(DIGIJACK_ASSETS["laser_material"][1])
+    if laser is None:
+        return
+    try:
+        comps = list(pawn.AllComponents)
+    except Exception:
+        comps = []
+    for comp in comps:
+        try:
+            mesh = comp.StaticMesh
+            if mesh is not None and "WristLaser" in mesh.Name:
+                comp.SetMaterial(ElementIndex=0, Material=laser)
+        except Exception:
+            continue
 
 # OFF for now, on purpose. Jack's body mesh will render in its bind pose
 # without a compatible AnimTree, which is a fine first milestone for a clone
@@ -596,6 +679,21 @@ def _distance(a: WrappedStruct, b: WrappedStruct) -> float:
     return math.sqrt((a.X - b.X) ** 2 + (a.Y - b.Y) ** 2 + (a.Z - b.Z) ** 2)
 
 
+def _game_now() -> float:
+    """
+    The GAME clock (WorldInfo.TimeSeconds): frozen while paused, scaled by
+    time dilation. Everything the skill times -- duration, health decay,
+    spawn stagger, the hologram pulse -- runs on this. time.monotonic() kept
+    the skill running through the inventory screen and ignored the Commander
+    mod's game-speed changes (the native duration honoured them, the decay
+    did not).
+    """
+    try:
+        return float(_pc.WorldInfo.TimeSeconds)
+    except Exception:
+        return time.monotonic()
+
+
 @hook("WillowGame.ActionSkill:OnActionSkillStarted")
 def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     global _active, _pc, _action_skill, _started_call_count
@@ -621,7 +719,7 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     # function argument though, so use that instead.
     _pc = args.TheController
     _action_skill = obj
-    _started_time = time.monotonic()
+    _started_time = _game_now()
 
     # Defensive: OnActionSkillEnded should always have cleared this already,
     # but if a fresh activation somehow starts with a stale clone still
@@ -672,6 +770,10 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     _initial_spawns = 0
     _hud_bar_enabled = False
     _hud_tick_failed = False
+    _bar_reset()
+    _spawn_in_done.clear()
+    _spawn_in_started.clear()
+    _zero_applied.clear()
     _cast_yaw = None
     try:
         _cast_yaw = _pc.Rotation.Yaw if _pc.Rotation is not None else _pc.Pawn.Rotation.Yaw
@@ -706,10 +808,10 @@ def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction)
     _active = False
     _action_skill = None
     _restore_shared_data()
-
-    # Mirror of the enable in _drive_duration: take the bar down through the
-    # same native switch. Harmless if the engine already did it.
-    if _hud_bar_enabled and _pc is not None:
+    # Play the clip's end flourish; the HUD-off notify follows from the tick
+    # once it has had BAR_END_FLOURISH_SECONDS (immediately if no clip).
+    _bar_finish(obj)
+    if _hud_bar_enabled and _bar_disable_at is None and _pc is not None:
         try:
             if _pc.Pawn is not None:
                 _pc.Pawn.NotifyHUDOfEnableActionSkill(Skill=obj, bEnable=False)
@@ -824,6 +926,21 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # (see README). Singleplayer only has one real ticking player controller
     # anyway, so this isn't needed.
     now = time.monotonic()
+    if _bar_disable_at is not None:
+        try:
+            _bar_pending_disable()
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] _bar_pending_disable crashed: " + traceback.format_exc())
+    if _active:
+        try:
+            _drive_spawn_in(_game_now())
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] _drive_spawn_in() crashed:\n{traceback.format_exc()}")
+    if _active and HOLO_ENABLED:
+        try:
+            _drive_holo(_game_now())
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] _drive_holo() crashed:\n{traceback.format_exc()}")
     if _last_tick_time is not None and now - _last_tick_time < TICK_INTERVAL:
         return
     _last_tick_time = now
@@ -833,6 +950,359 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         # Hook callback exceptions appear to be swallowed silently by the
         # dispatcher with no console output -- surface them explicitly.
         unrealsdk.logging.error(f"[DoppelgangerImport] _tick_lifecycle() crashed:\n{traceback.format_exc()}")
+
+
+# ---------------------------------------------------------------------------
+# Digi-Jack hologram look, driven at runtime on BL2's own Master_Player shader.
+#
+# TPS's M_DigiJack_Master is a derivative of BL2's Common_Materials.Player.
+# Master_Player (same parameter family, identical emissive defaults), and the
+# BL2 master already has the digistruct branch every player skin is compiled
+# with: p_DigiStructEnable switches it on, p_DigistructToggle is the dissolve
+# amount, p_DigiStructColor the tint. A frozen Toggle of 0.5 already read as
+# "pretty close"; the TPS clone is that dissolve MOVING -- a hologram
+# pulsing between mostly-real and mostly-blue -- so Toggle is animated here
+# with a sine between HOLO_TOGGLE_LO and HOLO_TOGGLE_HI at HOLO_PULSE_HZ.
+# Tunable live with the `doppelpulse` console command.
+#
+# The body already has a per-pawn instance (the customization system makes
+# one); the head uses the archetype's SHARED instance, which must not be
+# written to (that blanked the head), so an engine-made child is created for
+# it once per clone. No object references are cached: materials are
+# re-resolved off the pawn every frame (see the stale-reference lesson).
+HOLO_ENABLED = False   # user: off by default until the look is right
+# TPS reference (screenshot 2026-09-10): the clone reads as mostly REAL
+# skin with scattered cyan digistruct chunks and a cyan rim, not a blue
+# body -- that is a LOW dissolve amount. 0.5 was already "full blue".
+# Measured the other way round in-game (screenshot): 0.06-0.22 rendered the
+# body SOLID cyan, so low Toggle = fully digistructed and high = revealed;
+# the TPS look lives near the top of the range.
+# Read out of GD_CoordinatedEffects.Player.Player_ReRez (the game's own
+# digistruct-in on Master_Player): p_DigistructToggle is held at 1 while the
+# effect runs (a mode flag), and p_DigiStructEnable is the AMOUNT -- it ramps
+# 1 -> 5 over 0.8s. Every earlier test held Enable at 1 and swept Toggle,
+# which only ever gives solid cyan. So: Toggle fixed, Enable pulsed/ramped.
+HOLO_TOGGLE_VALUE = 1.0
+HOLO_TOGGLE_LO = 1.5      # now the ENABLE range (names kept so doppelpulse still works)
+HOLO_TOGGLE_HI = 3.0
+HOLO_PULSE_HZ = 0.5
+HOLO_RAMP_MAX = 5.0       # ramp sweeps Enable 0 -> this
+HOLO_WAVE = "sine"        # "sine" | "saw" -- shape of the Enable pulse
+# "zero" mode: Jack's textures through Zer0's Decepti0n decoy material
+# (Char_Assassin.Materials.Mati_Assassin_Body_Holo -- sw_EnableHologram
+# permutation compiled, p_Hologram_Enable 2.0). A child instance of it with
+# Jack's diffuse/normal/masks and colour triplets swapped in.
+ZERO_HOLO_MIC = "Char_Assassin.Materials.Mati_Assassin_Body_Holo"
+ZERO_HOLO_PACKAGE = "GD_Assassin_Streaming_SF"
+_zero_applied: set[str] = set()   # pawn paths already swapped
+# doppelpulse ramp: sweep Toggle 0 -> 1 over HOLO_RAMP_SECONDS, repeating, so
+# the whole range can be eyeballed in one go. None = normal pulse.
+HOLO_RAMP_SECONDS: float | None = None
+# "pattern" mode: paint a cyan digistruct pattern texture OVER the real skin
+# through Master_Player's pattern overlay layer (p_Pattern / p_PatternColor /
+# p_PatternIntensity / p_PatternScalePosition), scrolled over time. The
+# digistruct branch itself is all-or-nothing on this master (ramp 0..1 stayed
+# solid cyan), so the TPS "chunks over real skin" has to come from a layer.
+HOLO_MODE = "digistruct"              # "digistruct" | "pattern"
+HOLO_PATTERN_TEXTURE = "FX_Shared_Digistruct.Textures.Tex_Cube_Scanlines"
+HOLO_PATTERN_INTENSITY = 1.0
+HOLO_PATTERN_COLOR = (0.0, 3.0, 4.0, 2.0)
+HOLO_PATTERN_SCALE = 4.0
+HOLO_PATTERN_SCROLL = 0.05            # UV units per second
+HOLO_COLOR = (0.0, 3.0, 4.0, 1.0)     # TPS DigiJack_Color default
+HOLO_POWER_EMISSIVE = 0.0
+_holo_initialised: set[str] = set()   # material paths already given Enable/colour
+_holo_started: float | None = None
+
+
+def _holo_materials(pawn: UObject) -> list[UObject]:
+    """The two writable instances for a clone: per-pawn body, per-clone head child."""
+    out = []
+    try:
+        mesh = pawn.Mesh
+        if mesh is not None:
+            body = mesh.GetMaterial(0)
+            if body is not None:
+                body_path = body._path_name()
+                if not body_path.startswith(pawn._path_name()):
+                    body = mesh.CreateAndSetMaterialInstanceConstant(ElementIndex=0)
+                out.append(body)
+    except Exception:
+        pass
+    try:
+        head = pawn.HeadMesh
+        if head is not None:
+            hm = head.GetMaterial(0)
+            if hm is not None and not hm._path_name().startswith(head._path_name()):
+                hm = head.CreateAndSetMaterialInstanceConstant(ElementIndex=0)
+            if hm is not None:
+                out.append(hm)
+    except Exception:
+        pass
+    return out
+
+
+def _drive_holo(now: float) -> None:
+    global _holo_started
+    if _holo_started is None:
+        _holo_started = now
+    t = now - _holo_started
+    if HOLO_RAMP_SECONDS:
+        amount = HOLO_RAMP_MAX * (t % HOLO_RAMP_SECONDS) / HOLO_RAMP_SECONDS
+    elif HOLO_WAVE == "saw":
+        amount = HOLO_TOGGLE_LO + (HOLO_TOGGLE_HI - HOLO_TOGGLE_LO) * ((t * HOLO_PULSE_HZ) % 1.0)
+    else:
+        phase = 0.5 + 0.5 * math.sin(2.0 * math.pi * HOLO_PULSE_HZ * t)
+        amount = HOLO_TOGGLE_LO + (HOLO_TOGGLE_HI - HOLO_TOGGLE_LO) * phase
+    for entry in list(_clones):
+        pawn = _resolve_pawn(entry["path"])
+        if pawn is None:
+            continue
+        if entry["path"] not in _spawn_in_done:
+            continue  # still digistructing in; _drive_spawn_in owns its materials
+        if HOLO_MODE == "zero":
+            if entry["path"] not in _zero_applied:
+                _zero_applied.add(entry["path"])
+                _apply_zero_hologram(pawn)
+            continue
+        for mat in _holo_materials(pawn):
+            try:
+                key = mat._path_name()
+                if HOLO_MODE == "pattern":
+                    if key not in _holo_initialised:
+                        _holo_initialised.add(key)
+                        mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=0.0)
+                        mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=0.0)
+                        mat.SetScalarParameterValue(ParameterName="p_EnablePowerEmissive", Value=HOLO_POWER_EMISSIVE)
+                        try:
+                            tex = unrealsdk.find_object("Texture2D", HOLO_PATTERN_TEXTURE)
+                            mat.SetTextureParameterValue(ParameterName="p_Pattern", Value=tex)
+                        except Exception:
+                            unrealsdk.logging.info(f"[DoppelgangerImport] pattern texture {HOLO_PATTERN_TEXTURE} not found")
+                        mat.SetScalarParameterValue(ParameterName="p_PatternIntensity", Value=HOLO_PATTERN_INTENSITY)
+                        r, g, b, a = HOLO_PATTERN_COLOR
+                        mat.SetVectorParameterValue(ParameterName="p_PatternColor", Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+                        mat.SetVectorParameterValue(ParameterName="p_PatternChannelScale", Value=unrealsdk.make_struct("LinearColor", R=1.0, G=1.0, B=1.0, A=0.0))
+                    off = (t * HOLO_PATTERN_SCROLL) % 1.0
+                    mat.SetVectorParameterValue(
+                        ParameterName="p_PatternScalePosition",
+                        Value=unrealsdk.make_struct("LinearColor", R=HOLO_PATTERN_SCALE, G=HOLO_PATTERN_SCALE, B=off, A=off * 0.5),
+                    )
+                    continue
+                if key not in _holo_initialised:
+                    _holo_initialised.add(key)
+                    mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=HOLO_TOGGLE_VALUE)
+                    mat.SetScalarParameterValue(ParameterName="p_EnablePowerEmissive", Value=HOLO_POWER_EMISSIVE)
+                    r, g, b, a = HOLO_COLOR
+                    mat.SetVectorParameterValue(
+                        ParameterName="p_DigiStructColor",
+                        Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a),
+                    )
+                mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=amount)
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Spawn-in: the ~1s digistruct materialisation a TPS clone plays before it
+# starts decaying. Same curves as BL2's own GD_CoordinatedEffects.Player.
+# Player_ReRez on Master_Player: p_DigistructToggle 1 for the duration,
+# p_DigiStructEnable 1 -> 5 over 0.8s, then Toggle 0 / effect off. Tinted
+# with the Digi-Jack colour. Health decay is held until it finishes.
+SPAWN_IN_SECONDS = 1.0
+SPAWN_IN_RAMP_SECONDS = 0.8
+SPAWN_IN_PARTICLE = "FX_CharacterAbilities.Particles.Part_Re_Rez"
+_spawn_in_done: set[str] = set()
+_spawn_in_started: set[str] = set()
+
+
+def _drive_spawn_in(now: float) -> None:
+    for entry in list(_clones):
+        path = entry["path"]
+        if path in _spawn_in_done:
+            continue
+        pawn = _resolve_pawn(path)
+        if pawn is None:
+            continue
+        age = now - entry.get("spawned", now)
+        mats = _holo_materials(pawn)
+        if path not in _spawn_in_started:
+            _spawn_in_started.add(path)
+            r, g, b, a = HOLO_COLOR
+            for mat in mats:
+                try:
+                    mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=1.0)
+                    mat.SetVectorParameterValue(ParameterName="p_DigiStructColor", Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+                except Exception:
+                    pass
+            if SPAWN_IN_PARTICLE:
+                try:
+                    template = unrealsdk.find_object("ParticleSystem", SPAWN_IN_PARTICLE)
+                    pawn.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=template, SpawnLocation=pawn.Location)
+                except Exception:
+                    pass  # cosmetic; the material effect is the point
+        if age < SPAWN_IN_SECONDS:
+            amount = 1.0 + 4.0 * min(1.0, age / SPAWN_IN_RAMP_SECONDS)
+            for mat in mats:
+                try:
+                    mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=amount)
+                except Exception:
+                    pass
+            continue
+        # done: effect off, hand the materials to the hologram driver (which
+        # re-initialises them because their keys are cleared here)
+        for mat in mats:
+            try:
+                mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=0.0)
+                mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=0.0)
+                _holo_initialised.discard(mat._path_name())
+            except Exception:
+                pass
+        _spawn_in_done.add(path)
+
+
+_TEXTURE_PARAMS = ("p_Diffuse", "p_Normal", "p_Masks")
+_COLOUR_PARAMS = ("p_AColorShadow", "p_AColorMidtone", "p_AColorHilight", "p_BColorShadow", "p_BColorMidtone",
+                  "p_BColorHilight", "p_CColorShadow", "p_CColorMidtone", "p_CColorHilight", "p_EmissiveColor")
+
+
+REPARENT_PARENT = ZERO_HOLO_MIC        # material or instance the clone slots get re-parented onto
+REPARENT_PACKAGE = ZERO_HOLO_PACKAGE
+REPARENT_SCALARS: dict = {}            # extra scalar params written on the child
+REPARENT_VECTORS: dict = {}            # extra vector params written on the child
+
+
+def _apply_zero_hologram(pawn: UObject) -> None:
+    """Re-parent each of the clone's slots onto REPARENT_PARENT, keeping Jack's textures/colours."""
+    holo = None
+    for cls in ("MaterialInstanceConstant", "Material", "MaterialInterface"):
+        try:
+            holo = unrealsdk.find_object(cls, REPARENT_PARENT)
+            break
+        except Exception:
+            holo = None
+    if holo is None:
+        try:
+            unrealsdk.load_package(REPARENT_PACKAGE)
+            holo = unrealsdk.find_object("MaterialInterface", REPARENT_PARENT)
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] {REPARENT_PARENT} unavailable: " + traceback.format_exc())
+            return
+    for comp_name in ("Mesh", "HeadMesh"):
+        try:
+            comp = getattr(pawn, comp_name)
+        except Exception:
+            comp = None
+        if comp is None:
+            continue
+        try:
+            original = comp.GetMaterial(0)
+            if original is None:
+                continue
+            # harvest Jack's values off the material we are replacing
+            textures, colours = {}, {}
+            for name in _TEXTURE_PARAMS:
+                ok, val = original.GetTextureParameterValue(ParameterName=name, OutValue=None)
+                if ok and val is not None:
+                    textures[name] = val
+            for name in _COLOUR_PARAMS:
+                ok, val = original.GetVectorParameterValue(ParameterName=name, OutValue=unrealsdk.make_struct("LinearColor", R=1.0, G=1.0, B=1.0, A=1.0))
+                if ok:
+                    colours[name] = (val.R, val.G, val.B, val.A)
+            comp.SetMaterial(ElementIndex=0, Material=holo)
+            child = comp.CreateAndSetMaterialInstanceConstant(ElementIndex=0)
+            for name, tex in textures.items():
+                child.SetTextureParameterValue(ParameterName=name, Value=tex)
+            for name, (r, g, b, a) in colours.items():
+                child.SetVectorParameterValue(ParameterName=name, Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+            for pname, pval in REPARENT_SCALARS.items():
+                child.SetScalarParameterValue(ParameterName=pname, Value=float(pval))
+            for pname, (r, g, b, a) in REPARENT_VECTORS.items():
+                child.SetVectorParameterValue(ParameterName=pname, Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+            unrealsdk.logging.info(
+                f"[DoppelgangerImport] reparent {comp_name} -> {REPARENT_PARENT}: {len(textures)} texture(s), {len(colours)} colour(s), "
+                f"scalars={REPARENT_SCALARS} -> {child}"
+            )
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] zero hologram on {comp_name} failed: " + traceback.format_exc())
+
+
+ZERO_HOLO_ENABLE = 2.0
+
+
+def holo_zero(enable_value: float | None = None) -> None:
+    """Console entry point (doppelholo zero [value]): Zer0's decoy shader with Jack's textures."""
+    global ZERO_HOLO_ENABLE
+    if enable_value is not None:
+        ZERO_HOLO_ENABLE = enable_value
+    holo_reparent(ZERO_HOLO_MIC, ZERO_HOLO_PACKAGE, {"p_Hologram_Enable": ZERO_HOLO_ENABLE}, {})
+
+
+def holo_reparent(parent: str, package: str, scalars: dict, vectors: dict) -> None:
+    """Console entry point: put the clones on a child of `parent` with Jack's textures plus these params."""
+    global HOLO_MODE, HOLO_ENABLED, REPARENT_PARENT, REPARENT_PACKAGE, REPARENT_SCALARS, REPARENT_VECTORS, _holo_started
+    REPARENT_PARENT, REPARENT_PACKAGE = parent, package
+    REPARENT_SCALARS, REPARENT_VECTORS = dict(scalars), dict(vectors)
+    HOLO_MODE = "zero"
+    HOLO_ENABLED = True
+    _zero_applied.clear()
+    _holo_started = None
+
+
+def holo_reconfigure(lo: float, hi: float, hz: float, color=None, power=None, enabled=True, ramp=None, toggle=None, ramp_max=None, wave=None) -> None:
+    """Console entry point (doppelpulse): retune and re-initialise every clone's materials."""
+    global HOLO_TOGGLE_LO, HOLO_TOGGLE_HI, HOLO_PULSE_HZ, HOLO_COLOR, HOLO_POWER_EMISSIVE, HOLO_ENABLED
+    global HOLO_RAMP_SECONDS, _holo_started, HOLO_TOGGLE_VALUE, HOLO_RAMP_MAX, HOLO_MODE
+    HOLO_MODE = "digistruct"
+    HOLO_TOGGLE_LO, HOLO_TOGGLE_HI, HOLO_PULSE_HZ = lo, hi, hz
+    HOLO_RAMP_SECONDS = ramp
+    if toggle is not None:
+        HOLO_TOGGLE_VALUE = toggle
+    if ramp_max is not None:
+        HOLO_RAMP_MAX = ramp_max
+    global HOLO_WAVE
+    if wave is not None:
+        HOLO_WAVE = wave
+    _holo_started = None
+    if color is not None:
+        HOLO_COLOR = color
+    if power is not None:
+        HOLO_POWER_EMISSIVE = power
+    HOLO_ENABLED = enabled
+    _holo_initialised.clear()
+    if not enabled:
+        for entry in list(_clones):
+            pawn = _resolve_pawn(entry["path"])
+            if pawn is None:
+                continue
+            for mat in _holo_materials(pawn):
+                try:
+                    mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=0.0)
+                    mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=0.0)
+                    mat.SetScalarParameterValue(ParameterName="p_EnablePowerEmissive", Value=0.0)
+                    mat.SetScalarParameterValue(ParameterName="p_PatternIntensity", Value=0.0)
+                except Exception:
+                    pass
+
+
+def holo_pattern(texture: str | None, intensity: float | None, color=None, scale: float | None = None, scroll: float | None = None) -> None:
+    """Console entry point (doppelpattern): switch to the pattern-overlay look."""
+    global HOLO_MODE, HOLO_ENABLED, HOLO_PATTERN_TEXTURE, HOLO_PATTERN_INTENSITY, HOLO_PATTERN_COLOR
+    global HOLO_PATTERN_SCALE, HOLO_PATTERN_SCROLL, _holo_started
+    HOLO_MODE = "pattern"
+    HOLO_ENABLED = True
+    if texture:
+        HOLO_PATTERN_TEXTURE = texture
+    if intensity is not None:
+        HOLO_PATTERN_INTENSITY = intensity
+    if color is not None:
+        HOLO_PATTERN_COLOR = color
+    if scale is not None:
+        HOLO_PATTERN_SCALE = scale
+    if scroll is not None:
+        HOLO_PATTERN_SCROLL = scroll
+    _holo_initialised.clear()
+    _holo_started = None
 
 
 def _dump_reference_turret(turret: UObject) -> None:
@@ -1128,13 +1598,22 @@ def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject 
         Y=player.Location.Y + forward_y * SPAWN_OFFSET_FORWARD + right_y * lateral,
         Z=player.Location.Z,
     )
+    # The sideways-only point: obstacles shorten the FORWARD leg from here,
+    # so a clone stays out on its own side (TPS) instead of sliding toward
+    # the centre line along the diagonal.
+    lateral_loc = unrealsdk.make_struct(
+        "Vector",
+        X=player.Location.X + right_x * lateral,
+        Y=player.Location.Y + right_y * lateral,
+        Z=player.Location.Z,
+    )
     # Wall/floor accommodation, the way TPS does it: the clone appears
     # BETWEEN the player and any obstacle on the way to its spot. Measured
     # with doppeltrace (2026-09-10): Trace() never reports a hit through the
     # SDK, but FastTrace() does (False = blocked), FindSpot() genuinely nudges
     # a point out of geometry, and Move()/SetLocation() on an already-spawned
     # clone are refused outright -- so the spot has to be right BEFORE Spawn().
-    candidate_loc, swept = _place_clone(player, candidate_loc, collision_extent(archetype))
+    candidate_loc, swept = _place_clone(player, candidate_loc, collision_extent(archetype), lateral_loc if TWO_LEG_SWEEP else None)
 
     # Actor.FindSpot(Extent, out Location) is a standard, non-opaque UE3
     # engine function (confirmed present in BL2's own WillowGame.upk, not
@@ -1237,6 +1716,57 @@ def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject 
     if new_pawn is None:
         unrealsdk.logging.info("[DoppelgangerImport] Spawn() returned None")
         return None
+
+    # Ground correction, the one query that has always worked: the freshly
+    # spawned pawn's own GetNearestPositionOnNavMesh(). Nothing after Spawn()
+    # can move a pawn (SetLocation/Move are refused), so if it came out too
+    # high the bare pawn -- no controller, no init yet -- is destroyed and
+    # spawned again at floor + CollisionHeight + SPAWN_LIFT. One extra Spawn
+    # at most, before any of the expensive setup below.
+    try:
+        half_height = float(new_pawn.CylinderComponent.CollisionHeight)
+    except Exception:
+        half_height = 88.0
+    try:
+        nearest = new_pawn.GetNearestPositionOnNavMesh().Position
+        feet_above = (new_pawn.Location.Z - half_height) - nearest.Z
+        horiz = ((nearest.X - new_pawn.Location.X) ** 2 + (nearest.Y - new_pawn.Location.Y) ** 2) ** 0.5
+    except Exception:
+        nearest, feet_above, horiz = None, 0.0, 0.0
+    if GROUND_RELATIVE_SPAWN and nearest is not None and horiz <= 120.0 and feet_above > SPAWN_LIFT + 30.0:
+        corrected = unrealsdk.make_struct("Vector", X=spawn_loc.X, Y=spawn_loc.Y, Z=nearest.Z + half_height + SPAWN_LIFT)
+        unrealsdk.logging.info(
+            f"[DoppelgangerImport] spawn was {feet_above:.0f} above the navmesh -- respawning at z={corrected.Z:.0f}"
+        )
+        # A bare Destroy() left the high pawn standing (it dropped onto its
+        # replacement -- "clones on top of clones"). Hide it the way the
+        # regular cleanup does, then destroy, and log what Destroy() returns.
+        try:
+            new_pawn.bHidden = True
+            if new_pawn.Mesh is not None:
+                new_pawn.Mesh.SetHidden(True)
+            if new_pawn.HeadMesh is not None:
+                new_pawn.HeadMesh.SetHidden(True)
+            new_pawn.SetCollision(False, False, False)
+            destroyed = new_pawn.Destroy()
+            unrealsdk.logging.info(f"[DoppelgangerImport] high spawn hidden; Destroy() -> {destroyed}")
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] destroying the high spawn failed: " + traceback.format_exc())
+        try:
+            respawned = spawner.Spawn(turret_class, None, "None", corrected, player.Rotation, template, True)
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] corrected Spawn() failed:\n{traceback.format_exc()}")
+            respawned = None
+        if respawned is None:
+            unrealsdk.logging.info("[DoppelgangerImport] corrected Spawn() returned None -- spawning at the original spot")
+            try:
+                respawned = spawner.Spawn(turret_class, None, "None", spawn_loc, player.Rotation, template, True)
+            except Exception:
+                respawned = None
+            if respawned is None:
+                return None
+        new_pawn = respawned
+        spawn_loc = corrected
     unrealsdk.logging.info(f"[DoppelgangerImport] Spawn() succeeded: {new_pawn} (Mesh={new_pawn.Mesh})")
 
     # (Reference health is restored at the very END of this function, not
@@ -1563,6 +2093,16 @@ def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject 
                 unrealsdk.logging.info(f"[DoppelgangerImport] archetype head attached: {head}")
         except Exception:
             unrealsdk.logging.error("[DoppelgangerImport] archetype head attach failed: " + traceback.format_exc())
+
+    if not SKIP_VISUALS:
+        _apply_digijack_materials(new_pawn)
+
+    # Drop it AGAIN now that every init step has run: the early _drop_pawn()
+    # logs 12 -> 2, but controller/PostSpawn/attach work after it can put the
+    # pawn back on NavMeshWalking, whose Z-smoothing sinks it at ~120 u/s
+    # instead of falling -- invisible at the old +10 spawn, obvious at TPS's
+    # +81 ("gravity is slow again").
+    _drop_pawn(new_pawn)
 
     # The head now comes from the archetype (Pawn_DeathTrap.HeadMesh), so
     # report what the engine actually instanced -- every field that could make
@@ -1914,7 +2454,24 @@ SWEEP_MIN_DISTANCE = 40.0 # just past the two cylinders' radii; never push a clo
 # Height above the player's centre that a clone digistructs in at. TPS
 # (tpsfallwatch): clones appear ~350 units above where they land, i.e. about
 # 260 above a player standing on that floor, and take ~1s to drop.
-SPAWN_LIFT = 40.0   # user preference: near player level, not the TPS 260 drop-in
+# Measured in TPS with `tpsplace` (2026-09-11, 5 casts): a clone always
+# APPEARS with its feet 81 units above the player's feet, whatever the ground
+# does, then drops onto whatever is under it (~0.5s on flat ground, lands
+# 80 up a 15-degree rise without falling at all, 205 down a drop).
+SPAWN_LIFT = 81.0
+# Same measurements, obstacle rule: the spawn point is the (forward 287,
+# right 201) diagonal from the player, SHORTENED ALONG THAT DIAGONAL by the
+# first thing the clone's box would hit -- a wall 2m ahead gave both clones
+# forward 221 / right 155 (0.77 of both), a wall on the left gave the left
+# clone forward 80 / right 56 (0.28 of both) while the right one kept 287 /
+# 201. So the lateral spread does shrink with the distance; the two-leg
+# (sideways, then forward) variant is kept switchable but off.
+TWO_LEG_SWEEP = False
+# How far below the placed point to look for the floor at the spawn spot.
+SPAWN_DROP_SEARCH = 700.0
+# Stand clones on the ground at their own spot instead of at the player's
+# level. Off: the user wants them level with Jack, falling off ledges.
+GROUND_RELATIVE_SPAWN = False
 
 
 def collision_extent(archetype: UObject | None) -> WrappedStruct:
@@ -1969,23 +2526,62 @@ def _sweep(player: UObject, start: WrappedStruct, target: WrappedStruct, extent:
     return lo, length
 
 
-def _place_clone(player: UObject, target: WrappedStruct, extent: WrappedStruct) -> tuple[WrappedStruct, bool]:
+def _place_clone(player: UObject, target: WrappedStruct, extent: WrappedStruct,
+                 lateral: WrappedStruct | None = None) -> tuple[WrappedStruct, bool]:
     """
     Where a clone digistructs in. Leg 1: the clone's box straight UP from a
     little above the player's centre to the spawn height (a low ceiling
-    shortens it). Leg 2: the box OUT toward the offset spot at that height (a
-    wall stops it short, so the clone appears between the wall and the
-    player -- TPS behaviour). Both legs are FindSpot-based free-space
-    bisections. Returns (spot, True), or (target, False) if the queries raised.
+    shortens it). Leg 2: the box SIDEWAYS to the clone's own side (`lateral`,
+    the target minus its forward component). Leg 3: the box FORWARD from
+    there to the spot. A wall or a rising slope shortens only the forward
+    leg, so the clone still appears out on its side, just nearer -- TPS
+    behaviour (user-confirmed: slopes/walls change the distance, never the
+    left/right spread). Without `lateral` the old single diagonal sweep is
+    used. All legs are FindSpot-based free-space bisections. Returns
+    (spot, True), or (target, False) if the queries raised.
     """
     start = player.Location
+    # Height is FEET-relative: the clone's cylinder (88 half-height) is taller
+    # than the player's, so "centre near the player's centre" put its feet
+    # well above the player's -- the original "too high". Its centre goes at
+    # player feet + clone half-height + SPAWN_LIFT, i.e. feet SPAWN_LIFT above
+    # the player's feet wherever the player stands: on flat ground it hovers
+    # just above the floor; off a rock it falls, as wanted.
     try:
-        base = unrealsdk.make_struct("Vector", X=start.X, Y=start.Y, Z=start.Z + 8.0)
-        top = unrealsdk.make_struct("Vector", X=start.X, Y=start.Y, Z=base.Z + SPAWN_LIFT)
-        up_frac, up_len = _sweep(player, base, top, extent)
-        lift = up_len if up_frac >= 1.0 else max(0.0, up_frac * up_len - SWEEP_PULLBACK)
-        lifted = unrealsdk.make_struct("Vector", X=start.X, Y=start.Y, Z=base.Z + lift)
-        out_target = unrealsdk.make_struct("Vector", X=target.X, Y=target.Y, Z=lifted.Z)
+        player_half = float(player.CylinderComponent.CollisionHeight)
+    except Exception:
+        player_half = 66.0
+    feet_z = start.Z - player_half
+    target_z = feet_z + float(extent.Z) + SPAWN_LIFT
+    try:
+        base = unrealsdk.make_struct("Vector", X=start.X, Y=start.Y, Z=start.Z)
+        top = unrealsdk.make_struct("Vector", X=start.X, Y=start.Y, Z=target_z)
+        if target_z > start.Z + 1.0:
+            up_frac, up_len = _sweep(player, base, top, extent)
+            lift = up_len if up_frac >= 1.0 else max(0.0, up_frac * up_len - SWEEP_PULLBACK)
+            lifted_z = start.Z + lift
+        else:
+            lift, lifted_z = target_z - start.Z, target_z
+        lifted = unrealsdk.make_struct("Vector", X=start.X, Y=start.Y, Z=lifted_z)
+        side_note = ""
+        if lateral is not None:
+            # leg 2: sideways. A wall on that side shortens it (never below
+            # the two cylinders' radii); the forward leg starts from here.
+            side_target = unrealsdk.make_struct("Vector", X=lateral.X, Y=lateral.Y, Z=lifted.Z)
+            side_frac, side_len = _sweep(player, lifted, side_target, extent)
+            side_dist = side_len if side_frac >= 1.0 else max(SWEEP_MIN_DISTANCE, side_frac * side_len - SWEEP_PULLBACK)
+            sf = min(1.0, side_dist / side_len) if side_len > 0 else 1.0
+            lifted = unrealsdk.make_struct(
+                "Vector", X=lifted.X + (side_target.X - lifted.X) * sf, Y=lifted.Y + (side_target.Y - lifted.Y) * sf, Z=lifted.Z
+            )
+            side_note = f", side {side_dist:.0f}/{side_len:.0f}" + (" (obstacle)" if side_frac < 1.0 else "")
+            out_target = unrealsdk.make_struct(
+                "Vector", X=lifted.X + (target.X - lateral.X), Y=lifted.Y + (target.Y - lateral.Y), Z=lifted.Z
+            )
+            forward_min = 0.0          # fully blocked ahead: the clone sits beside the player
+        else:
+            out_target = unrealsdk.make_struct("Vector", X=target.X, Y=target.Y, Z=lifted.Z)
+            forward_min = SWEEP_MIN_DISTANCE
         out_frac, out_len = _sweep(player, lifted, out_target, extent)
     except Exception:
         unrealsdk.logging.error("[DoppelgangerImport] placement sweep failed: " + traceback.format_exc())
@@ -1993,7 +2589,7 @@ def _place_clone(player: UObject, target: WrappedStruct, extent: WrappedStruct) 
     if out_frac >= 1.0:
         distance = out_len
     else:
-        distance = max(SWEEP_MIN_DISTANCE, out_frac * out_len - SWEEP_PULLBACK)
+        distance = max(forward_min, out_frac * out_len - SWEEP_PULLBACK)
     frac = min(1.0, distance / out_len) if out_len > 0 else 1.0
     placed = unrealsdk.make_struct(
         "Vector",
@@ -2001,11 +2597,61 @@ def _place_clone(player: UObject, target: WrappedStruct, extent: WrappedStruct) 
         Y=lifted.Y + (out_target.Y - lifted.Y) * frac,
         Z=lifted.Z,
     )
+    # Ground-relative placement (navmesh floor at the spot) was tried and
+    # rejected: the user wants player-level spawns that fall off ledges.
+    if GROUND_RELATIVE_SPAWN:
+        floor_z = _navmesh_floor_z(placed, extent)
+        if floor_z is not None:
+            stand_z = floor_z + float(extent.Z) + SPAWN_LIFT
+            if abs(placed.Z - stand_z) <= SPAWN_DROP_SEARCH:
+                placed = unrealsdk.make_struct("Vector", X=placed.X, Y=placed.Y, Z=stand_z)
     unrealsdk.logging.info(
-        f"[DoppelgangerImport] placement: lift {lift:.0f}/{SPAWN_LIFT:.0f}, "
-        f"out {distance:.0f}/{out_len:.0f}" + (" (obstacle)" if out_frac < 1.0 else "")
+        f"[DoppelgangerImport] placement: feet +{SPAWN_LIFT:.0f} over the player's (centre z {placed.Z:.0f}), "
+        f"forward {distance:.0f}/{out_len:.0f}" + (" (obstacle)" if out_frac < 1.0 else "") + side_note
     )
     return placed, True
+
+
+_logged_anchor_shape = False
+
+
+def _navmesh_floor_z(point: WrappedStruct, extent: WrappedStruct) -> float | None:
+    """
+    Z of the navmesh under `point`, via the static anchor lookup, or None.
+
+    The lookup answered False for a point ~180 units above the mesh, so it
+    only validates points near a polygon: walk a ladder of heights downward
+    and take the first one it accepts.
+    """
+    global _logged_anchor_shape
+    try:
+        cdo = unrealsdk.find_class("NavigationHandle").ClassDefaultObject
+    except Exception:
+        return None
+    zero = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=0.0)
+    step = 60.0
+    n = int(SPAWN_DROP_SEARCH // step) + 1
+    for k in range(n):
+        probe = unrealsdk.make_struct("Vector", X=point.X, Y=point.Y, Z=point.Z - k * step)
+        try:
+            result = cdo.StaticGetValidatedAnchorPosition(
+                StartCheckBaseLocation=probe, Extent=extent, out_NewAnchorLoc=zero
+            )
+        except Exception:
+            if not _logged_anchor_shape:
+                _logged_anchor_shape = True
+                unrealsdk.logging.error("[DoppelgangerImport] StaticGetValidatedAnchorPosition failed: " + traceback.format_exc())
+            return None
+        try:
+            ok, anchor = bool(result[0]), result[1]
+        except Exception:
+            return None
+        if ok and anchor is not None and abs(anchor.X - point.X) <= 120.0 and abs(anchor.Y - point.Y) <= 120.0:
+            if not _logged_anchor_shape:
+                _logged_anchor_shape = True
+                unrealsdk.logging.info(f"[DoppelgangerImport] navmesh anchor accepted at step {k} ({k * step:.0f} down): {anchor}")
+            return float(anchor.Z)
+    return None
 
 
 def _trace_ground(near: WrappedStruct) -> float | None:
@@ -3157,7 +3803,7 @@ def _drive_duration() -> None:
     if _pc is None or _started_time is None or _duration_expired:
         return
     duration = _skill_duration if _skill_duration is not None else ACTION_SKILL_DURATION_FALLBACK
-    remaining = max(0.0, duration - (time.monotonic() - _started_time))
+    remaining = max(0.0, duration - (_game_now() - _started_time))
 
     # SetActionSkillTime turned out to take NO arguments ("takes 0 positional
     # args, but 1 were given") -- it is the engine's own recalculate call, not
@@ -3197,6 +3843,8 @@ def _drive_duration() -> None:
     #   HUD.GetHUDMovie().EnableActionSkill(bEnable, Skill)
     # After that the native WillowHUDGFxMovie.UpdateActionSkill() drives the
     # fill on its own from the controller's ActionSkillTime, kept written above.
+    _seek_bar_clip(duration, remaining)
+
     global _hud_bar_enabled, _hud_tick_failed
     skill = _action_skill
     if skill is not None and not _hud_bar_enabled and not _hud_tick_failed:
@@ -3216,6 +3864,109 @@ def _drive_duration() -> None:
         _duration_expired = True
         unrealsdk.logging.info(f"[DoppelgangerImport] duration of {duration}s elapsed -- ending the action skill")
         _end_action_skill()
+
+
+# Jack's TPS meter clip (UI_HUD_Qu_JackAAMeter) is a 110-frame timeline that
+# drains over frames 1-96 and plays an end flourish on 97-110. BL2's HUD only
+# knows how to seek Gaige-style clips, so it parks Jack's on frame 1 (doppelgfx:
+# _root.p1.activeAbility.placeholderTexture, _totalframes 110, _currentframe
+# 1). Seek it ourselves from the same fraction the controller carries.
+BAR_CLIP_PATH = "_root.p1.activeAbility.placeholderTexture"
+BAR_DRAIN_FRAMES = 96
+BAR_END_FRAME = 97
+_bar_clip: UObject | None = None       # GFxObject, valid for one activation
+_bar_last_frame: int | None = None
+_bar_failed = False
+
+
+def _bar_reset() -> None:
+    global _bar_clip, _bar_last_frame, _bar_failed
+    _bar_clip, _bar_last_frame, _bar_failed = None, None, False
+
+
+def _seek_bar_clip(duration: float, remaining: float) -> None:
+    global _bar_clip, _bar_last_frame, _bar_failed
+    if _bar_failed or _pc is None or duration <= 0:
+        return
+    try:
+        # Resolve the clip EVERY time: opening the inventory makes the HUD
+        # rebuild activeAbility, so a cached GFxObject goes stale and the bar
+        # sat at whatever frame the new clip loaded on. Two Scaleform calls
+        # at 10 Hz is nothing.
+        movie = _pc.myHUD.HUDMovie
+        if movie is None:
+            return
+        clip = movie.GetVariableObject(Path=BAR_CLIP_PATH, Type=unrealsdk.find_class("GFxObject"))
+        if clip is None:
+            return
+        if _bar_clip is None:
+            total = clip.GetFloat(Member="_totalframes")
+            if total < 100:
+                # Gaige's clip (1-frame root) or something else -- leave it to the HUD
+                _bar_failed = True
+                unrealsdk.logging.info(f"[DoppelgangerImport] bar clip at {BAR_CLIP_PATH} has {total} frames; not seeking it")
+                return
+            unrealsdk.logging.info(f"[DoppelgangerImport] seeking Jack's bar clip ({total:.0f} frames)")
+        _bar_clip = clip
+        fraction = max(0.0, min(1.0, (duration - remaining) / duration))
+        frame = 1 + int(round(fraction * (BAR_DRAIN_FRAMES - 1)))
+        try:
+            current = int(clip.GetFloat(Member="_currentframe"))
+        except Exception:
+            current = None
+        if frame != _bar_last_frame or current != frame:
+            _bar_last_frame = frame
+            clip.GotoAndStopI(frame=frame)
+    except Exception:
+        _bar_failed = True
+        unrealsdk.logging.error("[DoppelgangerImport] bar clip seek failed: " + traceback.format_exc())
+
+
+# Game-time deadline after which the HUD-off notify is finally sent, so the
+# clip's 97-110 end flourish (TPS's subtle end animation) gets to play.
+BAR_END_FLOURISH_SECONDS = 0.7
+_bar_disable_at: float | None = None
+_bar_disable_skill: UObject | None = None
+
+
+def _bar_finish(skill: UObject | None) -> None:
+    """Skill over: play the clip's end flourish and defer the HUD-off notify."""
+    global _bar_clip, _bar_disable_at, _bar_disable_skill
+    played = False
+    try:
+        if _bar_clip is not None and _pc is not None:
+            movie = _pc.myHUD.HUDMovie
+            clip = movie.GetVariableObject(Path=BAR_CLIP_PATH, Type=unrealsdk.find_class("GFxObject"))
+            if clip is not None:
+                clip.GotoAndPlayI(frame=BAR_END_FRAME)
+                played = True
+    except Exception:
+        pass
+    _bar_reset()
+    if played:
+        _bar_disable_at = _game_now() + BAR_END_FLOURISH_SECONDS
+        _bar_disable_skill = skill
+    else:
+        _bar_disable_at = None
+        _bar_disable_skill = None
+
+
+def _bar_pending_disable() -> None:
+    """Called every tick: send the deferred HUD-off notify once the flourish has played."""
+    global _bar_disable_at, _bar_disable_skill
+    if _bar_disable_at is None:
+        return
+    if _game_now() < _bar_disable_at and not _active:
+        return
+    skill = _bar_disable_skill
+    _bar_disable_at, _bar_disable_skill = None, None
+    if _active:
+        return  # a new activation started; it owns the HUD now
+    try:
+        if _pc is not None and _pc.Pawn is not None and skill is not None:
+            _pc.Pawn.NotifyHUDOfEnableActionSkill(Skill=skill, bEnable=False)
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] deferred NotifyHUDOfEnableActionSkill(False) failed: " + traceback.format_exc())
 
 
 def _end_action_skill() -> None:
@@ -3399,9 +4150,16 @@ def _tick_lifecycle() -> None:
     # Decay and leash are the same rules for every Digi-Jack, native or ours,
     # so settle whether this tick applies decay before touching any of them.
     global _last_decay_apply_time
-    now = time.monotonic()
+    now = _game_now()
+    # Charge decay for the GAME time that actually elapsed, not a fixed
+    # interval's worth: at high game speed (Commander) several game-seconds
+    # pass per real tick, and a fixed 1s charge per application let the
+    # clones live 2-4x too long (one respawn cycle instead of four).
     should_decay = _last_decay_apply_time is None or now - _last_decay_apply_time >= HEALTH_DECAY_INTERVAL
+    decay_seconds = HEALTH_DECAY_INTERVAL
     if should_decay:
+        if _last_decay_apply_time is not None:
+            decay_seconds = min(max(now - _last_decay_apply_time, HEALTH_DECAY_INTERVAL), 10.0)
         _last_decay_apply_time = now
 
     # --- retire the native pawn outright -----------------------------------
@@ -3431,7 +4189,7 @@ def _tick_lifecycle() -> None:
             elif _distance(_pc.Pawn.Location, native.Location) > LEASH_DISTANCE:
                 reason = "leashed"
             elif should_decay:
-                new_health = health - native.GetMaxHealth() * HP_DECAY_PERCENT_PER_SEC * HEALTH_DECAY_INTERVAL
+                new_health = health - native.GetMaxHealth() * HP_DECAY_PERCENT_PER_SEC * decay_seconds
                 if new_health <= 0:
                     reason = "decayed"
                 else:
@@ -3462,8 +4220,10 @@ def _tick_lifecycle() -> None:
                 reason = "died"
             elif _distance(_pc.Pawn.Location, pawn.Location) > LEASH_DISTANCE:
                 reason = "leashed"
-            elif should_decay:
-                new_health = health - pawn.GetMaxHealth() * HP_DECAY_PERCENT_PER_SEC * HEALTH_DECAY_INTERVAL
+            elif should_decay and now - entry.get("spawned", now) >= SPAWN_IN_SECONDS:
+                # TPS clones digistruct in for ~1s before their health starts
+                # to tick; ours were decaying from frame one.
+                new_health = health - pawn.GetMaxHealth() * HP_DECAY_PERCENT_PER_SEC * decay_seconds
                 if new_health <= 0:
                     reason = "decayed"
                 else:
@@ -3536,7 +4296,7 @@ def _tick_lifecycle() -> None:
         if new_pawn is not None:
             path = _pawn_path(new_pawn)
             if path is not None:
-                _clones.append({"path": path, "side": side})
+                _clones.append({"path": path, "side": side, "spawned": now})
 
     _phase("duration")
     _drive_duration()

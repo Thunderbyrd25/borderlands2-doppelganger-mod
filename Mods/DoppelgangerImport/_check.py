@@ -37,6 +37,15 @@ def undefined_names(path: str) -> list[str]:
             module_level |= {(a.asname or a.name) for a in node.names}
 
     problems: list[str] = []
+    # A @hook decorator on anything but a 4-parameter (obj, args, ret, func)
+    # callback: happened when a helper was inserted between a decorator and
+    # the function it belonged to, turning the helper into a HookType object.
+    for func in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+        for dec in func.decorator_list:
+            target = dec.func if isinstance(dec, ast.Call) else dec
+            dec_name = target.id if isinstance(target, ast.Name) else getattr(target, "attr", "")
+            if dec_name == "hook" and len(func.args.args) != 4:
+                problems.append(f"{path}:{func.lineno}: @hook on {func.name}() which has {len(func.args.args)} params, not 4")
     for func in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
         local: set[str] = set()
         args = func.args
