@@ -1877,3 +1877,666 @@ def _doppelseqscan_command(line: str, cmd_len: int) -> None:
 
 
 add_command("doppelseqscan", _doppelseqscan_command)
+
+
+# ---------------------------------------------------------------- placement probe
+# `doppelplace [seconds]`: the BL2 twin of tps-research's `tpsplace`, same
+# maths and same output lines, so the two logs can be laid side by side:
+# for each clone, where it APPEARS and how it falls/rests, as forward / right
+# / up in the player's view frame at cast time, feet relative to the player's
+# feet (Location.Z - CollisionHeight on both), physics mode and vertical
+# velocity every 0.25s.
+import math as _math
+_place_state = {"until": 0.0, "next": 0.0, "hooked": False, "seen": {}, "t0": None, "frame": None, "seconds": 6.0}
+
+
+def _place_frame(pc):
+    pawn = pc.Pawn
+    yaw = pc.Rotation.Yaw / 65535.0 * _math.tau
+    fwd = (_math.cos(yaw), _math.sin(yaw))
+    right = (-_math.sin(yaw), _math.cos(yaw))
+    loc = pawn.Location
+    try:
+        floor = pawn.Floor
+        floor_txt = f"({floor.X:.2f},{floor.Y:.2f},{floor.Z:.2f}) slope={_math.degrees(_math.acos(max(-1.0, min(1.0, floor.Z)))):.1f}deg"
+        uphill = -(floor.X * fwd[0] + floor.Y * fwd[1])
+        floor_txt += f" ahead={'UP' if uphill > 0.02 else 'DOWN' if uphill < -0.02 else 'flat'}({uphill:+.2f})"
+    except Exception:
+        floor_txt = "?"
+    try:
+        half = float(pawn.CylinderComponent.CollisionHeight)
+    except Exception:
+        half = 66.0
+    return {"origin": (loc.X, loc.Y, loc.Z), "feet_z": loc.Z - half, "half": half, "fwd": fwd, "right": right, "floor": floor_txt, "yaw": pc.Rotation.Yaw}
+
+
+def _place_rel(frame, loc):
+    dx, dy, dz = loc.X - frame["origin"][0], loc.Y - frame["origin"][1], loc.Z - frame["origin"][2]
+    f = dx * frame["fwd"][0] + dy * frame["fwd"][1]
+    r = dx * frame["right"][0] + dy * frame["right"][1]
+    return f, r, dz
+
+
+def _place_tick(obj, args, ret, func):
+    now = _time.monotonic()
+    st = _place_state
+    if now >= st["until"]:
+        try:
+            unrealsdk.hooks.remove_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "doppelplace")
+        except Exception:
+            pass
+        st["hooked"] = False
+        _log("doppelplace: done")
+        return
+    pc = obj
+    clones = [(l, c) for l, c in _fall_find_clones() if c is not None]
+    if not clones:
+        try:
+            st["frame"] = _place_frame(pc)
+        except Exception as e:  # noqa: BLE001
+            _log(f"doppelplace: frame read failed {e!r}")
+        return
+    if st["t0"] is None:
+        st["t0"] = now
+        fr = st["frame"]
+        _log(f"CAST frame: origin=({fr['origin'][0]:.0f},{fr['origin'][1]:.0f},{fr['origin'][2]:.0f}) feet_z={fr['feet_z']:.0f} "
+             f"(player CollisionHeight {fr['half']:.0f}) yaw={fr['yaw']} floor={fr['floor']}")
+    t = now - st["t0"]
+    if t > st["seconds"]:
+        st["until"] = 0.0
+    fr = st["frame"]
+    for label, pawn in clones:
+        path = _path(pawn)
+        try:
+            f, r, up = _place_rel(fr, pawn.Location)
+            half = float(pawn.CylinderComponent.CollisionHeight)
+            feet_up = (pawn.Location.Z - half) - fr["feet_z"]
+        except Exception as e:  # noqa: BLE001
+            _log(f"t={t:4.2f} {label}: read failed {e!r}")
+            continue
+        if path not in st["seen"]:
+            st["seen"][path] = now
+            try:
+                mesh_z = pawn.Mesh.Translation.Z
+            except Exception:
+                mesh_z = "?"
+            _log(f"APPEAR {label}: forward={f:.0f} right={r:.0f} up={up:.0f} (feet {feet_up:+.0f} vs player feet) phys={int(pawn.Physics)} "
+                 f"CollisionHeight={half:.0f} Mesh.Translation.Z={mesh_z} gravity={pawn.GetGravityZ():.0f}")
+        elif now >= st["next"]:
+            try:
+                vz = pawn.Velocity.Z
+            except Exception:
+                vz = 0.0
+            _log(f"t={t:4.2f} {label}: forward={f:.0f} right={r:.0f} up={up:.0f} feet={feet_up:+.0f} phys={int(pawn.Physics)} vz={vz:.0f}")
+    if now >= st["next"]:
+        st["next"] = now + 0.25
+
+
+def _doppelplace_command(line: str, cmd_len: int) -> None:
+    _stamp("doppelplace", line)
+    seconds = 6.0
+    try:
+        seconds = float(line[cmd_len:].strip() or 6.0)
+    except Exception:
+        pass
+    now = _time.monotonic()
+    _place_state.update({"until": now + seconds + 30.0, "next": now, "seen": {}, "t0": None, "frame": None, "seconds": seconds})
+    if not _place_state["hooked"]:
+        unrealsdk.hooks.add_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "doppelplace", _place_tick)
+        _place_state["hooked"] = True
+    _log(f"doppelplace: waiting for the cast (up to 30s), then sampling {seconds:.0f}s -- stand still on flat ground and cast now")
+
+
+add_command("doppelplace", _doppelplace_command)
+
+
+# ---------------------------------------------------------------- particle / effect probes
+# `doppelfx <ParticleSystem path> [distance] [height]`: spawn the system in
+# front of the player (default 300u ahead, at feet+88) so an imported system
+# can be judged on its own. `doppelfx list` prints the imported TPS systems.
+# `doppelcfx <CoordinatedEffectDefinition path> [player]`: push the effect on
+# the first live clone (or the player's pawn) through the mod's helper, which
+# logs whether the coordinator reports it running.
+_FX_KNOWN = [
+    "Quince_FX.Particles.PS_DigiJacks_DeRez",
+    "Quince_FX.Particles.Part_DigiJack_Spawn_Shock",
+    "FX_ENV_InteractiveObjects.Particles.EmergencyTeleportOutpostRespawn_Part",
+    "FX_Shared_Digistruct.Particles.Misc.Part_Digistruct_Background_Lines",
+    "FX_ENV_Sparks_Px.Particles.Part_Generator_Shock_Px",
+    "FX_Tulip_CHAR_Mechromancer.Particles.Part_Summon_DeathTrap",
+    "FX_Shared_Digistruct.Particles.Part_Tediore_Digistruct",
+]
+
+
+_fx_kill_state = {"pending": [], "hooked": False}
+
+
+def _fx_kill_tick(obj, args, ret, func):
+    """Kill the named emitters' particles a couple of ticks after a doppelfx spawn (their burst lands on the first tick)."""
+    st = _fx_kill_state
+    keep = []
+    for comp, names, ticks in st["pending"]:
+        if ticks > 0:
+            keep.append((comp, names, ticks - 1))
+            continue
+        for name in names:
+            try:
+                comp.KillParticlesInEmitter(EmitterName=name)
+                _log(f"doppelfx: killed particles of emitter {name}")
+            except Exception as e:  # noqa: BLE001
+                _log(f"doppelfx: KillParticlesInEmitter({name}) failed {e!r}")
+    st["pending"] = keep
+    if not keep and st["hooked"]:
+        try:
+            unrealsdk.hooks.remove_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "doppelfx_kill")
+        except Exception:
+            pass
+        st["hooked"] = False
+
+
+def _doppelfx_command(line: str, cmd_len: int) -> None:
+    _stamp("doppelfx", line)
+    args = line[cmd_len:].split()
+    if not args or args[0] == "list":
+        for i, path in enumerate(_FX_KNOWN):
+            _log(f"   [{i}] {path}")
+        _log("usage: doppelfx <path or index> [distance=300] [height above feet=0] [scale=1] [pitch=0] [off:Emitter,Emitter] [lod:N]")
+        _log("   DeRez emitters: DigiSprites, DigiMesh (cubes), Spikes (streaks)")
+        return
+    # doppelfx <path|index> [distance] [height above feet] [scale] [pitch] [off:Emitter,Emitter]
+    path = _FX_KNOWN[int(args[0])] if args[0].isdigit() else args[0]
+    nums = [a for a in args[1:] if not a.startswith("off:") and not a.startswith("lod:")]
+    off = [a[4:] for a in args[1:] if a.startswith("off:")]
+    lod = [int(a[4:]) for a in args[1:] if a.startswith("lod:")]
+    disable = off[0].split(",") if off else []
+    dist = float(nums[0]) if len(nums) > 0 else 300.0
+    height = float(nums[1]) if len(nums) > 1 else 0.0
+    scale = float(nums[2]) if len(nums) > 2 else 1.0
+    pitch = int(nums[3]) if len(nums) > 3 else 0
+    try:
+        from . import digijack
+        template = digijack._find_object_any(path, "ParticleSystem")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelfx: lookup failed {e!r}")
+        return
+    if template is None:
+        _log(f"doppelfx: {path} not found")
+        return
+    try:
+        pc = unrealsdk.find_all("WillowPlayerController")
+        pc = [c for c in pc if "Default__" not in c._path_name()][0]
+        pawn = pc.Pawn
+        try:
+            eff = template.EffectiveParticleSystemAfterPhysXMutator()
+            if eff is not None and eff != template:
+                _log(f"doppelfx: PhysX variant in use: {eff}")
+                template = eff
+        except Exception:
+            pass
+        yaw = pc.Rotation.Yaw / 65535.0 * _math.tau
+        feet = pawn.Location.Z - float(pawn.CylinderComponent.CollisionHeight)
+        loc = unrealsdk.make_struct("Vector", X=pawn.Location.X + _math.cos(yaw) * dist, Y=pawn.Location.Y + _math.sin(yaw) * dist, Z=feet + height)
+        rot = unrealsdk.make_struct("Rotator", Pitch=pitch, Yaw=int(pc.Rotation.Yaw), Roll=0)
+        comp = pawn.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=template, SpawnLocation=loc, SpawnRotation=rot)
+        if comp is not None and scale != 1.0:
+            comp.SetScale(scale)
+        if lod:
+            try:
+                comp.SetLODLevel(InLODLevel=lod[0])
+                _log(f"doppelfx: LOD forced to {lod[0]}; now GetLODLevel()={comp.GetLODLevel()}")
+            except Exception as e:  # noqa: BLE001
+                _log(f"doppelfx: SetLODLevel failed {e!r}")
+        else:
+            try:
+                _log(f"doppelfx: LOD in use = {comp.GetLODLevel()} (template LODMethod={template.LODMethod}, LODDistances={list(template.LODDistances)})")
+            except Exception as e:  # noqa: BLE001
+                _log(f"doppelfx: LOD query failed {e!r}")
+        # BL2's ParticleSystemComponent has no SetEmitterEnable; the closest is
+        # killing that emitter's particles once they exist (next tick), so
+        # off:Name is done through a one-shot tick hook.
+        if disable:
+            _fx_kill_state["pending"].append((comp, list(disable), 2))
+            if not _fx_kill_state["hooked"]:
+                unrealsdk.hooks.add_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "doppelfx_kill", _fx_kill_tick)
+                _fx_kill_state["hooked"] = True
+        _log(f"doppelfx: spawned {path} at ({loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}) height={height:.0f} scale={scale} pitch={pitch} -> {comp}")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelfx: spawn failed {e!r}")
+
+
+add_command("doppelfx", _doppelfx_command)
+
+
+def _doppelcfx_command(line: str, cmd_len: int) -> None:
+    _stamp("doppelcfx", line)
+    args = line[cmd_len:].split()
+    if not args:
+        _log("usage: doppelcfx <CoordinatedEffectDefinition path> [player]")
+        return
+    path = args[0]
+    try:
+        from . import digijack
+        target = None
+        if len(args) < 2 or args[1] != "player":
+            clones = [(l, c) for l, c in _fall_find_clones() if c is not None]
+            target = clones[0][1] if clones else None
+        if target is None:
+            pc = [c for c in unrealsdk.find_all("WillowPlayerController") if "Default__" not in c._path_name()][0]
+            target = pc.Pawn
+        ok = digijack._apply_coordinated_effect(target, path, label=f"doppelcfx {path.split('.')[-1]}")
+        _log(f"doppelcfx: {path} on {target} -> {ok} (see the SDK log line for the coordinator's verdict)")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelcfx failed: {e!r}")
+
+
+add_command("doppelcfx", _doppelcfx_command)
+
+
+# ---------------------------------------------------------------- material parameter poke
+# `doppelmatparam <MaterialInstanceConstant path> <param> <r> <g> <b> [a]` sets
+# a vector parameter on a material instance asset at runtime (persists until
+# the game exits) -- for colour experiments on the imported particle
+# materials, e.g. doppelmatparam Quince_FX.Materials.MI_FX_DigiJack_Optimism p_color 0.3 0.6 2 1
+def _doppelmatparam_command(line: str, cmd_len: int) -> None:
+    _stamp("doppelmatparam", line)
+    args = line[cmd_len:].split()
+    if len(args) < 5:
+        _log("usage: doppelmatparam <MIC path> <param> <r> <g> <b> [a]")
+        return
+    path, pname = args[0], args[1]
+    r, g, b = (float(x) for x in args[2:5])
+    a = float(args[5]) if len(args) > 5 else 1.0
+    try:
+        from . import digijack
+        mic = digijack._find_object_any(path, "MaterialInstanceConstant")
+        if mic is None:
+            _log(f"doppelmatparam: {path} not found")
+            return
+        mic.SetVectorParameterValue(ParameterName=pname, Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+        _log(f"doppelmatparam: {path}.{pname} = ({r}, {g}, {b}, {a})")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelmatparam failed: {e!r}")
+
+
+add_command("doppelmatparam", _doppelmatparam_command)
+
+
+# `doppelmattex <MIC path> <param> <Texture2D path>` -- texture parameter poke
+# (e.g. Opc_GP EngineResources.WhiteSquareTexture on the Optimism instance).
+def _doppelmattex_command(line: str, cmd_len: int) -> None:
+    _stamp("doppelmattex", line)
+    args = line[cmd_len:].split()
+    if len(args) < 3:
+        _log("usage: doppelmattex <MIC path> <param> <Texture2D path>")
+        return
+    try:
+        from . import digijack
+        mic = digijack._find_object_any(args[0], "MaterialInstanceConstant")
+        tex = digijack._find_object_any(args[2], "Texture2D")
+        if mic is None or tex is None:
+            _log(f"doppelmattex: mic={mic} tex={tex}")
+            return
+        mic.SetTextureParameterValue(ParameterName=args[1], Value=tex)
+        _log(f"doppelmattex: {args[0]}.{args[1]} = {tex}")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelmattex failed: {e!r}")
+
+
+add_command("doppelmattex", _doppelmattex_command)
+
+
+# `doppelmatval <material path> <param> [param ...]` -- BL2 twin of tpsmatval:
+# the values the engine resolves for those parameters (vector/scalar/texture).
+def _bl2_matval(obj, pname):
+    out = []
+    try:
+        ok, val = obj.GetVectorParameterValue(ParameterName=pname, OutValue=unrealsdk.make_struct("LinearColor"))
+        if ok:
+            out.append(f"vector=({val.R:.3f}, {val.G:.3f}, {val.B:.3f}, {val.A:.3f})")
+    except Exception as e:  # noqa: BLE001
+        out.append(f"vector? {e!r}"[:60])
+    try:
+        ok, val = obj.GetScalarParameterValue(ParameterName=pname, OutValue=0.0)
+        if ok:
+            out.append(f"scalar={val:.4f}")
+    except Exception:
+        pass
+    try:
+        ok, val = obj.GetTextureParameterValue(ParameterName=pname, OutValue=None)
+        if ok:
+            out.append(f"texture={val}")
+    except Exception:
+        pass
+    return ", ".join(out) if out else "(not a parameter of this material)"
+
+
+def _doppelmatval_command(line: str, cmd_len: int) -> None:
+    _stamp("doppelmatval", line)
+    args = line[cmd_len:].split()
+    if len(args) < 2:
+        _log("usage: doppelmatval <material path> <param> [param ...]")
+        return
+    try:
+        from . import digijack
+        obj = digijack._find_object_any(args[0], "MaterialInterface")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelmatval: lookup failed {e!r}")
+        return
+    if obj is None:
+        _log(f"doppelmatval: {args[0]} not found")
+        return
+    _log(f"{_path(obj)} [{obj.Class.Name}]")
+    for pname in args[1:]:
+        _log(f"   {pname}: {_bl2_matval(obj, pname)}")
+
+
+add_command("doppelmatval", _doppelmatval_command)
+
+
+# ---------------------------------------------------------------- death-burst tuning knobs
+# `doppelburst color <r> <g> <b> [a]`  -> the cube emitters get a runtime
+#     material instance (child of Deathtrap's Mat_DigistructCube_Face) with
+#     that Color_Multiply; TPS's own cube material has NO such multiply, so
+#     (1,1,1) is the neutral starting point and the particle colour (blue-white)
+#     does the rest.
+# `doppelburst mesh tps|orange|slag` -> which cube-group mesh the two mesh
+#     emitters use (TPS's repaired import vs Deathtrap's).
+# `doppelburst material slag|face|inst|mine` -> cube material: the Slag
+#     instance (purple), the bare Face master (BL2 orange default), the orange
+#     _INST, or the runtime instance from `color`.
+_burst_mic = {"mic": None}
+_BURST_MESHES = {"tps": "Quince_FX.Meshes.DigistructCube_Group_Smesh",
+                 "orange": "FX_Tulip_CHAR_Mechromancer.Mesh.DigistructCube_Group_Smesh_Orange",
+                 "slag": "FX_Tulip_CHAR_Mechromancer.Mesh.DigistructCube_Group_Smesh_Slag"}
+_BURST_MATS = {"slag": "FX_Tulip_CHAR_Mechromancer.Materials.Mat_DigistructCube_Slag",
+               "face": "FX_Tulip_CHAR_Mechromancer.Materials.Mat_DigistructCube_Face",
+               "inst": "FX_Tulip_CHAR_Mechromancer.Materials.Mat_DigistructCube_Face_INST"}
+_BURST_CUBE_MODULES = ("Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_3",
+                       "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_5")
+_BURST_MESH_MODULES = ("Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleTypeDataMesh_0",
+                       "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleTypeDataMesh_2")
+
+
+def _doppelburst_command(line: str, cmd_len: int) -> None:
+    _stamp("doppelburst", line)
+    args = line[cmd_len:].split()
+    if not args:
+        _log("usage: doppelburst color r g b [a] | mesh tps|orange|slag | material slag|face|inst|mine")
+        return
+    try:
+        from . import digijack
+        if args[0] == "color":
+            r, g, b = (float(x) for x in args[1:4])
+            a = float(args[4]) if len(args) > 4 else 1.0
+            mic = _burst_mic["mic"]
+            if mic is None:
+                parent = digijack._find_object_any(_BURST_MATS["face"], "Material")
+                mic = unrealsdk.construct_object("MaterialInstanceConstant", parent.Outer, "MIC_DigiJackBurstCubes", 0, None)
+                mic.SetParent(NewParent=parent)
+                _burst_mic["mic"] = mic
+            mic.SetVectorParameterValue(ParameterName="Color_Multiply", Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+            for path in _BURST_CUBE_MODULES:
+                mod = digijack._find_object_any(path, "ParticleModuleRequired")
+                if mod is not None:
+                    mod.Material = mic
+            _log(f"doppelburst: cube material = runtime instance, Color_Multiply=({r}, {g}, {b}, {a})")
+        elif args[0] == "mesh":
+            mesh = digijack._find_object_any(_BURST_MESHES[args[1]], "StaticMesh")
+            for path in _BURST_MESH_MODULES:
+                mod = digijack._find_object_any(path, "ParticleModuleTypeDataMesh")
+                if mod is not None:
+                    mod.Mesh = mesh
+            _log(f"doppelburst: cube mesh = {mesh}")
+        elif args[0] == "material":
+            mat = _burst_mic["mic"] if args[1] == "mine" else digijack._find_object_any(_BURST_MATS[args[1]], "MaterialInterface")
+            for path in _BURST_CUBE_MODULES:
+                mod = digijack._find_object_any(path, "ParticleModuleRequired")
+                if mod is not None:
+                    mod.Material = mat
+            _log(f"doppelburst: cube material = {mat}")
+        else:
+            _log("doppelburst: unknown subcommand")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelburst failed: {e!r}")
+
+
+add_command("doppelburst", _doppelburst_command)
+
+
+# `doppelburst stretch x|y|z [max=10] [min=2]`: which mesh axis the DeRez cube
+# emitters elongate over life (their SizeMultiplyLife curve is (1,1,2) ->
+# (1,1,10) on Z, which in BL2 stretches the thin axis of TPS's card boxes into
+# needles; TPS shows wide cards, i.e. the stretch lands on a long side there).
+def _doppelburst_stretch(args):
+    from . import digijack
+    axis = args[0].lower()
+    hi = float(args[1]) if len(args) > 1 else 10.0
+    lo = float(args[2]) if len(args) > 2 else 2.0
+    curve = digijack._find_object_any("Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSizeMultiplyLife_4.DistributionVectorConstantCurve_3", "DistributionVectorConstantCurve")
+    if curve is None:
+        _log("doppelburst stretch: curve object not found")
+        return
+    def vec(v):
+        return unrealsdk.make_struct("Vector", X=v if axis == "x" else 1.0, Y=v if axis == "y" else 1.0, Z=v if axis == "z" else 1.0)
+    cc = curve.ConstantCurve
+    pts = cc.Points
+    vals = [lo, hi]
+    for i in range(len(pts)):
+        pt = pts[i]
+        pt.OutVal = vec(vals[min(i, 1)])
+        pts[i] = pt
+    cc.Points = pts
+    curve.ConstantCurve = cc
+    try:
+        curve.bIsDirty = True
+    except Exception:
+        pass
+    back = [(round(p.InVal, 2), (round(p.OutVal.X, 1), round(p.OutVal.Y, 1), round(p.OutVal.Z, 1))) for p in curve.ConstantCurve.Points]
+    _log(f"doppelburst stretch {axis}: curve now {back}")
+
+
+_old_doppelburst = _doppelburst_command
+
+
+def _doppelburst_command2(line: str, cmd_len: int) -> None:
+    args = line[cmd_len:].split()
+    if args and args[0] == "stretch":
+        _stamp("doppelburst", line)
+        try:
+            _doppelburst_stretch(args[1:])
+        except Exception as e:  # noqa: BLE001
+            _log(f"doppelburst stretch failed: {e!r}")
+        return
+    _old_doppelburst(line, cmd_len)
+
+
+try:
+    from unrealsdk.commands import remove_command as _remove_command
+    _remove_command("doppelburst")
+except Exception:
+    pass
+add_command("doppelburst", _doppelburst_command2)
+
+
+# ---------------------------------------------------------------- burst asset dump (BL2 twin of tpsdumpburst)
+_BURST_OBJECTS = (
+    "Quince_FX.Particles.PS_DigiJacks_DeRez",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleSpriteEmitter_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleSpriteEmitter_3.ParticleLODLevel_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleTypeDataMesh_0",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSize_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSizeMultiplyLife_4",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSizeMultiplyLife_4.DistributionVectorConstantCurve_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleMeshRotation_0",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleLifetime_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleColorOverLife_2",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSpawn_13",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleSpriteEmitter_4",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_4",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSize_4",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleVelocity_0",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSizeMultiplyVelocity_0",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleSpriteEmitter_2",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_2",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleColor_0",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSize_2",
+)
+
+
+def _doppeldumpburst_command(line: str, cmd_len: int) -> None:
+    _stamp("doppeldumpburst", line)
+    from . import digijack
+    for path in _BURST_OBJECTS:
+        obj = digijack._find_object_any(path)
+        if obj is None:
+            _log(f"--- {path}: <None>")
+            continue
+        _log(f"--- {path}: {_path(obj)} ---")
+        for name in sorted(n for n in dir(obj) if not n.startswith("_")):
+            try:
+                value = getattr(obj, name)
+            except Exception as e:  # noqa: BLE001
+                _log(f"  {name} = <failed: {e!r}>")
+                continue
+            if callable(value):
+                continue
+            _log(f"  {name} = {value}")
+
+
+add_command("doppeldumpburst", _doppeldumpburst_command)
+
+
+
+# ---------------------------------------------------------------- teleport-ring tuning
+# doppelring z <u above feet> | pitch <0|32768> | scale <s> | climb <u/s>
+# Rewrites the summon's ring entry (SUMMON_PARTICLES[0]) and its counter-climb
+# in digijack live; the next summon uses the new values.
+def _doppelring_command(line: str, cmd_len: int) -> None:
+    _stamp("doppelring", line)
+    args = line[cmd_len:].split()
+    try:
+        from . import digijack
+        entry = list(digijack.SUMMON_PARTICLES[0])
+        name = entry[0].split(".")[-1]
+        if len(args) < 2:
+            _log(f"ring: z={entry[2][2]} pitch={entry[3]} scale={entry[4]} counter-climb={digijack.RING_COUNTER_CLIMB.get(name)}")
+            _log("usage: doppelring z <u above feet> | pitch <0|32768> | scale <s> | climb <u/s of component drift>")
+            return
+        what, val = args[0], float(args[1])
+        if what == "z":
+            entry[2] = (entry[2][0], entry[2][1], val)
+        elif what == "pitch":
+            entry[3] = int(val)
+        elif what == "scale":
+            entry[4] = val
+            # the ring climbs 120 u/s in local space; component scale multiplies that, so drift the component down by the excess
+            digijack.RING_COUNTER_CLIMB[name] = (-120.0 * (val - 1.0), 1.2)
+        elif what == "climb":
+            digijack.RING_COUNTER_CLIMB[name] = (val, 1.2)
+        else:
+            _log("doppelring: unknown field")
+            return
+        digijack.SUMMON_PARTICLES = (tuple(entry),) + tuple(digijack.SUMMON_PARTICLES[1:])
+        _log(f"ring now: z={entry[2][2]} pitch={entry[3]} scale={entry[4]} counter-climb={digijack.RING_COUNTER_CLIMB.get(name)}")
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelring failed: {e!r}")
+
+
+add_command("doppelring", _doppelring_command)
+
+
+# ---------------------------------------------------------------- ring watch (doppelringwatch)
+# `doppelringwatch [seconds]`: after the next summon, every 0.05s log where the teleport
+# cylinder's particle component is (component transform, its bounds' centre =
+# where the ring itself is) relative to the first clone's feet, plus the
+# component's rotation/scale as the game set them -- identical output in TPS
+# and BL2 so the two can be laid side by side.
+_ringwatch = {"until": 0.0, "hooked": False, "t0": None, "seen": {}, "next": 0.0}
+_RING_TEMPLATE = "EmergencyTeleportOutpostRespawn_Part"
+
+
+def _ringwatch_clones():
+    return [(l, c) for l, c in _fall_find_clones() if c is not None]
+
+
+def _ringwatch_tick(obj, args, ret, func):
+    now = _time.monotonic()
+    st = _ringwatch
+    if now >= st["until"]:
+        try:
+            unrealsdk.hooks.remove_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "doppelringwatch")
+        except Exception:
+            pass
+        st["hooked"] = False
+        _log("doppelringwatch: done")
+        return
+    if now < st["next"]:
+        return
+    st["next"] = now + 0.05
+    clones = _ringwatch_clones()
+    comps = []
+    try:
+        for c in unrealsdk.find_all("ParticleSystemComponent"):
+            try:
+                tpl = c.Template
+                if tpl is not None and tpl.Name == _RING_TEMPLATE and c.bIsActive:
+                    comps.append(c)
+            except Exception:
+                pass
+    except Exception as e:  # noqa: BLE001
+        _log(f"doppelringwatch: find_all failed {e!r}")
+        return
+    if not comps:
+        return
+    if st["t0"] is None:
+        st["t0"] = now
+    t = now - st["t0"]
+    feet = None
+    if clones:
+        try:
+            pawn = clones[0][1]
+            feet = pawn.Location.Z - float(pawn.CylinderComponent.CollisionHeight)
+        except Exception:
+            feet = None
+    for c in comps:
+        key = _path(c)
+        try:
+            tr, rot, sc = c.Translation, c.Rotation, c.Scale
+            b = c.Bounds
+            owner = c.Owner
+            base = getattr(c, "AttachedToActor", None)
+        except Exception as e:  # noqa: BLE001
+            _log(f"t={t:5.2f} {key}: read failed {e!r}")
+            continue
+        rel = (lambda z: f"{z - feet:+.0f}" if feet is not None else f"{z:.0f}")
+        if key not in st["seen"]:
+            st["seen"][key] = now
+            try:
+                sc3 = c.Scale3D
+                sc3s = f"({sc3.X:.2f},{sc3.Y:.2f},{sc3.Z:.2f})"
+            except Exception:
+                sc3s = "?"
+            _log(f"NEW ring comp {key}: owner={owner} attached={base} Translation.Z={rel(tr.Z)} (vs clone feet) "
+                 f"Rotation=({rot.Pitch},{rot.Yaw},{rot.Roll}) Scale={sc:.2f} Scale3D={sc3s} AbsoluteTranslation={getattr(c, 'AbsoluteTranslation', '?')} "
+                 f"AbsoluteRotation={getattr(c, 'AbsoluteRotation', '?')}")
+        _log(f"t={t:5.2f} ring: comp z={rel(tr.Z)} bounds centre z={rel(b.Origin.Z)} bounds extent z={b.BoxExtent.Z:.0f} "
+             f"(feet {feet if feet is None else round(feet)})")
+
+
+def _ringwatch_command(line: str, cmd_len: int) -> None:
+    _stamp("doppelringwatch", line)
+    seconds = 4.0
+    try:
+        seconds = float(line[cmd_len:].strip() or 4.0)
+    except Exception:
+        pass
+    now = _time.monotonic()
+    _ringwatch.update({"until": now + seconds + 30.0, "t0": None, "seen": {}, "next": now})
+    if not _ringwatch["hooked"]:
+        unrealsdk.hooks.add_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "doppelringwatch", _ringwatch_tick)
+        _ringwatch["hooked"] = True
+    _log(f"doppelringwatch: waiting for the summon (up to 30s), then sampling the ring for {seconds:.0f}s -- cast now")
+
+
+add_command("doppelringwatch", _ringwatch_command)

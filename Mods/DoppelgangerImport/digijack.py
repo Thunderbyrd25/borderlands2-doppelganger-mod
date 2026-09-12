@@ -86,6 +86,7 @@ Scorpio-based design (see this docstring's own predecessor).
 
 import math
 import time
+import random
 import traceback
 
 import unrealsdk
@@ -129,7 +130,155 @@ LEASH_DISTANCE = 1600.0  # Unreal units -- matches Att_DigiJack_DespawnDistance
 # snapping straight back to full in the live dump); the visible stagger after
 # the first cast is just the clones not dying at the same time. 2.0s here was
 # reading as a forced stagger on every replacement.
-RESPAWN_DELAY = 0.1  # seconds
+RESPAWN_DELAY = 0.0  # seconds -- TPS (tpstiming): the replacement appears the instant the old body is destroyed
+
+# --- de-rez -----------------------------------------------------------------
+# TPS (tpstiming, game clock): health 0 -> body gone = 1.0s, during which the
+# clone holds its pose and de-rezzes (Anim_DigiJack_Derez: Idle held on its
+# last frame + the Doppelganger_DeSummon_Alt material effect); the
+# replacement appears the moment the body is destroyed. Ours killed the pawn
+# at health 0 and respawned the next tick, i.e. 1s early.
+# Doppelganger_DeSummon_Alt (decoded): EffectDuration 1.5, p_DigiStructEnable
+# 5 -> 1 across the whole effect (curve time is normalised, see SPAWN_IN_*),
+# i.e. 2.67 Enable-units per second; TPS then flips Switch_Derez at 2.0s and
+# destroys the pawn when the move stops. Ours runs the same rate down to
+# DEREZ_RAMP_END so nothing is left standing, then destroys.
+DEREZ_SECONDS = 1.8
+DEREZ_RAMP_SECONDS = 1.75     # (5 - 0.3) / 2.67 per second
+DEREZ_RAMP_END = 0.3          # p_DigiStructEnable at the end: below 1 even the feet are gone
+# TPS distinguishes the two ends (user-confirmed side by side): a clone that
+# DIES (decay / killed) bursts into digistruct particles at once
+# (BodyDeath_DigiJack -> a shatter effect + tear-off), while the de-rez fade
+# above is only what plays when the SKILL ENDS and the clones are dismissed.
+# TPS's shatter (Ice_Status_Shatter + tear-off) takes the body away the same
+# frame health hits 0; the slot then stays EMPTY for 1.0s before the
+# replacement is spawned (tpstiming), and that one is invisible for another
+# ~0.2s of its own summon curve -- the "die, about a second of nothing, then
+# the spawn animation" the user sees in TPS. BL2's Player_DigistructKillVolume
+# turned out to be a 2.0s slow dissolve (decoded: Enable 5 -> 1 over the
+# whole effect), so with it the body was still half there when the
+# replacement came in and the two read as back to back. Now: a burst of BL2's
+# own digistruct particles + the death sound at health 0, the material
+# dissolved in DEATH_DISSOLVE_SECONDS and the body hidden, then the empty
+# second, then the replacement.
+DEATH_SECONDS = 1.0           # TPS (tpstiming): health 0 -> body gone -> replacement spawned
+DEATH_DISSOLVE_SECONDS = 0.25 # our stand-in for the instant shatter
+DEATH_SOUND = "Ake_FX_Global.Ak_Play_FX_Death_and_Dying_Start_3D"   # what the KillVolume effect played
+# (particle system path, height above the feet). Deathtrap's own summon flash
+# (Anim_DeathTrap_Summoned spawns it on the Root bone) is, side by side, the
+# closest thing in BL2 to the TPS clones blowing apart -- user's call after
+# seeing both it and the Tediore digistruct burst.
+# TPS's real death (BodyDeath_DigiJack, OnPlayDeathPizazz): Behavior_
+# SpawnParticleSystem(PS_DigiJacks_DeRez) at the pawn -- the digistruct cube
+# burst -- then Switch_Derez and Destroy. Imported 2026-09-11; Deathtrap's
+# summon flash stays as the fallback if the file predates the import.
+DEATH_BURST_PARTICLES = (
+    ("Quince_FX.Particles.PS_DigiJacks_DeRez", 88.0),
+)
+DEATH_BURST_SCALE = 1.0       # TPS's Behavior_SpawnParticleSystem spawns it unscaled (1.5 read too big once the mesh was right)
+# TPS's cube material (FX_CharacterAbilities Mat_DigistructCube_Face) has no
+# colour multiply; BL2's stand-in (Deathtrap's) does, defaulting to Deathtrap
+# orange. A runtime instance with a neutral multiply lets the particle colour
+# (blue-white) show, as in TPS. Tune live with `doppelburst color r g b`.
+BURST_CUBE_MASTER = "FX_Tulip_CHAR_Mechromancer.Materials.Mat_DigistructCube_Face"
+BURST_CUBE_COLOR = (1.0, 1.0, 1.0, 1.0)
+BURST_CUBE_MODULES = ("Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_3",
+                      "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_5")
+_burst_material_done = False
+DEATH_BURST_FALLBACK = (
+    ("FX_Tulip_CHAR_Mechromancer.Particles.Part_Summon_DeathTrap", 0.0),
+)
+
+# --- TPS's own coordinated effects, applied for real ------------------------------
+# With their particle systems imported, Doppelganger_Summon_Alt (2.0s:
+# EmergencyTeleportOutpostRespawn_Part + Part_DigiJack_Spawn_Shock at 0,
+# Part_Digistruct_Background_Lines at 0.4s, the material curves) and
+# Doppelganger_DeSummon_Alt (1.5s: curves + PS_DigiJacks_DeRez at 1.125s) run
+# through the game's effect coordinator exactly as in TPS. The coordinator
+# drives the body/head materials itself, so the hand ramps below then only
+# cover the wrist-laser instances (BodyClass static meshes the coordinator
+# may not reach). Falls back to the hand ramps for everything when the
+# effect is not in the file.
+# 2026-09-12: the effect coordinator was applied without error on every
+# spawn yet nothing of the effect showed on the clones, so the mod now runs
+# the effects itself: the material curves by hand (below) and the particle
+# systems on the schedule decoded from the definitions (SUMMON_PARTICLES /
+# DESUMMON_PARTICLES). The coordinator route is kept for `doppelcfx` tests.
+USE_TPS_EFFECTS = False
+SUMMON_EFFECT = "GD_Quince_CoordEffects.Player.Doppelganger_Summon_Alt"
+DESUMMON_EFFECT = "GD_Quince_CoordEffects.Player.Doppelganger_DeSummon_Alt"
+SUMMON_EFFECT_SECONDS = 2.0        # EffectDuration; our final material re-assert lands after it
+
+# Particle schedule of Doppelganger_Summon_Alt / _DeSummon_Alt, decoded:
+# (system, seconds after start = TriggerTime x EffectDuration, LocationOffset,
+# RotationOffset pitch, ParticleScale, base). The coordinator attaches these
+# at the pawn's FEET (offsets of -1/-2 only make sense from the ground; the
+# teleport cylinder, pitched 180 degrees, plays upward from there as the body
+# digistructs in -- user-confirmed against TPS). The de-rez burst is the same
+# system the death spawns at the body's centre. Each is attached to the pawn.
+# Live-tunable start of the teleport ring: `doppelring z <u above feet>`,
+# `doppelring pitch <0|32768>`, `doppelring scale <s>` rewrite the first entry
+# below and the counter-climb, so the ring's start height can be matched
+# against TPS side by side without redeploying.
+SUMMON_PARTICLES = (
+    # The Ring emitter moves its cylinder at -120 u/s along its LOCAL Z for
+    # 1.0s (bUseLocalSpace); the definition's 180-degree pitch is what turns
+    # that into the rise from the feet (unflipped it sinks into the floor).
+    # Definition's scale 2 (a bigger ring), but SetScale on the component also
+    # doubles the ring's local-space climb (240 u/s -> above the head while
+    # the fill was at the knees), so the component is walked back down at
+    # 120 u/s while it lives (RING_COUNTER_CLIMB) -- net 120 u/s like TPS.
+    # tpsring (2026-09-12): TPS's ring component sits 89 u BELOW the feet when
+    # the effect starts (Scale3D 2, pitch 180) and its bounds centre climbs to
+    # about +55 over ~0.85 s, i.e. it fades in as it crosses the feet.
+    ("FX_ENV_InteractiveObjects.Particles.EmergencyTeleportOutpostRespawn_Part", 0.0, (0.0, 0.0, -89.0), 32768, 2.0, "feet"),
+    ("Quince_FX.Particles.Part_DigiJack_Spawn_Shock", 0.0, (0.0, 0.0, -1.0), 0, 1.5, "feet"),
+    ("FX_Shared_Digistruct.Particles.Misc.Part_Digistruct_Background_Lines", 0.4, (0.0, 0.0, -1.0), 0, 1.0, "feet"),
+)
+# (system name suffix -> (world u/s to move the component, seconds to keep doing it))
+# ring climbs 120 u/s in local space x2 scale = 240; TPS measured ~170 net
+RING_COUNTER_CLIMB = {"EmergencyTeleportOutpostRespawn_Part": (-70.0, 1.2)}
+
+# TPS's summon effect (material curve + particles) only starts once the clone
+# is on the ground: tpsring saw the ring component appear with the clone's
+# feet already at rest, while tpsplace had shown the clone falling for ~0.5 s
+# after it appears. Ours started everything at spawn, mid-air. The clone stays
+# primed invisible until it lands (or this long, whichever is first).
+# 0 = start at spawn (user, side by side: waiting for the landing read far
+# worse; in TPS the ring is already visible rising from below the clone as
+# the digistruct begins, so the earlier start with the ring from -89 is the
+# closer match). Raise it to gate the effect on landing again.
+SUMMON_LAND_TIMEOUT = 0.0
+_tracked_fx: list[dict] = []   # {"comp", "x", "y", "z0", "t0", "dz", "until"} (real time)
+
+DESUMMON_PARTICLES = (
+    ("Quince_FX.Particles.PS_DigiJacks_DeRez", 1.125, (0.0, 0.0, -0.9), 0, 1.5, "centre"),
+)
+
+# Deathtrap's AI tree opens with Action_PlayCustomAnimation_2 -> Anim_DeathTrap_
+# Summoned (the flash above + DeathTrap glow) and closes with _3 -> Anim_
+# DeathTrap_Desummoned; our clones run that AI definition, so every spawn
+# flashed like Deathtrap on top of Jack's digistruct-in -- the "death trap
+# lighting" that also read as the clone appearing high up. The actions are
+# retargeted once per session to TPS's own definitions (our renamed copy of
+# the AI def only; Gaige's vanilla one is left alone).
+DEATHTRAP_AI_DEF = "GD_Doppelganger_DeathTrap.AI.WillowAIDef_DeathTrap"
+DEATHTRAP_AI_RETARGET = {
+    "Action_PlayCustomAnimation_2": "GD_Quince_JackClone.Anims.DigiJack_Summon",
+    "Action_PlayCustomAnimation_3": "GD_Quince_JackClone.Anims.Anim_DigiJack_Derez",
+}
+DEATH_EFFECT = ""             # coordinated effect on death (off: see above)
+USE_COORDINATED_EFFECTS = True
+
+# --- TPS's own animation definitions (imported, see reference notes) ------------
+# Played through the pawns' SpecialMoveComponent, exactly as TPS's AI/action
+# skill graphs do. Each is skipped silently if the object is not in the file.
+USE_SPECIAL_MOVES = True
+PLAYER_SUMMON_SM = "Quince_Doppel_Skills.SpecialMoves.SpecialMove_Summon"     # 1.0s, ActionSkill + ActionSkill_1st, weapon hidden
+CLONE_SUMMON_SM = "GD_Quince_JackClone.Anims.DigiJack_Summon"                 # Idle at 1.75x = 0.8s
+CLONE_DEREZ_SM = "GD_Quince_JackClone.Anims.Anim_DigiJack_Derez"              # Idle at 1.2x, held on the last frame
+CLONE_IDLECHAT_SM = "GD_Quince_JackClone.Anims.Anim_DigiJack_IdleChat"        # Talking_Var1, 5.4s
+IDLE_CHAT_INTERVAL = (8.0, 14.0)   # seconds between chats per clone (TPS interval not measured yet)
 
 # Gap between the first and second clone on the initial summon. TPS's own graph
 # (ActionSkill_SummonDigiJack:BehaviorProviderDefinition_0) has a
@@ -431,6 +580,151 @@ def _force_effect_textures_resident() -> None:
             unrealsdk.logging.info(f"[DoppelgangerImport] forced mips resident: {path}")
         except Exception as e:  # noqa: BLE001
             unrealsdk.logging.info(f"[DoppelgangerImport] could not force mips for {path}: {e!r}")
+
+
+def _find_object_any(path: str, cls: str = "Object"):
+    for package in (None, _OUR_STREAMING_PACKAGE):
+        if package is not None:
+            try:
+                unrealsdk.load_package(package)
+            except Exception:
+                pass
+        try:
+            found = unrealsdk.find_object(cls, path)
+        except Exception:
+            found = None
+        if found is not None:
+            return found
+    return None
+
+
+def _play_special_move(pawn: UObject | None, path: str, rate: float = 1.0, label: str = "") -> float | None:
+    """SpecialMoveComponent.Play(TPS definition) on a pawn; returns the duration the engine reports."""
+    if not USE_SPECIAL_MOVES or pawn is None:
+        return None
+    sm = _find_object_any(path)
+    if sm is None:
+        unrealsdk.logging.info(f"[DoppelgangerImport] special move {label or path}: not in the file, skipped")
+        return None
+    try:
+        comp = pawn.SMComponent          # GearboxPawn.SMComponent (SpecialMoveComponent)
+        if comp is None:
+            unrealsdk.logging.info(f"[DoppelgangerImport] special move {label}: {pawn} has no SMComponent")
+            return None
+        try:
+            current = comp.GetCurrent()
+        except Exception:
+            current = None
+        duration = comp.Play(NewSMD=sm, PlayRateScale=rate, Duration=0.0, CallbackName="None", CallbackObject=None, Data=None)
+        unrealsdk.logging.info(f"[DoppelgangerImport] special move {label or path} on {pawn}: was {current}, Play -> {duration}")
+        return duration
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] special move {label or path} failed:" + chr(10) + traceback.format_exc())
+        return None
+
+
+_deathtrap_ai_retargeted: bool | None = None   # None = not tried yet
+
+
+def _retarget_deathtrap_ai_anims() -> bool:
+    """
+    Point Deathtrap's spawn/despawn AI actions at TPS's Digi-Jack definitions
+    (see DEATHTRAP_AI_RETARGET). Once per session; returns True when the
+    spawn action now plays DigiJack_Summon itself.
+    """
+    global _deathtrap_ai_retargeted
+    if _deathtrap_ai_retargeted is not None:
+        return _deathtrap_ai_retargeted
+    _deathtrap_ai_retargeted = False
+    if not USE_SPECIAL_MOVES:
+        return False
+    done = 0
+    for action_name, sm_path in DEATHTRAP_AI_RETARGET.items():
+        action = _find_object_any(f"{DEATHTRAP_AI_DEF}.{action_name}", "Action_PlayCustomAnimation")
+        sm = _find_object_any(sm_path)
+        if action is None or sm is None:
+            unrealsdk.logging.info(f"[DoppelgangerImport] AI retarget {action_name}: action={action} move={sm} -- skipped")
+            continue
+        try:
+            was = action.SpecialMove
+            action.SpecialMove = sm
+            unrealsdk.logging.info(f"[DoppelgangerImport] AI retarget {action_name}: {was} -> {sm}")
+            done += 1
+            if action_name == "Action_PlayCustomAnimation_2":
+                _deathtrap_ai_retargeted = True
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] AI retarget {action_name} failed: " + traceback.format_exc())
+    return _deathtrap_ai_retargeted
+
+
+_cfx_counter = 0
+
+
+def _effect_coordinator():
+    """The level's WillowEffectCoordinator (WillowGlobals.GetEffectCoordinator())."""
+    try:
+        for obj in unrealsdk.find_all("WillowEffectCoordinator"):
+            if "Default__" not in obj._path_name():
+                return obj
+    except Exception:
+        pass
+    return None
+
+
+def _apply_coordinated_effect(pawn: UObject | None, effect_path: str, enable: bool = True, label: str = "") -> bool:
+    """
+    Run a CoordinatedEffectDefinition on a pawn the way the game's own graphs
+    do: a Behavior_CoordinatedEffect applied to the pawn as its context. The
+    result is verified against the coordinator (HasEffect); if the behaviour
+    route did not register it, the effect is pushed on the coordinator
+    directly. Returns True only when the coordinator reports it running.
+    """
+    global _cfx_counter
+    if not USE_COORDINATED_EFFECTS or pawn is None:
+        return False
+    effect = _find_object_any(effect_path, "CoordinatedEffectDefinition")
+    if effect is None:
+        unrealsdk.logging.info(f"[DoppelgangerImport] coordinated effect {label or effect_path}: not found, skipped")
+        return False
+    coord = _effect_coordinator()
+
+    def running():
+        try:
+            return bool(coord.HasEffect(Target=pawn, TheDefinition=effect, EffectOwner=pawn)) if coord is not None else None
+        except Exception:
+            return None
+
+    try:
+        _cfx_counter += 1
+        beh = unrealsdk.construct_object("Behavior_CoordinatedEffect", pawn, f"DoppelCfx_{_cfx_counter}", 0, None)
+        beh.Effect = effect
+        beh.Status = 0 if enable else 1          # CHANGE_Enable / CHANGE_Disable
+        beh.ApplyBehaviorToContext(
+            ContextObject=pawn, SelfObject=pawn, MyInstigatorObject=pawn, OtherEventParticipantObject=None,
+            KernelInfo=unrealsdk.make_struct("BehaviorKernelInfo"), EventData=unrealsdk.make_struct("BehaviorParameters"),
+        )
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] coordinated effect {label or effect_path} behaviour failed:" + chr(10) + traceback.format_exc())
+    state = running()
+    if not enable:
+        unrealsdk.logging.info(f"[DoppelgangerImport] coordinated effect {label or effect_path} disable -> {pawn}")
+        return True
+    if state is None:
+        unrealsdk.logging.info(f"[DoppelgangerImport] coordinated effect {label or effect_path} -> {pawn} (coordinator {coord}: cannot verify)")
+        return True
+    if state:
+        unrealsdk.logging.info(f"[DoppelgangerImport] coordinated effect {label or effect_path} -> {pawn}: running (behaviour route)")
+        return True
+    # behaviour route did nothing: push it on the coordinator ourselves
+    try:
+        duration = coord.PushEffect(Target=pawn, TheDefinition=effect, EffectOwner=pawn, StartingPercent=0.0,
+                                    IgnoreInstanceData="None", bViaReplication=False, EffectCompleteDelegate=None)
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] coordinated effect {label or effect_path} PushEffect failed:" + chr(10) + traceback.format_exc())
+        duration = None
+    state = running()
+    unrealsdk.logging.info(f"[DoppelgangerImport] coordinated effect {label or effect_path} -> {pawn}: behaviour route NOT running; PushEffect -> {duration}, running={state}")
+    return bool(state)
 
 
 def _apply_digijack_materials(pawn: UObject) -> None:
@@ -775,6 +1069,13 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     _spawn_in_started.clear()
     _zero_applied.clear()
     _cast_yaw = None
+    # Jack's own summon animation (arms + body, 1.0s). Gaige's native special
+    # move (Summon_Robot) has nothing to play on his animsets; TPS's
+    # SpecialMove_Summon replaces it on the component.
+    try:
+        _play_special_move(_pc.Pawn, PLAYER_SUMMON_SM, label="player summon")
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] player summon special move failed: " + traceback.format_exc())
     try:
         _cast_yaw = _pc.Rotation.Yaw if _pc.Rotation is not None else _pc.Pawn.Rotation.Yaw
     except Exception:
@@ -931,9 +1232,17 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
             _bar_pending_disable()
         except Exception:
             unrealsdk.logging.error("[DoppelgangerImport] _bar_pending_disable crashed: " + traceback.format_exc())
-    if _active:
+    if _tracked_fx:
         try:
-            _drive_spawn_in(_game_now())
+            _drive_tracked_fx()
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] _drive_tracked_fx() crashed: " + traceback.format_exc())
+    if _active or _ending_derez:
+        try:
+            if _active:
+                _drive_spawn_in(_game_now())
+                _drive_idle_chat(_game_now())
+            _drive_derez(_game_now() if _active else 0.0)
         except Exception:
             unrealsdk.logging.error(f"[DoppelgangerImport] _drive_spawn_in() crashed:\n{traceback.format_exc()}")
     if _active and HOLO_ENABLED:
@@ -1015,9 +1324,15 @@ _holo_initialised: set[str] = set()   # material paths already given Enable/colo
 _holo_started: float | None = None
 
 
-def _holo_materials(pawn: UObject) -> list[UObject]:
-    """The two writable instances for a clone: per-pawn body, per-clone head child."""
+def _holo_materials(pawn: UObject, lasers_only: bool = False) -> list[UObject]:
+    """
+    The writable instances for a clone: per-pawn body, per-clone head child,
+    and the two wrist-laser children. lasers_only=True returns just the
+    lasers (the coordinated effects drive body/head themselves).
+    """
     out = []
+    if lasers_only:
+        return _laser_materials(pawn)
     try:
         mesh = pawn.Mesh
         if mesh is not None:
@@ -1037,6 +1352,29 @@ def _holo_materials(pawn: UObject) -> list[UObject]:
                 hm = head.CreateAndSetMaterialInstanceConstant(ElementIndex=0)
             if hm is not None:
                 out.append(hm)
+    except Exception:
+        pass
+    # The wrist lasers (BodyClass composition static meshes) digistruct with the
+    # body in TPS; each gets its own per-clone child instance too.
+    out += _laser_materials(pawn)
+    return out
+
+
+def _laser_materials(pawn: UObject) -> list[UObject]:
+    out = []
+    try:
+        for comp in pawn.AllComponents:
+            try:
+                mesh = comp.StaticMesh
+            except Exception:
+                continue
+            if mesh is None or "WristLaser" not in mesh.Name:
+                continue
+            lm = comp.GetMaterial(0)
+            if lm is not None and not lm._path_name().startswith(comp._path_name()):
+                lm = comp.CreateAndSetMaterialInstanceConstant(ElementIndex=0)
+            if lm is not None:
+                out.append(lm)
     except Exception:
         pass
     return out
@@ -1104,16 +1442,284 @@ def _drive_holo(now: float) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Spawn-in: the ~1s digistruct materialisation a TPS clone plays before it
-# starts decaying. Same curves as BL2's own GD_CoordinatedEffects.Player.
-# Player_ReRez on Master_Player: p_DigistructToggle 1 for the duration,
-# p_DigiStructEnable 1 -> 5 over 0.8s, then Toggle 0 / effect off. Tinted
-# with the Digi-Jack colour. Health decay is held until it finishes.
-SPAWN_IN_SECONDS = 1.0
-SPAWN_IN_RAMP_SECONDS = 0.8
-SPAWN_IN_PARTICLE = "FX_CharacterAbilities.Particles.Part_Re_Rez"
+# Spawn-in: TPS's Doppelganger_Summon_Alt, decoded from the TPS package.
+# EffectDuration 2.0, and a coordinated effect's curves run on NORMALISED
+# time (every BL2/TPS effect curve tops out at InVal 1.0 whether the effect
+# lasts 0.25s or 5s), so:
+#   p_DigiStructEnable 0.5 -> 5.0 over 0.8 x 2.0 = 1.6s -- and 0.5 draws
+#   nothing at all, so the clone stays invisible for its first ~0.2s;
+#   p_DigistructToggle 1 until 1.6s, then 0 (effect off).
+# Health decay starts when the effect ends (2.0s): TPS clones live 11.0s
+# (tpstiming) = that 2.0s + nine more 10% ticks. The old values (1 -> 5 over
+# 0.8s, decay from ~1s) read as "fading in too fast / respawning too quickly
+# after a death" side by side.
+SPAWN_IN_SECONDS = 1.6
+SPAWN_IN_RAMP_SECONDS = 1.6
+SPAWN_IN_START = 0.5
+DECAY_START_SECONDS = 2.0
+SPAWN_IN_PARTICLE = ""   # BL2's re-rez cloud was the stand-in before the TPS systems came in
 _spawn_in_done: set[str] = set()
 _spawn_in_started: set[str] = set()
+
+
+def _hide_pawn_now(pawn: UObject) -> None:
+    """Every visible piece off this frame, before the death pipeline runs."""
+    try:
+        pawn.bHidden = True
+    except Exception:
+        pass
+    for comp_name in ("Mesh", "HeadMesh"):
+        try:
+            comp = getattr(pawn, comp_name, None)
+            if comp is not None:
+                comp.SetHidden(True)
+        except Exception:
+            pass
+    try:
+        for comp in pawn.AllComponents:
+            try:
+                comp.SetHidden(True)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _spawn_fx(pawn: UObject, path: str, offset=(0.0, 0.0, 0.0), pitch: int = 0, scale: float = 1.0,
+              base: str = "feet", attach: bool = True, label: str = "", disable=()):
+    """
+    Spawn a particle system on a pawn the way a coordinated effect entry would:
+    at Location + offset, pawn yaw + pitch, scaled, attached. BL2 swaps in the
+    PhysX variant itself when the PhysX level allows (PhysxParticleSystemRef),
+    the same way the game does it, so Part_DigiJack_Spawn_Shock becomes
+    Part_Generator_Shock_Px on machines that run those.
+    """
+    template = _find_object_any(path, "ParticleSystem")
+    if template is None:
+        unrealsdk.logging.info(f"[DoppelgangerImport] fx {label or path}: not found")
+        return None
+    try:
+        effective = template.EffectiveParticleSystemAfterPhysXMutator()
+        if effective is not None and effective != template:
+            unrealsdk.logging.info(f"[DoppelgangerImport] fx {label or path}: PhysX variant {effective.Name}")
+            template = effective
+    except Exception:
+        pass
+    try:
+        base_z = pawn.Location.Z
+        if base == "feet":
+            try:
+                base_z -= float(pawn.CylinderComponent.CollisionHeight)
+            except Exception:
+                base_z -= DIGIJACK_COLLISION_HEIGHT
+        loc = unrealsdk.make_struct("Vector", X=pawn.Location.X + offset[0], Y=pawn.Location.Y + offset[1], Z=base_z + offset[2])
+        rot = unrealsdk.make_struct("Rotator", Pitch=int(pitch), Yaw=int(pawn.Rotation.Yaw), Roll=0)
+        track = RING_COUNTER_CLIMB.get(path.split(".")[-1])
+        if track is not None:
+            attach = False      # the component itself is moved every frame; an attached one could not be
+        comp = pawn.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=template, SpawnLocation=loc, SpawnRotation=rot,
+                                                         AttachToActor=pawn if attach else None)
+        if comp is not None and scale != 1.0:
+            try:
+                comp.SetScale(scale)
+            except Exception:
+                pass
+        if comp is not None and track is not None:
+            now = time.monotonic()
+            _tracked_fx.append({"comp": comp, "x": loc.X, "y": loc.Y, "z0": loc.Z, "t0": now, "dz": track[0], "until": now + track[1]})
+        for emitter_name in disable:
+            try:
+                comp.SetEmitterEnable(EmitterName=emitter_name, bNewEnable=False)
+            except Exception:
+                unrealsdk.logging.error(f"[DoppelgangerImport] fx {label}: SetEmitterEnable({emitter_name}) failed: " + traceback.format_exc())
+        return comp
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] fx {label or path} failed: " + traceback.format_exc())
+        return None
+
+
+def _drive_tracked_fx() -> None:
+    """Walk counter-climbing emitter components (see RING_COUNTER_CLIMB) each frame; drop them when done."""
+    if not _tracked_fx:
+        return
+    now = time.monotonic()
+    for fx in list(_tracked_fx):
+        if now >= fx["until"]:
+            _tracked_fx.remove(fx)
+            continue
+        try:
+            z = fx["z0"] + fx["dz"] * (now - fx["t0"])
+            fx["comp"].SetTranslation(NewTranslation=unrealsdk.make_struct("Vector", X=fx["x"], Y=fx["y"], Z=z))
+        except Exception:
+            _tracked_fx.remove(fx)
+
+
+def _drive_fx_schedule(entry: dict, pawn: UObject, elapsed: float, schedule, key: str, label: str) -> None:
+    """Fire each (system, time, ...) of a schedule once as `elapsed` passes its time."""
+    done = entry.setdefault(key, set())
+    for k, (path, at, offset, pitch, scale, base) in enumerate(schedule):
+        if k in done or elapsed < at:
+            continue
+        done.add(k)
+        _spawn_fx(pawn, path, offset, pitch, scale, base=base, label=f"{label} {path.split('.')[-1]}")
+
+
+def _ensure_burst_material() -> None:
+    """Once per session: the DeRez cube emitters get the neutral-multiply instance (see BURST_CUBE_COLOR)."""
+    global _burst_material_done
+    if _burst_material_done:
+        return
+    _burst_material_done = True
+    try:
+        parent = _find_object_any(BURST_CUBE_MASTER, "Material")
+        modules = [m for m in (_find_object_any(x, "ParticleModuleRequired") for x in BURST_CUBE_MODULES) if m is not None]
+        if parent is None or not modules:
+            unrealsdk.logging.info(f"[DoppelgangerImport] burst material: master={parent} modules={len(modules)} -- left as is")
+            return
+        mic = unrealsdk.construct_object("MaterialInstanceConstant", parent.Outer, "MIC_DigiJackBurstCubes", 0, None)
+        mic.SetParent(NewParent=parent)
+        r, g, b, a = BURST_CUBE_COLOR
+        mic.SetVectorParameterValue(ParameterName="Color_Multiply", Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+        for m in modules:
+            m.Material = mic
+        unrealsdk.logging.info(f"[DoppelgangerImport] burst material: {len(modules)} cube emitter(s) -> {mic} Color_Multiply={BURST_CUBE_COLOR}")
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] burst material setup failed: " + traceback.format_exc())
+
+
+def _play_death_burst(pawn: UObject) -> None:
+    """The TPS death burst at the body's centre, scaled like the de-summon entry, plus the death sound."""
+    _ensure_burst_material()
+    spawned = 0
+    bursts = DEATH_BURST_PARTICLES
+    if not any(_find_object_any(ps, "ParticleSystem") is not None for ps, _ in bursts):
+        bursts = DEATH_BURST_FALLBACK
+    for ps_path, height in bursts:
+        try:
+            offset_z = height - DIGIJACK_COLLISION_HEIGHT   # heights are from the feet; _spawn_fx works from the centre
+            if _spawn_fx(pawn, ps_path, (0.0, 0.0, offset_z), 0, DEATH_BURST_SCALE, base="centre", attach=False, label="death burst") is not None:
+                spawned += 1
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] death burst particle failed: " + traceback.format_exc())
+    if DEATH_SOUND:
+        try:
+            event = _find_object_any(DEATH_SOUND, "AkEvent")
+            if event is not None:
+                pawn.PlayAkEvent(InSoundCue=event)
+        except Exception:
+            unrealsdk.logging.error("[DoppelgangerImport] death sound failed: " + traceback.format_exc())
+    unrealsdk.logging.info(f"[DoppelgangerImport] death burst on {pawn}: {spawned} particle system(s)")
+
+
+def _begin_death(entry: dict, pawn: UObject, now: float) -> None:
+    """
+    A clone dying mid-skill (TPS pacing): burst + dissolve now, body hidden at
+    DEATH_DISSOLVE_SECONDS, actor destroyed and the replacement spawned at
+    DEATH_SECONDS. The pawn is kept alive in between only so the slot timing
+    holds.
+    """
+    entry["derez_until"] = now + DEATH_SECONDS
+    entry["death_start"] = now
+    try:
+        pawn.SetHealth(max(1.0, pawn.GetHealth()))
+    except Exception:
+        pass
+    if DEATH_EFFECT:
+        _apply_coordinated_effect(pawn, DEATH_EFFECT, label="death burst")
+    else:
+        _play_death_burst(pawn)
+
+
+def _begin_derez(entry: dict, pawn: UObject, now: float) -> None:
+    """Start the 1s de-rez: pose held by TPS's Derez definition, material digistructing out, then cleanup."""
+    entry["derez_until"] = now + DEREZ_SECONDS
+    entry["derez_start"] = now
+    try:
+        pawn.SetHealth(max(1.0, pawn.GetHealth()))
+    except Exception:
+        pass
+    _play_special_move(pawn, CLONE_DEREZ_SM, label="clone derez")
+    entry["cfx"] = USE_TPS_EFFECTS and _apply_coordinated_effect(pawn, DESUMMON_EFFECT, label="de-summon effect")
+
+
+def _drive_derez(now: float) -> None:
+    """
+    Material digistruct-out: the slow de-rez (skill end / fallback) at
+    DEREZ_RAMP_SECONDS, the death dissolve at DEATH_DISSOLVE_SECONDS followed
+    by hiding the body outright.
+    """
+    jobs = [(entry, entry["derez_start"], now, DEREZ_RAMP_SECONDS) for entry in _clones if entry.get("derez_start") is not None]
+    jobs += [(entry, entry["death_start"], now, DEATH_DISSOLVE_SECONDS) for entry in _clones
+             if entry.get("death_start") is not None and entry.get("derez_start") is None]
+    real = time.monotonic()
+    jobs += [(d, d["start"], real, DEREZ_RAMP_SECONDS) for d in _ending_derez]
+    for entry, start, clock, ramp in jobs:
+        pawn = _resolve_pawn(entry["path"])
+        if pawn is None:
+            continue
+        if ramp == DEREZ_RAMP_SECONDS and not entry.get("cfx"):
+            _ensure_burst_material()
+            _drive_fx_schedule(entry, pawn, clock - start, DESUMMON_PARTICLES, "desummon_fx", "de-summon")
+        frac = min(1.0, (clock - start) / ramp)
+        amount = 5.0 - (5.0 - DEREZ_RAMP_END) * frac
+        for mat in _holo_materials(pawn, lasers_only=bool(entry.get("cfx")) and ramp == DEREZ_RAMP_SECONDS):
+            try:
+                mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=1.0)
+                mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=amount)
+            except Exception:
+                pass
+        if ramp == DEATH_DISSOLVE_SECONDS and frac >= 1.0 and not entry.get("hidden"):
+            entry["hidden"] = True
+            _hide_pawn_now(pawn)
+
+
+def _drive_idle_chat(now: float) -> None:
+    """TPS's AI plays Anim_DigiJack_IdleChat (Talking_Var1) now and then; interval is a guess for now."""
+    if not USE_SPECIAL_MOVES:
+        return
+    for entry in _clones:
+        if entry.get("derez_start") is not None or entry.get("death_start") is not None or entry["path"] not in _spawn_in_done:
+            continue
+        due = entry.get("chat_due")
+        if due is None:
+            entry["chat_due"] = now + random.uniform(*IDLE_CHAT_INTERVAL)
+            continue
+        if now >= due:
+            entry["chat_due"] = now + random.uniform(*IDLE_CHAT_INTERVAL)
+            pawn = _resolve_pawn(entry["path"])
+            if pawn is not None:
+                _play_special_move(pawn, CLONE_IDLECHAT_SM, label="clone idle chat")
+
+
+_pending_cfx: dict[str, bool] = {}   # pawn path -> summon effect applied (read when the clone entry is made)
+
+
+def _prime_spawn_in(pawn: UObject, lasers_only: bool = False) -> None:
+    """
+    Materials into the start of the spawn-in curve (Toggle on, Enable at
+    SPAWN_IN_START = nothing drawn). Called from the spawn itself so the pawn's
+    first rendered frame is already invisible, not a fully formed clone that
+    the driver only catches a frame later.
+    """
+    r, g, b, a = HOLO_COLOR
+    for mat in _holo_materials(pawn, lasers_only=lasers_only):
+        try:
+            mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=1.0)
+            mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=SPAWN_IN_START)
+            mat.SetVectorParameterValue(ParameterName="p_DigiStructColor", Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+        except Exception:
+            pass
+
+
+def _effect_off(mats) -> None:
+    """Digistruct effect off on these instances: the resting hologram state."""
+    for mat in mats:
+        try:
+            mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=0.0)
+            mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=0.0)
+            _holo_initialised.discard(mat._path_name())
+        except Exception:
+            pass
 
 
 def _drive_spawn_in(now: float) -> None:
@@ -1124,41 +1730,82 @@ def _drive_spawn_in(now: float) -> None:
         pawn = _resolve_pawn(path)
         if pawn is None:
             continue
-        age = now - entry.get("spawned", now)
-        mats = _holo_materials(pawn)
+        if "fx_start" not in entry:
+            try:
+                landed = int(pawn.Physics) != PHYS_FALLING
+            except Exception:
+                landed = True
+            if landed or now - entry.get("spawned", now) >= SUMMON_LAND_TIMEOUT:
+                entry["fx_start"] = now
+                unrealsdk.logging.info(f"[DoppelgangerImport] summon effect start {'(landed)' if landed else '(timeout)'} "
+                                       f"{now - entry.get('spawned', now):.2f}s after spawn: {pawn}")
+            else:
+                continue          # still falling: primed invisible, nothing playing yet
+        age = now - entry["fx_start"]
+        cfx = bool(entry.get("cfx"))
+        # with the TPS effect running, the hand ramp only covers the lasers
+        hand = _holo_materials(pawn, lasers_only=True) if cfx else _holo_materials(pawn)
         if path not in _spawn_in_started:
             _spawn_in_started.add(path)
-            r, g, b, a = HOLO_COLOR
-            for mat in mats:
-                try:
-                    mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=1.0)
-                    mat.SetVectorParameterValue(ParameterName="p_DigiStructColor", Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
-                except Exception:
-                    pass
-            if SPAWN_IN_PARTICLE:
-                try:
-                    template = unrealsdk.find_object("ParticleSystem", SPAWN_IN_PARTICLE)
-                    pawn.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=template, SpawnLocation=pawn.Location)
-                except Exception:
-                    pass  # cosmetic; the material effect is the point
-        if age < SPAWN_IN_SECONDS:
-            amount = 1.0 + 4.0 * min(1.0, age / SPAWN_IN_RAMP_SECONDS)
-            for mat in mats:
+            if not cfx:
+                _prime_spawn_in(pawn)
+                if SPAWN_IN_PARTICLE:
+                    try:
+                        template = unrealsdk.find_object("ParticleSystem", SPAWN_IN_PARTICLE)
+                        pawn.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=template, SpawnLocation=pawn.Location)
+                    except Exception:
+                        pass  # cosmetic; the material effect is the point
+        if not cfx:
+            _drive_fx_schedule(entry, pawn, age, SUMMON_PARTICLES, "summon_fx", "summon")
+        if cfx and _DEBUG_CFX and age >= 1.0 and not entry.get("mid_logged"):
+            entry["mid_logged"] = True
+            _log_material_state(pawn, f"mid-summon (t={age:.2f})")
+        if age < SPAWN_IN_RAMP_SECONDS:
+            amount = SPAWN_IN_START + (5.0 - SPAWN_IN_START) * min(1.0, age / SPAWN_IN_RAMP_SECONDS)
+            for mat in hand:
                 try:
                     mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=amount)
                 except Exception:
                     pass
             continue
-        # done: effect off, hand the materials to the hologram driver (which
-        # re-initialises them because their keys are cleared here)
-        for mat in mats:
-            try:
-                mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=0.0)
-                mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=0.0)
-                _holo_initialised.discard(mat._path_name())
-            except Exception:
-                pass
+        # ramp finished: the hand-driven instances rest now; the coordinated
+        # effect (if any) is still finishing on the body, so the final
+        # re-assert on EVERY instance waits until it has ended and restored.
+        if not entry.get("hand_done"):
+            entry["hand_done"] = True
+            _effect_off(hand)
+        if age < (SUMMON_EFFECT_SECONDS + 0.1 if cfx else SPAWN_IN_SECONDS):
+            continue
+        if cfx and _DEBUG_CFX:
+            _log_material_state(pawn, f"end of summon effect (t={age:.2f}, before re-assert)")
+        _effect_off(_holo_materials(pawn))
         _spawn_in_done.add(path)
+
+
+_DEBUG_CFX = True
+
+
+def _log_material_state(pawn: UObject, label: str) -> None:
+    """One line: Toggle/Enable as the body instance reports them (coordinator behaviour check)."""
+    try:
+        mats = _holo_materials(pawn)
+        bits = []
+        for mat in mats[:2]:
+            vals = []
+            for pname in ("p_DigistructToggle", "p_DigiStructEnable"):
+                try:
+                    ok, val = mat.GetScalarParameterValue(ParameterName=pname, OutValue=0.0)
+                    vals.append(f"{val:.2f}" if ok else "-")
+                except Exception:
+                    vals.append("?")
+            bits.append(f"{mat.Name}: T={vals[0]} E={vals[1]}")
+        try:
+            current = pawn.Mesh.GetMaterial(0)
+        except Exception:
+            current = None
+        unrealsdk.logging.info(f"[DoppelgangerImport] materials {label}: {'; '.join(bits)}; Mesh[0]={current}")
+    except Exception:
+        pass
 
 
 _TEXTURE_PARAMS = ("p_Diffuse", "p_Normal", "p_Masks")
@@ -1587,6 +2234,10 @@ def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject 
     # controller's does.
     view_rot = _pc.Rotation if _pc.Rotation is not None else player.Rotation
     (forward_x, forward_y), (right_x, right_y) = _forward_right(view_rot.Yaw)
+    # Face the way the player is LOOKING. player.Rotation is the pawn's body
+    # yaw, which lags the view -- clones spawned after turning came out
+    # facing sideways (user report).
+    spawn_rot = unrealsdk.make_struct("Rotator", Pitch=0, Yaw=int(view_rot.Yaw), Roll=0)
     unrealsdk.logging.info(
         f"[DoppelgangerImport] spawn rotation: controller_yaw={view_rot.Yaw}, "
         f"pawn_yaw={player.Rotation.Yaw}, side={side}"
@@ -1709,7 +2360,7 @@ def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject 
     # needed) for the sideways-offset spawn point tried earlier.
     spawner = reference_pawn if reference_pawn is not None else player
     try:
-        new_pawn = spawner.Spawn(turret_class, None, "None", spawn_loc, player.Rotation, template, True)
+        new_pawn = spawner.Spawn(turret_class, None, "None", spawn_loc, spawn_rot, template, True)
     except Exception:
         unrealsdk.logging.error(f"[DoppelgangerImport] Spawn() failed:\n{traceback.format_exc()}")
         return None
@@ -1753,14 +2404,14 @@ def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject 
         except Exception:
             unrealsdk.logging.error("[DoppelgangerImport] destroying the high spawn failed: " + traceback.format_exc())
         try:
-            respawned = spawner.Spawn(turret_class, None, "None", corrected, player.Rotation, template, True)
+            respawned = spawner.Spawn(turret_class, None, "None", corrected, spawn_rot, template, True)
         except Exception:
             unrealsdk.logging.error(f"[DoppelgangerImport] corrected Spawn() failed:\n{traceback.format_exc()}")
             respawned = None
         if respawned is None:
             unrealsdk.logging.info("[DoppelgangerImport] corrected Spawn() returned None -- spawning at the original spot")
             try:
-                respawned = spawner.Spawn(turret_class, None, "None", spawn_loc, player.Rotation, template, True)
+                respawned = spawner.Spawn(turret_class, None, "None", spawn_loc, spawn_rot, template, True)
             except Exception:
                 respawned = None
             if respawned is None:
@@ -2096,6 +2747,13 @@ def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject 
 
     if not SKIP_VISUALS:
         _apply_digijack_materials(new_pawn)
+        # Materials into the invisible start of the curve before the first
+        # frame. Body/head only when hand-driven: under the coordinated effect
+        # the coordinator owns them (and would restore our primed values when
+        # it ends); the lasers are always ours.
+        cfx_ok = USE_TPS_EFFECTS and _apply_coordinated_effect(new_pawn, SUMMON_EFFECT, label="summon effect")
+        _prime_spawn_in(new_pawn, lasers_only=cfx_ok)
+        _pending_cfx[_pawn_path(new_pawn) or ""] = cfx_ok
 
     # Drop it AGAIN now that every init step has run: the early _drop_pawn()
     # logs 12 -> 2, but controller/PostSpawn/attach work after it can put the
@@ -2103,6 +2761,15 @@ def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject 
     # instead of falling -- invisible at the old +10 spawn, obvious at TPS's
     # +81 ("gravity is slow again").
     _drop_pawn(new_pawn)
+
+    # TPS's spawn special move (DigiJack_Summon: the Idle sequence at 1.75x,
+    # 0.8s, on the SpecialMoveBlend node) -- the pose a clone holds while it
+    # digistructs in; the material ramp runs alongside from _drive_spawn_in.
+    # When Deathtrap's AI spawn action has been retargeted to it, the AI plays
+    # it itself a few frames in (as TPS's AI does) and a direct Play here would
+    # only be restarted by that.
+    if not SKIP_VISUALS and not _retarget_deathtrap_ai_anims():
+        _play_special_move(new_pawn, CLONE_SUMMON_SM, label="clone summon")
 
     # The head now comes from the archetype (Pawn_DeathTrap.HeadMesh), so
     # report what the engine actually instanced -- every field that could make
@@ -3733,16 +4400,32 @@ def _retire_native(skill: UObject, native: UObject) -> None:
         unrealsdk.logging.error(f"[DoppelgangerImport] RemoveInstanceData('DeathTrap') failed:\n{traceback.format_exc()}")
 
 
+_ending_derez: list[dict] = []     # clones fading out on skill end: {"path", "start"} (real time)
+_pending_not_before: dict[str, float] = {}
+
+
 def _queue_cleanup_all(reason: str) -> None:
     """
     Hand every tracked clone to the deferred queue instead of destroying it now.
     See _pending_cleanup for why this cannot happen inline on skill end.
+    Standing clones get TPS's de-rez first (Anim_DigiJack_Derez + the material
+    digistructing out) and are destroyed DEREZ_SECONDS later; a clone already
+    mid-death keeps its own timer.
     """
     if not _clones:
         return
     unrealsdk.logging.info(f"[DoppelgangerImport] queueing {len(_clones)} clone(s) for cleanup: {reason}")
+    now = time.monotonic()
     for entry in list(_clones):
-        _pending_cleanup.append(entry["path"])
+        path = entry["path"]
+        _pending_cleanup.append(path)
+        if entry.get("derez_until") is None:
+            pawn = _resolve_pawn(path)
+            if pawn is not None:
+                _play_special_move(pawn, CLONE_DEREZ_SM, label="clone derez (skill end)")
+                cfx = USE_TPS_EFFECTS and _apply_coordinated_effect(pawn, DESUMMON_EFFECT, label="de-summon effect")
+                _ending_derez.append({"path": path, "start": now, "cfx": cfx})
+            _pending_not_before[path] = now + DEREZ_SECONDS
     _clones.clear()
 
 
@@ -3753,13 +4436,21 @@ def _drain_pending_cleanup() -> None:
     # One pawn per tick. Destroying two actors in the same frame is what every
     # crash so far has landed immediately after; staggering costs nothing and
     # removes a whole class of ordering problems inside the engine.
-    pending = [_pending_cleanup.pop(0)]
+    now = time.monotonic()
+    ready = [q for q in _pending_cleanup if _pending_not_before.get(q, 0.0) <= now]
+    if not ready:
+        return
+    pending = [ready[0]]
+    _pending_cleanup.remove(ready[0])
+    _pending_not_before.pop(ready[0], None)
+    _ending_derez[:] = [d for d in _ending_derez if d["path"] != ready[0]]
     drained_last = not _pending_cleanup
     for path in pending:
         pawn = _resolve_pawn(path)
         if pawn is None:
             continue
         try:
+            _hide_pawn_now(pawn)
             _cleanup_pawn(pawn)
         except Exception:
             unrealsdk.logging.error(f"[DoppelgangerImport] deferred cleanup failed:\n{traceback.format_exc()}")
@@ -4214,26 +4905,52 @@ def _tick_lifecycle() -> None:
             _clones.remove(entry)
             continue
         try:
+            # De-rezzing: hold it alive and still until the body goes (TPS: 1.0s).
+            if entry.get("derez_until") is not None:
+                if now >= entry["derez_until"]:
+                    unrealsdk.logging.info(f"[DoppelgangerImport] clone de-rezzed (side={entry['side']}) -- cleaning up {pawn}")
+                    _hide_pawn_now(pawn)      # TPS destroys the actor outright; no lingering body
+                    _cleanup_pawn(pawn)
+                    _clones.remove(entry)
+                else:
+                    try:
+                        if pawn.GetHealth() <= 0:
+                            pawn.SetHealth(1.0)
+                    except Exception:
+                        pass
+                continue
             reason = None
             health = pawn.GetHealth()
             if health <= 0:
                 reason = "died"
             elif _distance(_pc.Pawn.Location, pawn.Location) > LEASH_DISTANCE:
                 reason = "leashed"
-            elif should_decay and now - entry.get("spawned", now) >= SPAWN_IN_SECONDS:
-                # TPS clones digistruct in for ~1s before their health starts
-                # to tick; ours were decaying from frame one.
-                new_health = health - pawn.GetMaxHealth() * HP_DECAY_PERCENT_PER_SEC * decay_seconds
-                if new_health <= 0:
-                    reason = "decayed"
-                else:
-                    pawn.SetHealth(new_health)
+            else:
+                # Per-clone tick clock: the first 10% tick lands
+                # DECAY_START_SECONDS after the spawn (the summon effect's
+                # end), then one every HEALTH_DECAY_INTERVAL, so a clone lives
+                # exactly TPS's 11.0s (2.0 + 9 x 1.0) whatever phase the shared
+                # lifecycle clock is in. The shared should_decay clock put the
+                # first tick anywhere in [1, 2)s and ours died at 10s. Several
+                # ticks are charged at once if game time jumped (Commander).
+                due = entry.setdefault("next_decay", entry.get("spawned", now) + DECAY_START_SECONDS)
+                ticks = 0
+                while now >= due and ticks < 10:
+                    ticks += 1
+                    due += HEALTH_DECAY_INTERVAL
+                if ticks:
+                    entry["next_decay"] = due
+                    max_health = pawn.GetMaxHealth()
+                    new_health = health - max_health * HP_DECAY_PERCENT_PER_SEC * HEALTH_DECAY_INTERVAL * ticks
+                    if new_health <= max_health * 0.001:   # ten 10% ticks land on 0 give or take float error
+                        reason = "decayed"
+                    else:
+                        pawn.SetHealth(new_health)
             if reason is not None:
                 unrealsdk.logging.info(
-                    f"[DoppelgangerImport] clone {reason} (side={entry['side']}) -- cleaning up {pawn}"
+                    f"[DoppelgangerImport] clone {reason} (side={entry['side']}) -- death burst on {pawn}"
                 )
-                _cleanup_pawn(pawn)
-                _clones.remove(entry)
+                _begin_death(entry, pawn, now)
         except Exception:
             unrealsdk.logging.error(f"[DoppelgangerImport] clone upkeep failed, dropping it:\n{traceback.format_exc()}")
             if entry in _clones:
@@ -4296,7 +5013,7 @@ def _tick_lifecycle() -> None:
         if new_pawn is not None:
             path = _pawn_path(new_pawn)
             if path is not None:
-                _clones.append({"path": path, "side": side, "spawned": now})
+                _clones.append({"path": path, "side": side, "spawned": now, "cfx": _pending_cfx.pop(path, False)})
 
     _phase("duration")
     _drive_duration()

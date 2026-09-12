@@ -828,3 +828,335 @@ def _tpsplace_command(line: str, cmd_len: int) -> None:
 
 
 add_command("tpsplace", _tpsplace_command)
+
+
+# ---------------------------------------------------------------- timing probe
+# `tpstiming`: cast the skill, let the clones die (or shoot one), let it run
+# out. Logs, on the game clock, every lifecycle event per clone slot:
+# APPEAR after cast, DEAD (health 0), GONE (slot cleared), RESPAWN, plus the
+# player's special move (the 1st-person summon anim) start/stop.
+_timing = {"active": False, "t0": None, "slots": {}, "next": 0.0, "sm": None}
+
+
+def _timing_now(pc):
+    try:
+        return float(pc.WorldInfo.TimeSeconds)
+    except Exception:
+        return _time.monotonic()
+
+
+def _timing_started(obj, args, ret, func):
+    if "Default__" in _path(obj):
+        return None
+    st = _timing
+    if not st["active"]:
+        return None
+    try:
+        pc = obj.MyWillowPC
+    except Exception:
+        pc = None
+    st["t0"] = _timing_now(pc) if pc is not None else _time.monotonic()
+    st["slots"] = {}
+    _log("SKILL START t=0.000")
+    return None
+
+
+def _timing_ended(obj, args, ret, func):
+    if "Default__" in _path(obj) or not _timing["active"] or _timing["t0"] is None:
+        return None
+    try:
+        pc = obj.MyWillowPC
+    except Exception:
+        pc = None
+    _log(f"SKILL END t={_timing_now(pc) - _timing['t0']:.3f}")
+    return None
+
+
+def _timing_tick(obj, args, ret, func):
+    st = _timing
+    if not st["active"] or st["t0"] is None:
+        return
+    pc = obj
+    t = _timing_now(pc) - st["t0"]
+    # player's special move (summon anim)
+    try:
+        sm = pc.Pawn.SpecialMoveComponent.CurrentSpecialMove if pc.Pawn is not None else None
+        smp = _path(sm) if sm is not None else None
+    except Exception:
+        smp = "?"
+    if smp != st["sm"]:
+        _log(f"t={t:6.3f} player special move -> {smp}")
+        st["sm"] = smp
+    for label, pawn in _fall_find_clones():
+        slot = st["slots"].setdefault(label, {"path": None, "dead": False})
+        path = _path(pawn) if pawn is not None else None
+        if path != slot["path"]:
+            if slot["path"] is not None and path is None:
+                _log(f"t={t:6.3f} {label} GONE ({slot['path']})")
+            elif path is not None:
+                try:
+                    hp = f"{pawn.GetHealth():.0f}/{pawn.GetMaxHealth():.0f} z={pawn.Location.Z:.0f} phys={int(pawn.Physics)}"
+                except Exception:
+                    hp = "?"
+                _log(f"t={t:6.3f} {label} {'RESPAWN' if slot['path'] is not None else 'APPEAR'} {path} {hp}")
+            slot["path"] = path; slot["dead"] = False
+        if pawn is not None and not slot["dead"]:
+            try:
+                if pawn.GetHealth() <= 0.0 or pawn.bIsDead:
+                    slot["dead"] = True
+                    _log(f"t={t:6.3f} {label} DEAD ({path})")
+            except Exception:
+                pass
+
+
+def _tpstiming_command(line: str, cmd_len: int) -> None:
+    _stamp("tpstiming", line)
+    on = (line[cmd_len:].strip().lower() != "off")
+    st = _timing
+    if on and not st["active"]:
+        unrealsdk.hooks.add_hook("WillowGame.OzDoppelgangingActionSkill:OnActionSkillStarted", unrealsdk.hooks.Type.POST, "tpstiming_start", _timing_started)
+        unrealsdk.hooks.add_hook("WillowGame.OzDoppelgangingActionSkill:OnActionSkillEnded", unrealsdk.hooks.Type.PRE, "tpstiming_end", _timing_ended)
+        unrealsdk.hooks.add_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "tpstiming_tick", _timing_tick)
+        st.update({"active": True, "t0": None, "slots": {}, "sm": None})
+        _log("tpstiming: armed -- cast, shoot a clone, let it run out; `tpstiming off` to stop")
+    elif not on and st["active"]:
+        for fn, typ, name in (("WillowGame.OzDoppelgangingActionSkill:OnActionSkillStarted", unrealsdk.hooks.Type.POST, "tpstiming_start"),
+                              ("WillowGame.OzDoppelgangingActionSkill:OnActionSkillEnded", unrealsdk.hooks.Type.PRE, "tpstiming_end"),
+                              ("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "tpstiming_tick")):
+            try:
+                unrealsdk.hooks.remove_hook(fn, typ, name)
+            except Exception:
+                pass
+        st["active"] = False
+        _log("tpstiming: off")
+
+
+add_command("tpstiming", _tpstiming_command)
+
+
+# ---------------------------------------------------------------- particle / material probes (A/B with BL2's doppelfx / doppelmatval)
+# `tpsfx <ParticleSystem path> [distance=300] [height above feet=0] [scale=1] [pitch=0]`
+# spawns a system in front of the player exactly like BL2's doppelfx, so the
+# same asset can be photographed in both games at the same spot and moment.
+import math as _math2
+
+
+def _tpsfx_command(line: str, cmd_len: int) -> None:
+    _stamp("tpsfx", line)
+    args = line[cmd_len:].split()
+    if not args:
+        _log("usage: tpsfx <ParticleSystem path> [distance=300] [height above feet=0] [scale=1] [pitch=0]")
+        return
+    path = args[0]
+    dist = float(args[1]) if len(args) > 1 else 300.0
+    height = float(args[2]) if len(args) > 2 else 0.0
+    scale = float(args[3]) if len(args) > 3 else 1.0
+    pitch = int(args[4]) if len(args) > 4 else 0
+    template = _find_any(path)
+    if template is None:
+        _log(f"tpsfx: {path} not found")
+        return
+    try:
+        pc = [c for c in unrealsdk.find_all("WillowPlayerController") if "Default__" not in _path(c)][0]
+        pawn = pc.Pawn
+        try:
+            eff = template.EffectiveParticleSystemAfterPhysXMutator()
+            if eff is not None and eff != template:
+                _log(f"tpsfx: PhysX variant in use: {eff}")
+                template = eff
+        except Exception:
+            pass
+        yaw = pc.Rotation.Yaw / 65535.0 * _math2.tau
+        feet = pawn.Location.Z - float(pawn.CylinderComponent.CollisionHeight)
+        loc = unrealsdk.make_struct("Vector", X=pawn.Location.X + _math2.cos(yaw) * dist, Y=pawn.Location.Y + _math2.sin(yaw) * dist, Z=feet + height)
+        rot = unrealsdk.make_struct("Rotator", Pitch=pitch, Yaw=int(pc.Rotation.Yaw), Roll=0)
+        comp = pawn.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=template, SpawnLocation=loc, SpawnRotation=rot)
+        if comp is not None and scale != 1.0:
+            comp.SetScale(scale)
+        try:
+            _log(f"tpsfx: LOD in use = {comp.GetLODLevel()} (LODMethod={template.LODMethod}, LODDistances={list(template.LODDistances)})")
+        except Exception:
+            pass
+        _log(f"tpsfx: spawned {path} at ({loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}) height={height:.0f} scale={scale} pitch={pitch} -> {comp}")
+    except Exception as e:  # noqa: BLE001
+        _log(f"tpsfx: spawn failed {e!r}")
+
+
+add_command("tpsfx", _tpsfx_command)
+
+
+# `tpsmatval <material or instance path> <param> [param ...]`: the values the
+# engine actually resolves for those parameters (vector, scalar and texture are
+# all tried), including a Material's compiled defaults, which the stripped
+# expression list cannot show.
+def _matval(obj, pname):
+    out = []
+    try:
+        ok, val = obj.GetVectorParameterValue(ParameterName=pname, OutValue=unrealsdk.make_struct("LinearColor"))
+        if ok:
+            out.append(f"vector=({val.R:.3f}, {val.G:.3f}, {val.B:.3f}, {val.A:.3f})")
+    except Exception as e:  # noqa: BLE001
+        out.append(f"vector? {e!r}"[:60])
+    try:
+        ok, val = obj.GetScalarParameterValue(ParameterName=pname, OutValue=0.0)
+        if ok:
+            out.append(f"scalar={val:.4f}")
+    except Exception:
+        pass
+    try:
+        ok, val = obj.GetTextureParameterValue(ParameterName=pname, OutValue=None)
+        if ok:
+            out.append(f"texture={val}")
+    except Exception:
+        pass
+    return ", ".join(out) if out else "(not a parameter of this material)"
+
+
+def _tpsmatval_command(line: str, cmd_len: int) -> None:
+    _stamp("tpsmatval", line)
+    args = line[cmd_len:].split()
+    if len(args) < 2:
+        _log("usage: tpsmatval <material path> <param> [param ...]")
+        return
+    obj = _find_any(args[0])
+    if obj is None:
+        _log(f"tpsmatval: {args[0]} not found")
+        return
+    _log(f"{_path(obj)} [{obj.Class.Name}]")
+    for pname in args[1:]:
+        _log(f"   {pname}: {_matval(obj, pname)}")
+
+
+add_command("tpsmatval", _tpsmatval_command)
+
+
+# ---------------------------------------------------------------- burst asset dump (every property, engine view)
+_BURST_OBJECTS = (
+    "Quince_FX.Particles.PS_DigiJacks_DeRez",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleSpriteEmitter_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleSpriteEmitter_3.ParticleLODLevel_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleTypeDataMesh_0",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSize_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSizeMultiplyLife_4",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSizeMultiplyLife_4.DistributionVectorConstantCurve_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleMeshRotation_0",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleLifetime_3",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleColorOverLife_2",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSpawn_13",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleSpriteEmitter_4",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_4",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSize_4",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleVelocity_0",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSizeMultiplyVelocity_0",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleSpriteEmitter_2",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_2",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleColor_0",
+    "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleSize_2",
+)
+
+
+def _tpsdumpburst_command(line: str, cmd_len: int) -> None:
+    _stamp("tpsdumpburst", line)
+    for path in _BURST_OBJECTS:
+        obj = _find_any(path)
+        _dump_properties(obj, path)
+
+
+add_command("tpsdumpburst", _tpsdumpburst_command)
+
+
+# ---------------------------------------------------------------- ring watch (tpsring)
+# `tpsring [seconds]`: after the next summon, every 0.05s log where the teleport
+# cylinder's particle component is (component transform, its bounds' centre =
+# where the ring itself is) relative to the first clone's feet, plus the
+# component's rotation/scale as the game set them -- identical output in TPS
+# and BL2 so the two can be laid side by side.
+_ringwatch = {"until": 0.0, "hooked": False, "t0": None, "seen": {}, "next": 0.0}
+_RING_TEMPLATE = "EmergencyTeleportOutpostRespawn_Part"
+
+
+def _ringwatch_clones():
+    return [(l, c) for l, c in _fall_find_clones() if c is not None]
+
+
+def _ringwatch_tick(obj, args, ret, func):
+    now = _time.monotonic()
+    st = _ringwatch
+    if now >= st["until"]:
+        try:
+            unrealsdk.hooks.remove_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "tpsring")
+        except Exception:
+            pass
+        st["hooked"] = False
+        _log("tpsring: done")
+        return
+    if now < st["next"]:
+        return
+    st["next"] = now + 0.05
+    clones = _ringwatch_clones()
+    comps = []
+    try:
+        for c in unrealsdk.find_all("ParticleSystemComponent"):
+            try:
+                tpl = c.Template
+                if tpl is not None and tpl.Name == _RING_TEMPLATE and c.bIsActive:
+                    comps.append(c)
+            except Exception:
+                pass
+    except Exception as e:  # noqa: BLE001
+        _log(f"tpsring: find_all failed {e!r}")
+        return
+    if not comps:
+        return
+    if st["t0"] is None:
+        st["t0"] = now
+    t = now - st["t0"]
+    feet = None
+    if clones:
+        try:
+            pawn = clones[0][1]
+            feet = pawn.Location.Z - float(pawn.CylinderComponent.CollisionHeight)
+        except Exception:
+            feet = None
+    for c in comps:
+        key = _path(c)
+        try:
+            tr, rot, sc = c.Translation, c.Rotation, c.Scale
+            b = c.Bounds
+            owner = c.Owner
+            base = getattr(c, "AttachedToActor", None)
+        except Exception as e:  # noqa: BLE001
+            _log(f"t={t:5.2f} {key}: read failed {e!r}")
+            continue
+        rel = (lambda z: f"{z - feet:+.0f}" if feet is not None else f"{z:.0f}")
+        if key not in st["seen"]:
+            st["seen"][key] = now
+            try:
+                sc3 = c.Scale3D
+                sc3s = f"({sc3.X:.2f},{sc3.Y:.2f},{sc3.Z:.2f})"
+            except Exception:
+                sc3s = "?"
+            _log(f"NEW ring comp {key}: owner={owner} attached={base} Translation.Z={rel(tr.Z)} (vs clone feet) "
+                 f"Rotation=({rot.Pitch},{rot.Yaw},{rot.Roll}) Scale={sc:.2f} Scale3D={sc3s} AbsoluteTranslation={getattr(c, 'AbsoluteTranslation', '?')} "
+                 f"AbsoluteRotation={getattr(c, 'AbsoluteRotation', '?')}")
+        _log(f"t={t:5.2f} ring: comp z={rel(tr.Z)} bounds centre z={rel(b.Origin.Z)} bounds extent z={b.BoxExtent.Z:.0f} "
+             f"(feet {feet if feet is None else round(feet)})")
+
+
+def _ringwatch_command(line: str, cmd_len: int) -> None:
+    _stamp("tpsring", line)
+    seconds = 4.0
+    try:
+        seconds = float(line[cmd_len:].strip() or 4.0)
+    except Exception:
+        pass
+    now = _time.monotonic()
+    _ringwatch.update({"until": now + seconds + 30.0, "t0": None, "seen": {}, "next": now})
+    if not _ringwatch["hooked"]:
+        unrealsdk.hooks.add_hook("WillowGame.WillowPlayerController:PlayerTick", unrealsdk.hooks.Type.POST, "tpsring", _ringwatch_tick)
+        _ringwatch["hooked"] = True
+    _log(f"tpsring: waiting for the summon (up to 30s), then sampling the ring for {seconds:.0f}s -- cast now")
+
+
+add_command("tpsring", _ringwatch_command)
