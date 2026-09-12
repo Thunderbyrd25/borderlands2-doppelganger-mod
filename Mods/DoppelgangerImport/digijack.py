@@ -693,6 +693,28 @@ def _find_object_any(path: str, cls: str = "Object"):
     return None
 
 
+SUMMON_GRAPH_NODE = "GD_Doppelganger_Skills.Action.ActionSkill_DeathTrap.BehaviorProviderDefinition_15.Behavior_SpecialMove_10"
+_summon_wiring_checked = False
+
+
+def _check_summon_wiring() -> None:
+    """Log once per session which special move the skill graph's cast node plays (package v9: SpecialMove_Summon)."""
+    global _summon_wiring_checked
+    if _summon_wiring_checked:
+        return
+    _summon_wiring_checked = True
+    try:
+        node = _find_object_any(SUMMON_GRAPH_NODE)
+        current = node.SpecialMove if node is not None else None
+        path = current._path_name() if current is not None else None
+        if path != PLAYER_SUMMON_SM:
+            unrealsdk.logging.warning(f"[DoppelgangerImport] cast node {SUMMON_GRAPH_NODE} plays {path} -- expected {PLAYER_SUMMON_SM} (package older than v9?)")
+        else:
+            unrealsdk.logging.info(f"[DoppelgangerImport] cast animation: graph node -> {path}")
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] cast wiring check failed: " + traceback.format_exc())
+
+
 def _play_special_move(pawn: UObject | None, path: str, rate: float = 1.0, label: str = "") -> float | None:
     """SpecialMoveComponent.Play(TPS definition) on a pawn; returns the duration the engine reports."""
     if not USE_SPECIAL_MOVES or pawn is None:
@@ -1290,13 +1312,15 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     _spawn_in_started.clear()
     _zero_applied.clear()
     _cast_yaw = None
-    # Jack's own summon animation (arms + body, 1.0s). Gaige's native special
-    # move (Summon_Robot) has nothing to play on his animsets; TPS's
-    # SpecialMove_Summon replaces it on the component.
-    try:
-        _play_special_move(_pc.Pawn, PLAYER_SUMMON_SM, label="player summon")
-    except Exception:
-        unrealsdk.logging.error("[DoppelgangerImport] player summon special move failed: " + traceback.format_exc())
+    # Jack's own summon animation (arms + body, 1.0s) is played by the skill's
+    # behaviour graph itself: ActionSkill_DeathTrap.BehaviorProviderDefinition_15
+    # .Behavior_SpecialMove_10 -- the same Behavior_SpecialMove node TPS's
+    # ActionSkill_SummonDigiJack graph uses -- repointed in the package (v9,
+    # upk_set_objref.py) from Gaige's SpecialMove_SummonDeathtrap_Master (anim
+    # 'Summon_Robot', absent from Jack's animsets) to TPS's SpecialMove_Summon.
+    # Playing it from here (PRE hook) was useless: the graph's node ran right
+    # after and replaced it with the silent Gaige one. Just verify the wiring.
+    _check_summon_wiring()
     try:
         _cast_yaw = _pc.Rotation.Yaw if _pc.Rotation is not None else _pc.Pawn.Rotation.Yaw
     except Exception:

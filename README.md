@@ -1470,3 +1470,64 @@ puts everything in place (`status` / `rollback` / `audio` also exist).
   install (no bank objects ever appeared for packages loaded through the SDK or through
   `WillowPlayerPawnDataManager.LoadDataPackage`), and merging Jack's banks into Tulip's
   own pck files (worked, but modified Tulip; `build_jack_audio.py` still builds it).
+
+## Clone combat: first look and port plan (2026-09-12)
+
+Measured from TPS's `Quince_Doppel_Streaming_SF.upk` with `upk_dump_props.py` (prints an
+object's tagged properties, or `--refs` for who references it, `--class` for all of a class).
+
+**How a TPS Digi-Jack is built** -- entirely data, one package `GD_Quince_JackClone` (677
+exports): `PopDef.GD_Pop_DigiJack` (population def, factory
+`PopulationFactoryBalancedAIPawn_1` -> `Balance.PawnBalance_DigiJack`) -> archetype
+`Pawn.Pawn_DigiJack` (WillowAIPawn: `AIClass` -> `Character.CharClass_DigiJack`, `BodyClass`
+-> `Body.BodyClass_DigiJack`, `bSpawnInFixedPosition`, allegiance Player) ->
+`CharClass_DigiJack` (`AIDef` -> `AI.AIDef_DigiJack_BaseAndBadass`, `bIsTurret`,
+`GroundSpeed 0`, health x3.5 / non-weapon damage x3, `PassiveSkills` =
+`Skills.Skill_DigiJack_DamageBonuses`). `AI.AIDef_DigiJack` is a thin tree over the shared
+BaseAndBadass behaviour provider (Priority node "Tree" with three `Action_AnimAttack`
+children, then GoToScriptedDestination / "Plasma Bolt" / Patrol nodes). The attacks are
+`Action_AttackLoop` / `Action_AnimAttack` nodes playing `WillowAnimDefinition`s
+(`Anims.Anim_Clone_L/RWristGunBlast_Start/Loop/End`, `..._ShotGunBlast_Loop`,
+`Anim_DigiJack_BadassBlast`, `Anim_DigiJack_Melee`, `Anim_DigiJack_EnergyThrow_Backup`)
+whose notifies run `Behavior_SpawnProjectile` -> `Projectiles.Projectile_WristLaserBlast`
+(homing: `ProjectileBehavior_FindHomingTarget`, speed 5000, search radius 800, 5 s life,
+explodes with `Explosion.Explosion_Digijack_WristLaser` / `_Bolster1..3` variants) and
+`Behavior_MeleeAttack` -> `Melee.MeleeDef_DigiJack_Melee`. Skill hooks live in `Misc`
+(`Att_Bolster_*`, `Att_Resolute_*`, `Att_Collaborate_*`, `Init_*_Calc`) and `Flags`
+(`FullySpawned`, `Desummon`, `IsBadassDigiJack`, `HasShotgunSkill`, `IsThrowingGrenade`,
+`CanFireUp`). The animations themselves (`Anim_JackClone_NPC.Anim_JackClone`, 32 sequences)
+and `Anims.AnimTree_DigiJack_Holo` are already in our file.
+
+**Portability**: every class the 677 exports use exists in BL2 except seven objects of
+five TPS-only classes: `OzBehavior_GiveEquipmentToAI` x3, `OzBehavior_SetAITarget`,
+`Behavior_Trace`, `OzTargetShieldStateExpressionEvaluator` (all inside
+`AIDef_DigiJack_BaseAndBadass.AIBehaviorProviderDefinition_0`) and
+`OzFlagAttributeValueResolver` (under `Misc.Att_PromoteTheRanks_BadassHealthBonus`). The
+GiveEquipment nodes hand the clone Jack's gun/grenade for skills we do not have yet; they
+can be emptied with `upk_neutralize.py` after the import (their graph links then lead to
+inert nodes) or the behaviours replaced with BL2 equivalents later.
+
+**What we run today**: Gaige's Deathtrap spawn. Our skill graph's
+`Behavior_SpawnFromPopulationSystem_8.PopulationFactoryBalancedAIPawn_0` points at
+`GD_Doppelganger_Balance_SkillActors.DeathTrap.Pawn_Balance_DeathTrap` -> `Pawn_DeathTrap` ->
+`CharClass_DeathTrap` -> `WillowAIDef_DeathTrap`, and `digijack.py` re-skins/re-targets that
+at runtime (mesh swap, wrist-laser attachments, AI special-move retargets, sound silencing,
+physics and health-pool workarounds). Everything Deathtrap-shaped about the clones comes
+from that chain.
+
+**Port plan** (each step testable on its own):
+1. UPK Explorer: import all of `GD_Quince_JackClone` except the four objects already present
+   (AI, Anims, Balance, Body, Character, Death, Explosion, Flags, HitRegions, Melee, Misc,
+   Pawn, PopDef, Projectiles, Skills). Then the usual post-import pass: `upk_stale_refs.py`,
+   name-index check (`upk_fix_aimoffset_names.py` pattern), neutralize the seven TPS-only
+   objects.
+2. `upk_set_objref.py`: repoint `PopulationFactoryBalancedAIPawn_0.PawnBalanceDefinition`
+   from `Pawn_Balance_DeathTrap` to `GD_Quince_JackClone.Balance.PawnBalance_DigiJack` (one
+   4-byte reference, like the melee hold and cast-node fixes). The native spawn then produces
+   a real Digi-Jack pawn with its own class, body, AI and attacks.
+3. `digijack.py`: strip the Deathtrap re-skinning/retargeting that the real archetype makes
+   redundant (keep spawn placement, decay/respawn cadence, dialog binding, effects); the
+   Deathtrap sound-silencing goes away with the Deathtrap AI. Expect the physics/health
+   workarounds to need re-measuring against the new class (`bIsTurret`, PHYS_None).
+4. Skill attributes referenced by the AI (`Att_DigiJack_DamageBonusFromSkills` etc.) read as
+   0 until the skill tree exists -- fine; they are the hook for the skills milestone.
