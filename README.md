@@ -1653,3 +1653,36 @@ player and target, target identity, health, attack events by type), then
 compare time share per animation state, attacks per minute by type,
 engagement distances, target-switch rate, time to first attack and respawn
 cadence between a TPS fight and a BL2 fight.
+
+### AI parity check, TPS vs BL2 (2026-09-13)
+
+`Mods/AITrace` (10 Hz clone sampler, same file in both games) plus
+`aitrace_summary.py`; one fight per game, 16 clones / 140 clone-seconds in
+TPS vs 21 / 133 in BL2:
+
+| measure | TPS | BL2 |
+|---|---|---|
+| idle (no special move) share | 31% | 33% |
+| turning animations share | 16% | 13% |
+| wrist-bolt loop share | 6% | 15% |
+| energy-lob share | 29% | 13% |
+| wrist bolts per clone-minute | 11 | 30 |
+| lobs per clone-minute | 8 | 4 |
+| melee attack starts per clone-minute | 0.4 | 0.9 |
+| target switches per clone-minute | 9.9 | 10.4 |
+| distance to target, median / p90 | 1887 / 3883 | 1245 / 2672 |
+
+The AI definition's NodeList (23 nodes) is identical in both packages: a
+priority node tries the badass blasts, then melee (range <= 256), then the
+two bolt loops (range 256-8000, FULL line of sight required, 3 s valid), and
+falls through to the energy lob (range 512-6000, ARC line of sight, height
+2000) only when the bolts cannot run. The lob-heavier TPS mix is therefore
+cover and verticality (bolts refused for lack of a straight line), not the
+port: the same distance bucket in BL2 still prefers bolts because Liar's Berg
+is open ground. Target switching (the "turns away from the enemy beside it"
+observation) is the shared Targeting_Stationary definition (exposed targets
+weight 2, previous target 0.25) behaving the same in both games. Clone
+lifetime differs only through balance: TPS clones at a high level had 670k
+HP, BL2 level-6 clones lose real health to enemy fire. The only stand-in in
+the AI proper is the TPS-only target-shield-state evaluator, which lives in
+the Skills sequence (OnTakeDamage branch), not in attack selection.
