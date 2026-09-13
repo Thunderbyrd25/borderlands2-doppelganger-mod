@@ -1686,3 +1686,85 @@ lifetime differs only through balance: TPS clones at a high level had 670k
 HP, BL2 level-6 clones lose real health to enemy fire. The only stand-in in
 the AI proper is the TPS-only target-shield-state evaluator, which lives in
 the Skills sequence (OnTakeDamage branch), not in attack selection.
+
+## Skill trees and skills (2026-09-13, in progress)
+
+Roadmap item 3. The three TPS trees now come in as TPS's real objects (v30
+onwards): `Quince_Doppel_Hero/GreaterGood/FreeEnterprise` skill groups, their
+SkillTreeBranchDefinitions, the skills' BehaviorProviderDefinitions and
+attribute definitions, imported with UPK Explorer (null references set to
+None) and then relinked.
+
+### Import pass (once, on top of the combat build v29)
+
+```
+digijack_shadercache.py                           tables to EOF
+upk_fix_none_terminators / upk_fix_archetypes --roots=Quince_Doppel_...
+upk_add_names.py            JackClone JackClone2 ReadiedButNotEquippedWeapons  (BPD tails wanted them)
+upk_fix_bpd_tails.py        (new records: BVAR_Vector fff, BVAR_UnaryMath ii, BVAR_AllPlayers)
+upk_neutralize --retype     13 TPS-only behavior nodes -> WillowGame.Behavior_DebugMessage stubs,
+                            1 -> GearboxFramework.ConstantAttributeValueResolver
+upk_relink_from_source.py   ours tps out --roots=Quince_Doppel_... [--replace]
+                            lockstep walk of every object slot vs the TPS source; fills None,
+                            rewrites stand-ins; plain 4-byte arrays are only treated as object
+                            arrays when named in OBJECT_ARRAYS (Skills, Knowledge, ...)
+upk_set_array_elem.py       SkillTree_Doppelganger.Root -> Branch_Actionskill_Doppelganger;
+                            its Tiers[0].Skills[0] -> GD_Doppelganger_Skills.Action.Skill_DeathTrap
+upk_set_prop --nested       LeanOnMe ExplosionPSTemplate -> a BL2 corrosive impact particle
+```
+
+Result (user-tested v30/v31): all three trees show with the right layout and
+names, Hero Pose and Bolster boost stats, the action skill behaves as before.
+Branch names are upper-cased (v31): BL2 shows every character's tree names in
+caps, TPS used title case.
+
+### Skill icons (v32 - v34)
+
+BL2's SkillDefinition has no `SkillIconTextureName`; it plays the `SkillIcon`
+SwfMovie. TPS's shared icon movie holds 38 images and places none of them, so
+every imported skill showed a blank icon (v30). A BL2 single-icon movie is one
+`DefineBitsLossless2` image + `ExportAssets(name)` + a shape placed on stage
+(`swf_dump.py`), and UE3's GFx loader binds that image at runtime to the object
+in `References[]` **whose name matches the name written in the SWF**. So
+re-pointing Gaige's `SkillIcon-MechroNN` movies at Jack's textures (v33) drew
+nothing: the movie asked for "SkillIcon-MechroNN" and found no such object.
+
+v34 keeps every movie and its own texture untouched and paints Jack's pixels
+into those textures instead (both are 64x64 DXT5, one mip):
+
+```
+upk_clone_exports.py  w1 w2  'UI_Doppelganger_SkillIcons.SkillIcon-Mechro02|SwfMovie|-|SkillIcon-JackExtra1' \
+                             '...|SwfMovie|-|SkillIcon-JackExtra2' \
+                             'UI_Doppelganger_SkillIcons.SkillIcon-Mechro02|Texture2D|SharedSkillIcons_HandsomeJack|SkillIcon-Mechro02' \
+                             'UI_Doppelganger_SkillIcons.SkillIcon-Mechro02|Texture2D|Quince_Doppel_Skills|SkillIcon-Mechro02'
+        (Jack has 38 icons, Gaige 36 spare movies: two more movie+texture pairs, the textures
+         keep the leaf name the SWF asks for, under other outers)
+upk_set_array_elem.py w2 w3  <JackExtraN> References 0 <its cloned texture>
+upk_assign_skill_icons.py w3 w4 SharedSkillIcons_HandsomeJack <36 Mechro movies> <2 JackExtra> --keep-refs
+        (SkillIcon of the 53 skill definitions -> one movie per icon name; prints PAINT lines)
+upk_inline_texture.py v34 <texture> <Jack icon png> --fix --repaint      x38
+        (--repaint re-encodes inline mips too; without it the tool only inlines streamed mips)
+```
+
+The icon PNGs come from umodel exports of TPS's `Quince_Doppel_Streaming_SF`
+(`scratchpad/umodel_icons/.../Texture2D/<icon>.png`). Clone tool gotcha:
+`Table.ensure_name` inserts into the name table and shifts the import/export
+tables, so add every new name before locating export entries.
+
+v34 in game: 36 icons right, the two on the cloned movies (Take Their Freedom,
+You Have My Shield) both showed Company Man, i.e. the texture at
+`UI_Doppelganger_SkillIcons.SkillIcon-Mechro02`. The clones' References pointed
+at their own (differently outered) textures, so the loader does not go through
+References: it binds the name written in the SWF (ExportAssets + the external
+image's export name and `.tga` file name, 4 occurrences) to the texture of
+that name next to the movie, and/or caches the image per name. v35 gives each
+clone its own name everywhere:
+
+```
+digijack_shadercache.py v34 x1                     tables to EOF
+upk_add_names.py       x1 x2 SkillIcon-JackExt1 SkillIcon-JackExt2
+upk_rename_export.py   x2 x3 '<cloned texture>|Texture2D|UI_Doppelganger_SkillIcons|SkillIcon-JackExt1' ...
+                             (textures moved next to the movies, movies renamed to match: Gaige's layout)
+upk_swf_rename_image.py x3 v35 UI_Doppelganger_SkillIcons.SkillIcon-JackExt1 SkillIcon-Mechro02 SkillIcon-JackExt1
+                             (same-length rename inside the zlib'd CFX RawData, export re-emitted at EOF)
+```

@@ -16,7 +16,10 @@ BL2 Texture2D trailer (after the tagged properties):
 The new export data is appended at EOF and the export entry re-pointed in
 place, exactly like the shader-cache refresh; the old data becomes dead bytes.
 
-Usage:  python upk_inline_texture.py <streaming.upk> <texture path> <png> [--fix]
+Usage:  python upk_inline_texture.py <streaming.upk> <texture path> <png> [--fix] [--repaint]
+
+--repaint re-encodes every mip from the PNG, inline ones included (used to paint
+Jack's skill icons into the Gaige icon textures whose names the icon SWFs ask for).
 """
 import os
 import struct
@@ -31,12 +34,12 @@ from upk_import_shadercache import Package  # noqa: E402
 BULKDATA_STORE_IN_SEPARATE_FILE = 0x01
 
 
-def main(path, tex_path, png, fix):
+def main(path, tex_path, png, fix, repaint=False):
     p = Package(path)
     d = p.buf
-    j = p.find_export(tex_path)
-    if j is None:
-        sys.exit(f"{tex_path} is not an export in {path}")
+    # class-filtered lookup: a Gearbox icon SwfMovie and its packed Texture2D share one path
+    from upk_dump_props import Pkg as _Pkg
+    j = _Pkg(path).find(tex_path, "Texture2D") - 1
     e = p.exports[j]
 
     def name(at):
@@ -111,9 +114,10 @@ def main(path, tex_path, png, fix):
 
     img = Image.open(png).convert("RGBA")
     for m in mips:
-        if m["payload"] is not None:
+        if m["payload"] is not None and not repaint:
             print(f"   {m['sx']}x{m['sy']}: inline, kept ({m['sod']} B)")
             continue
+        was = "inline" if m["payload"] is not None else "streamed"
         if dxt is None:
             sys.exit(f"cannot re-encode {fmt}")
         level = img.resize((m["sx"], m["sy"]), Image.LANCZOS) if img.size != (m["sx"], m["sy"]) else img
@@ -121,7 +125,7 @@ def main(path, tex_path, png, fix):
         expect = max(1, m["sx"] // 4) * max(1, m["sy"] // 4) * (8 if dxt == "DXT1" else 16)
         assert len(data) == expect == m["elems"], (len(data), expect, m["elems"])
         m.update({"flags": 0, "sod": len(data), "payload": data})
-        print(f"   {m['sx']}x{m['sy']}: streamed -> re-encoded {dxt} inline ({len(data)} B)")
+        print(f"   {m['sx']}x{m['sy']}: {was} -> re-encoded {dxt} inline ({len(data)} B)")
 
     # rebuild at EOF
     new_off = len(d)
@@ -143,4 +147,4 @@ def main(path, tex_path, png, fix):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2], sys.argv[3], "--fix" in sys.argv)
+    main(sys.argv[1], sys.argv[2], sys.argv[3], "--fix" in sys.argv, "--repaint" in sys.argv)

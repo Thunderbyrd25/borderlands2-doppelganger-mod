@@ -72,11 +72,13 @@ class Pkg:
         cls = self.exports[i - 1][0]
         return self.obj_path(cls).replace("(import)", "") if cls else "Class"
 
-    def find(self, path):
+    def find(self, path, cls=None):
+        """Export index of `path`; `cls` (class leaf name) disambiguates a path shared by two exports
+        (a Gearbox icon SwfMovie and its packed Texture2D carry the same name in the same group)."""
         for j in range(len(self.exports)):
-            if self.obj_path(j + 1) == path:
+            if self.obj_path(j + 1) == path and (cls is None or self.class_of(j + 1).split(".")[-1] == cls):
                 return j + 1
-        raise SystemExit(f"not found: {path}")
+        raise SystemExit(f"not found: {path}" + (f" [{cls}]" if cls else ""))
 
     # ---------------------------------------------------------------- properties
     def dump(self, idx, indent="  "):
