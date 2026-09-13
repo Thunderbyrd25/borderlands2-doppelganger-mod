@@ -469,6 +469,7 @@ NATIVE_SIDE = CLONE_SIDES[0]
 # after every clone in the world is already gone, which is exactly the state
 # the leash used to leave us in.
 NATIVE_PAWN_ARCHETYPE_PATHS = (
+    "GD_Quince_JackClone.Pawn.Pawn_DigiJack",                 # package v10: TPS's real Digi-Jack archetype (the skill's spawn factory points at its balance)
     "GD_Doppelganger_DeathTrap.Character.Pawn_DeathTrap",
     "GD_Tulip_DeathTrap.Character.Pawn_DeathTrap",
 )
@@ -528,10 +529,12 @@ ACTION_SKILL_DURATION_FALLBACK = 40.0
 # That keeps the mod working before, during and after the renames, and the log
 # line doubles as a record of what the file actually contains.
 DEATHTRAP_AICLASS_PATHS = (
+    "GD_Quince_JackClone.Character.CharClass_DigiJack",       # v10: the class the clones actually spawn with (bIsTurret must still be cleared in BL2)
     "GD_Doppelganger_DeathTrap.Character.CharClass_DeathTrap",
     "GD_Tulip_DeathTrap.Character.CharClass_DeathTrap",
 )
 PAWN_BALANCE_PATHS = (
+    "GD_Quince_JackClone.Balance.PawnBalance_DigiJack",         # v10
     "GD_Doppelganger_Balance_SkillActors.DeathTrap.Pawn_Balance_DeathTrap",
     "GD_Tulip_Balance_SkillActors.DeathTrap.Pawn_Balance_DeathTrap",
 )
@@ -695,6 +698,80 @@ def _find_object_any(path: str, cls: str = "Object"):
 
 SUMMON_GRAPH_NODE = "GD_Doppelganger_Skills.Action.ActionSkill_DeathTrap.BehaviorProviderDefinition_15.Behavior_SpecialMove_10"
 _summon_wiring_checked = False
+
+
+def _is_digijack_pawn(pawn) -> bool:
+    try:
+        return pawn is not None and pawn.AIClass is not None and "CharClass_DigiJack" in pawn.AIClass._path_name()
+    except Exception:
+        return False
+
+
+_damage_logged = 0
+
+
+@hook("WillowGame.WillowAIPawn:TakeDamage", Type.PRE)      # WillowAIPawn overrides TakeDamage: a WillowPawn hook never sees a clone
+def _diag_take_damage(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    """Damage diagnostics: what damages a Digi-Jack (first 40 hits per session), so enemy fire is visible in the log."""
+    global _damage_logged
+    if _damage_logged >= 40 or not _is_digijack_pawn(obj):
+        return
+    _damage_logged += 1
+    try:
+        unrealsdk.logging.info(f"[DoppelgangerImport] diag: clone {obj.Name} takes {args.Damage:.1f} from {args.InstigatedBy} "
+                               f"(pawn {args.InstigatedBy.Pawn if args.InstigatedBy is not None else None}); health {obj.GetHealth():.0f}/{obj.GetMaxHealth():.0f}")
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.info(f"[DoppelgangerImport] diag: TakeDamage on {obj} (unreadable: {e!r})")
+
+
+@hook("WillowGame.WillowAIPawn:Died", Type.PRE)
+def _diag_died(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    if not _is_digijack_pawn(obj):
+        return
+    try:
+        unrealsdk.logging.info(f"[DoppelgangerImport] diag: {obj} DIED: killer={args.Killer} type={args.DamageType} "
+                               f"health {obj.GetHealth():.1f}/{obj.GetMaxHealth():.1f} at {_game_now() - (_started_time or 0):.2f}s after cast")
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.info(f"[DoppelgangerImport] diag: Died on {obj} (unreadable: {e!r})")
+
+
+_health_sample_at = 0.0
+
+
+def _diag_sample_health(now: float) -> None:
+    """Every 0.25 s for the first 6 s of a cast: health of the native pawn and every tracked clone."""
+    global _health_sample_at
+    if _started_time is None or now < _health_sample_at:
+        return
+    _health_sample_at = now + (0.25 if now - _started_time < 6.0 else 1.0)     # dense for the first 6 s, then once a second
+    parts = []
+    pawns = []
+    try:
+        if _action_skill is not None and _action_skill.DeathTrap is not None:
+            pawns.append(("native", _action_skill.DeathTrap))
+    except Exception:
+        pass
+    for entry in list(_clones):
+        pawns.append((f"clone{entry['side']:+.0f}", _resolve_pawn(entry["path"])))
+    for label, pawn in pawns:
+        if pawn is None:
+            parts.append(f"{label}=gone")
+            continue
+        try:
+            parts.append(f"{label}={pawn.GetHealth():.0f}/{pawn.GetMaxHealth():.0f} phys={int(pawn.Physics)} dead={bool(pawn.bIsDead) if hasattr(pawn, 'bIsDead') else '?'}")
+        except Exception as e:  # noqa: BLE001
+            parts.append(f"{label}=? ({e!r})")
+    if parts:
+        unrealsdk.logging.info(f"[DoppelgangerImport] diag {now - _started_time:.2f}s: " + "  ".join(parts))
+
+
+def _lap(label: str, t0: float) -> float:
+    """Log a cast-path step that took noticeable wall time (hitch hunting); returns now, so laps chain."""
+    now = time.perf_counter()
+    dt = now - t0
+    if dt >= 0.01:
+        unrealsdk.logging.info(f"[DoppelgangerImport] timing: {label} took {dt * 1000:.0f} ms")
+    return now
 
 
 def _check_summon_wiring() -> None:
@@ -1070,6 +1147,13 @@ CLONE_MASTERED_DISPLAY_NAME = None
 # against ours (tpsclone / doppelclone).
 CLEAR_PLAYER_MASTER = False
 
+# Damage numbers: BL2 shows floating damage for a player's OWN damage and for
+# pets credited to that player through the pawn's PlayerMaster (the owning
+# controller; UpdatePlayerMaster() derives it from Owner, which we never call).
+# TPS's skill sets only PlayerMasterPRI, but BL2's Deathtrap carries both.
+# Test build 2026-09-13: point PlayerMaster at the player controller as well.
+SET_PLAYER_MASTER = True
+
 # Suicide() routes a clone through the engine's real death pipeline -- death
 # animation, death behaviours and death audio. It existed only because nothing
 # else removed the floating nameplate; HIDE_CLONE_NAMEPLATE handles that now,
@@ -1246,23 +1330,28 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     _pc = args.TheController
     _action_skill = obj
     _started_time = _game_now()
+    _t0 = time.perf_counter()
     _bind_jack_dialog()
     _silence_deathtrap_sounds()
     jackbanks.bind(quiet=True)      # events reloaded since the install-time sweep need their RequiredBank again
+    _t = _lap("dialog+banks", _t0)
     try:
         if _pc.Pawn is not None:
             if SKILL_START_SOUND:
                 _play_sound(_pc.Pawn, SKILL_START_SOUND, "skill start", not_replicated=True)
+            _t = _lap("start sound", _t)
             if SKILL_START_LINE_TAG:
                 _trigger_dialog(_pc.Pawn, SKILL_START_LINE_TAG, "skill start line")
     except Exception:
         unrealsdk.logging.error("[DoppelgangerImport] skill start sound/line failed: " + traceback.format_exc())
+    _t = _lap("start sound+line", _t)
 
     # Defensive: OnActionSkillEnded should always have cleared this already,
     # but if a fresh activation somehow starts with a stale clone still
     # tracked, clean it up rather than silently losing the reference and
     # leaking a live pawn in the world.
     _cleanup_all_clones("stale clones left over from a previous activation")
+    _t = _lap("stale clone cleanup", _t)
 
     # Only DeathtrapActionSkill has a DeathTrap slot. Resolve that once here
     # rather than in the per-frame tick hook, which would otherwise eat an
@@ -1276,6 +1365,8 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     # Take over the duration ourselves (see _drive_duration).
     _duration_expired = False
     _skill_duration = None
+    global _end_deadline
+    _end_deadline = None
     try:
         duration = _pc.GetActionSkillDuration()
         if duration is not None and duration > 0:
@@ -1291,6 +1382,7 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
         unrealsdk.logging.info(f"[DoppelgangerImport] SetActionSkillTime() -> ActionSkillTime={_pc.ActionSkillTime}")
     except Exception:
         unrealsdk.logging.info(f"[DoppelgangerImport] SetActionSkillTime() (no args) rejected: {traceback.format_exc(limit=0).strip()}")
+    _t = _lap("duration probe", _t)
 
     unrealsdk.logging.info(
         f"[DoppelgangerImport] skill started: duration={_skill_duration} "
@@ -1299,6 +1391,7 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
 
     if not SKIP_STATE:
         _apply_shared_data()
+    _t = _lap("apply shared data", _t)
 
     global _logged_deferred_time
     _logged_deferred_time = False
@@ -1321,6 +1414,7 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     # Playing it from here (PRE hook) was useless: the graph's node ran right
     # after and replaced it with the silent Gaige one. Just verify the wiring.
     _check_summon_wiring()
+    _lap("skill start handler total", _t0)
     try:
         _cast_yaw = _pc.Rotation.Yaw if _pc.Rotation is not None else _pc.Pawn.Rotation.Yaw
     except Exception:
@@ -1353,6 +1447,7 @@ def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction)
         return
     _active = False
     _action_skill = None
+    _clear_clone_masters("skill ended")     # PRE hook: before the engine's own end handling sees pet pawns
     _restore_shared_data()
     if SKILL_END_SOUND and _pc is not None:
         try:
@@ -1438,6 +1533,8 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         except Exception:
             unrealsdk.logging.error(f"[DoppelgangerImport] drain failed:\n{traceback.format_exc()}")
     # Jack's voice from the first line, not the first cast (cheap: returns at once when bound / throttled).
+    _finish_deferred_end()      # runs even when nothing was queued, so the deferred deactivation cannot get stuck
+    _reap_zombies()
     _bind_jack_dialog(obj)
 
     if obj.Pawn is None:
@@ -1462,6 +1559,8 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
             _cached_collision_values = None
             _dumped_reference_turret = False
             _dumped_health_pool = False
+            _dead_paths.clear()
+            _zombies.clear()
         return
 
     if _DEBUG:
@@ -1475,6 +1574,13 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
 
     if not _active or _pc is None:
         return
+    # hitch hunting: any frame over 150 ms while the skill is active, with what the mod did last
+    try:
+        if args.DeltaTime > 0.15:
+            unrealsdk.logging.info(f"[DoppelgangerImport] timing: frame spike {args.DeltaTime * 1000:.0f} ms, "
+                                   f"{_game_now() - (_started_time or 0):.2f}s after cast, last spawn {(_game_now() - _last_spawn_wall) if _last_spawn_wall else -1:.2f}s ago")
+    except Exception:
+        pass
     # Note: deliberately not checking `obj == _pc` here -- that comparison
     # came back False even for what should be the same WillowPlayerController
     # (see README). Singleplayer only has one real ticking player controller
@@ -1490,6 +1596,11 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
             _drive_tracked_fx()
         except Exception:
             unrealsdk.logging.error("[DoppelgangerImport] _drive_tracked_fx() crashed: " + traceback.format_exc())
+    if _active:
+        try:
+            _diag_sample_health(_game_now())
+        except Exception:
+            pass
     if _active or _ending_derez:
         try:
             if _active:
@@ -1718,6 +1829,7 @@ _spawn_in_started: set[str] = set()
 
 def _hide_pawn_now(pawn: UObject) -> None:
     """Every visible piece off this frame, before the death pipeline runs."""
+    _freeze_ai(pawn, "hide")
     try:
         pawn.bHidden = True
     except Exception:
@@ -1947,6 +2059,114 @@ def _begin_death(entry: dict, pawn: UObject, now: float) -> None:
         _play_death_burst(pawn)
 
 
+def _freeze_ai(pawn: UObject, label: str) -> None:
+    """
+    Deliberately a no-op. Every attempt to stop a retiring clone's AI at skill
+    end crashed BL2 when the clone was mid attack-loop: HoldAIForMatinee, the
+    scripted no-attack flags, and pausing the mesh animation (2026-09-13, four
+    crash runs). BL2's Action_AttackLoop only defines PlayLoopAnim inside its
+    Attack state (TPS added a class-level stub), so anything that makes the
+    action leave that state with a loop callback pending dies with "Failed to
+    find function PlayLoopAnim". The engine's own death pipeline and a plain
+    Destroy() tear the action down safely, so the AI is left running until
+    then; the bolts it would still fire are destroyed at spawn instead
+    (_suppress_retiring_projectiles).
+    """
+    return
+
+
+_dead_paths: set[str] = set()          # every clone ever handed to cleanup this map: its projectiles are dropped for good
+_zombies: dict[str, dict] = {}         # cleaned-up pawns still to be confirmed gone -> escalation state
+
+
+def _watch_zombie(pawn: UObject) -> None:
+    """Destroy() can silently fail on a live pawn (measured 2026-09-13: an invisible clone kept attacking for a minute);
+    confirm the pawn is gone next tick and escalate through the engine's own death path if it is not."""
+    try:
+        path = pawn._path_name()
+    except Exception:
+        return
+    _dead_paths.add(path)
+    _zombies[path] = {"deadline": time.monotonic() + 0.5, "stage": 0}
+
+
+def _reap_zombies() -> None:
+    if not _zombies:
+        return
+    now = time.monotonic()
+    for path, z in list(_zombies.items()):
+        if now < z["deadline"]:
+            continue
+        pawn = _resolve_pawn(path)
+        gone = pawn is None
+        if not gone:
+            try:
+                gone = bool(pawn.bDeleteMe)
+            except Exception:
+                gone = True
+        if gone:
+            if z["stage"]:
+                unrealsdk.logging.info(f"[DoppelgangerImport] zombie {path.split('.')[-1]} confirmed gone after stage {z['stage']}")
+            _zombies.pop(path, None)
+            continue
+        if z["stage"] == 0:
+            alive = False
+            try:
+                alive = pawn.GetHealth() > 0 and pawn.Controller is not None
+            except Exception:
+                alive = False
+            if alive:
+                unrealsdk.logging.info(f"[DoppelgangerImport] zombie {path.split('.')[-1]}: still alive after Destroy() -- killing through the engine")
+                try:
+                    pawn.SetHealth(0.0)
+                except Exception:
+                    unrealsdk.logging.error("[DoppelgangerImport] zombie SetHealth(0) failed: " + traceback.format_exc().splitlines()[-1])
+            z.update(stage=1, deadline=now + 1.0)
+        elif z["stage"] == 1:
+            try:
+                ok = pawn.Destroy()
+                unrealsdk.logging.info(f"[DoppelgangerImport] zombie {path.split('.')[-1]}: second Destroy() -> {ok}")
+            except Exception:
+                unrealsdk.logging.error("[DoppelgangerImport] zombie Destroy() failed: " + traceback.format_exc().splitlines()[-1])
+            z.update(stage=2, deadline=now + 2.0)
+        else:
+            unrealsdk.logging.info(f"[DoppelgangerImport] zombie {path.split('.')[-1]}: giving up; its projectiles stay suppressed")
+            _zombies.pop(path, None)
+
+
+def _retiring_clone_paths() -> set[str]:
+    """Paths of clones that are de-rezzing, dying or already hidden -- their new projectiles are dropped."""
+    paths = {entry["path"] for entry in _clones if entry.get("derez_start") is not None or entry.get("death_start") is not None}
+    paths |= _dead_paths
+    for d in _ending_derez:
+        if d.get("path"):
+            paths.add(d["path"])
+    return paths
+
+
+_suppressed_logged: set[str] = set()
+
+
+@hook("WillowGame.WillowProjectile:PostBeginPlay", Type.POST)
+def _suppress_retiring_projectiles(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    """A retiring clone keeps its attack loop (see _freeze_ai); its bolts and lobs are destroyed as they spawn."""
+    if not _clones and not _ending_derez and not _dead_paths:
+        return
+    try:
+        inst = obj.Instigator
+        if inst is None:
+            return
+        path = inst._path_name()
+        if path not in _retiring_clone_paths():
+            return
+        obj.Destroy()
+        if path not in _suppressed_logged:
+            _suppressed_logged.add(path)
+            unrealsdk.logging.info(f"[DoppelgangerImport] dropped a projectile from retiring clone {inst.Name}")
+    except Exception:
+        pass
+
+
 def _begin_derez(entry: dict, pawn: UObject, now: float) -> None:
     """Start the 1s de-rez: pose held by TPS's Derez definition, material digistructing out, then cleanup."""
     entry["derez_until"] = now + DEREZ_SECONDS
@@ -1956,7 +2176,11 @@ def _begin_derez(entry: dict, pawn: UObject, now: float) -> None:
     except Exception:
         pass
     _stop_sounds(pawn, "de-rez")
-    _play_special_move(pawn, CLONE_DEREZ_SM, label="clone derez")
+    # No de-rez special move: replacing the attack loop's special move on a
+    # PlayerMaster-owned clone crashed BL2 every time ("Failed to find function
+    # PlayLoopAnim in Action_AttackLoop", 5 of 5 runs, 2026-09-13). The clone
+    # keeps animating under the digistruct-out until it is destroyed.
+    _freeze_ai(pawn, "de-rez")      # after the de-rez move starts: the pose it holds is frozen, no more anim notifies
     if DEREZ_SOUND:
         _play_sound(pawn, DEREZ_SOUND, "de-rez")
     entry["cfx"] = USE_TPS_EFFECTS and _apply_coordinated_effect(pawn, DESUMMON_EFFECT, label="de-summon effect")
@@ -2407,7 +2631,8 @@ def _cache_reference_values_if_needed(skill: UObject) -> None:
     # the cached mesh component carries Jack rather than Deathtrap too.
     _apply_digijack_look(c)
     _hide_nameplate(c)
-    _dump_spawn_behaviors()
+    if _DEBUG:
+        _dump_spawn_behaviors()
     if USE_NATIVE_PAWN:
         _reposition_native(c)
     _capture_balance_state(c)
@@ -2466,7 +2691,7 @@ def _cache_reference_values_if_needed(skill: UObject) -> None:
 
     if _cached_max_health is None:
         max_health = c.GetMaxHealth()
-        if max_health > 1000:  # arbitrary threshold well above any Spawn() default, well below native scale
+        if max_health > 0:     # read off the native pawn, so any real value is right (a >1000 guard kept low-level clones from ever being retired)
             _cached_max_health = max_health
             unrealsdk.logging.info(f"[DoppelgangerImport] cached reference max health: {_cached_max_health}")
 
@@ -2554,7 +2779,20 @@ def _dump_physics_state(pawn: UObject, label: str) -> None:
             unrealsdk.logging.info(f"[DoppelgangerImport]   [{label}] {prop_label} -- failed: {e!r}")
 
 
+_last_spawn_wall: float | None = None
+
+
 def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject | None:
+    global _last_spawn_wall
+    t0 = time.perf_counter()
+    try:
+        return _spawn_clone_inner(reference_pawn, side)
+    finally:
+        _last_spawn_wall = _game_now()
+        _lap(f"spawn clone side={side}", t0)
+
+
+def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0) -> UObject | None:
     """
     Custom spawn path for our own second Digi-Jack -- DeathtrapActionSkill
     has no native repeatable spawn function to piggyback on (see module
@@ -2947,6 +3185,7 @@ def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject 
 
     if not SKIP_STATE:
         _apply_balance_state(new_pawn, reference_pawn)
+    _apply_clone_level(new_pawn)        # before the controller / health pool init so the pool scales with it
 
     try:
         new_pawn.AIClass = ai_class
@@ -2963,6 +3202,8 @@ def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0) -> UObject 
     try:
         new_pawn.Owner = player
         new_pawn.PlayerMasterPRI = _pc.PlayerReplicationInfo
+        if SET_PLAYER_MASTER:
+            new_pawn.PlayerMaster = _pc
         if CLEAR_PLAYER_MASTER and not SKIP_STATE:
             new_pawn.PlayerMaster = None
         unrealsdk.logging.info(f"[DoppelgangerImport] set PlayerMasterPRI directly: {new_pawn.PlayerMasterPRI}")
@@ -3282,11 +3523,10 @@ def _cleanup_pawn(clone: UObject) -> None:
             unrealsdk.logging.info("[DoppelgangerImport] controller destroyed")
         except Exception:
             unrealsdk.logging.error("[DoppelgangerImport] destroying controller failed:\n" + traceback.format_exc())
-    try:
-        clone.Controller = None
-        clone.MyWillowMind = None
-    except Exception:
-        pass
+    # The controller is deliberately left in place: Destroy() is refused on
+    # these pawns (returns False, measured 2026-09-13) and the fallback is an
+    # engine death, which needs the mind intact -- SetHealth(0) on a pawn whose
+    # Controller had been nulled was a fatal error.
 
     # Unregister from the player's allegiance tree before destroying. Spawn
     # calls PawnAllegiance.SetParent(player, clone), which puts the clone in
@@ -3327,8 +3567,20 @@ def _cleanup_pawn(clone: UObject) -> None:
 
     unrealsdk.logging.info(f"[DoppelgangerImport] cleaning up second clone: {clone} (bHidden={clone.bHidden})")
     try:
-        clone.Destroy()
-        unrealsdk.logging.info("[DoppelgangerImport] Destroy() called without error")
+        clone.bNoDelete = False
+    except Exception:
+        pass
+    try:
+        _watch_zombie(clone)
+        destroyed = bool(clone.Destroy())
+        unrealsdk.logging.info(f"[DoppelgangerImport] Destroy() -> {destroyed}")
+        if not destroyed:
+            try:
+                if clone.GetHealth() > 0:
+                    clone.SetHealth(0.0)
+                    unrealsdk.logging.info("[DoppelgangerImport] Destroy() refused on a live pawn -- killed through the engine instead")
+            except Exception:
+                unrealsdk.logging.error("[DoppelgangerImport] engine kill after refused Destroy() failed: " + traceback.format_exc().splitlines()[-1])
     except Exception:
         unrealsdk.logging.error(f"[DoppelgangerImport] destroying clone failed:\n{traceback.format_exc()}")
 
@@ -3964,7 +4216,7 @@ def _hide_nameplate(pawn: UObject | None) -> None:
         unrealsdk.logging.error(f"[DoppelgangerImport] bHideInfoOnHud failed:\n{traceback.format_exc()}")
     # If hiding the title also hides the look-at readout, the separate flag
     # for that is in here somewhere -- dump the candidates once.
-    if not _dumped_hud_flags:
+    if _DEBUG and not _dumped_hud_flags:
         _dumped_hud_flags = True
         try:
             # bHideInfoOnHud is set True and the floating tag still shows, so
@@ -4290,6 +4542,36 @@ def _capture_balance_state(pawn: UObject) -> None:
         unrealsdk.logging.error(f"[DoppelgangerImport] reading BalanceDefinitionState failed:\n{traceback.format_exc()}")
     _cached_balance_fields = fields
     unrealsdk.logging.info(f"[DoppelgangerImport] captured BalanceDefinitionState: {fields}")
+
+
+BADASS_LEVEL_BONUS = 1      # Promote the Ranks' badass clones spawn one level above the player in TPS
+
+
+def _player_level() -> int:
+    for fn in (lambda: int(_pc.PlayerReplicationInfo.ExpLevel), lambda: int(_pc.Pawn.GetExpLevel())):
+        try:
+            level = fn()
+            if level > 0:
+                return level
+        except Exception:
+            pass
+    return 1
+
+
+def _apply_clone_level(pawn: UObject, badass: bool = False) -> None:
+    """
+    Level the clone like the population system would: a hand-spawned pawn
+    keeps GameStage/ExpLevel 0, so its nameplate read "00" and its health
+    pool and non-weapon damage scaled as level 0 (2026-09-13). TPS clones
+    match the player's level; badass ones sit one above.
+    """
+    level = _player_level() + (BADASS_LEVEL_BONUS if badass else 0)
+    try:
+        pawn.SetGameStage(NewGameStage=level)
+        pawn.SetExpLevel(NewExpLevel=level)
+        unrealsdk.logging.info(f"[DoppelgangerImport] clone level set to {level}: GetExpLevel()={pawn.GetExpLevel()} GameStage={pawn.GameStage}")
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] setting clone level failed: " + traceback.format_exc().splitlines()[-1])
 
 
 def _apply_balance_state(pawn: UObject, reference_pawn: UObject | None) -> None:
@@ -4822,7 +5104,7 @@ def _queue_cleanup_all(reason: str) -> None:
             pawn = _resolve_pawn(path)
             if pawn is not None:
                 _stop_sounds(pawn, "de-rez")
-                _play_special_move(pawn, CLONE_DEREZ_SM, label="clone derez (skill end)")
+                # no de-rez special move here either -- see _begin_derez
                 if DEREZ_SOUND:
                     _play_sound(pawn, DEREZ_SOUND, "de-rez")
                 cfx = USE_TPS_EFFECTS and _apply_coordinated_effect(pawn, DESUMMON_EFFECT, label="de-summon effect")
@@ -4864,6 +5146,25 @@ def _drain_pending_cleanup() -> None:
         _restore_shared_data()
 
 
+def _clear_clone_masters(reason: str) -> None:
+    """
+    Drop the clones' PlayerMaster BEFORE the engine processes the skill end.
+    PlayerMaster (set at spawn so BL2 shows their damage numbers) makes them
+    pets in the engine's eyes, and its own skill-end handling then yanks a
+    mid-loop Action_AttackLoop out of its state -- the "Failed to find
+    function PlayLoopAnim" crash came back the moment PlayerMaster was set
+    (2026-09-13). PlayerMasterPRI stays for kill credit.
+    """
+    for entry in list(_clones):
+        pawn = _resolve_pawn(entry["path"])
+        if pawn is None:
+            continue
+        try:
+            pawn.PlayerMaster = None
+        except Exception:
+            unrealsdk.logging.error(f"[DoppelgangerImport] {reason}: clearing PlayerMaster failed: " + traceback.format_exc().splitlines()[-1])
+
+
 def _cleanup_all_clones(reason: str) -> None:
     """Retire every clone we own. Used on skill end and on a fresh activation."""
     if not _clones:
@@ -4892,8 +5193,8 @@ def _drive_duration() -> None:
     WillowPlayerController (it showed up in the live member dump), so push the
     remaining time into it every frame and deactivate at zero.
     """
-    global _duration_expired, _set_action_skill_time_failed
-    if _pc is None or _started_time is None or _duration_expired:
+    global _duration_expired, _set_action_skill_time_failed, _end_deadline
+    if _pc is None or _started_time is None:
         return
     duration = _skill_duration if _skill_duration is not None else ACTION_SKILL_DURATION_FALLBACK
     remaining = max(0.0, duration - (_game_now() - _started_time))
@@ -4916,7 +5217,11 @@ def _drive_duration() -> None:
     # last second, when the value finally dipped below 1.0.
     if not _set_action_skill_time_failed:
         try:
-            _pc.ActionSkillTime = min(1.0, max(0.0, (duration - remaining) / duration)) if duration > 0 else 1.0
+            # Capped below 1.0: the engine deactivates the skill itself the frame this
+            # fraction reaches 1.0, which happened with the clones still alive and
+            # mid attack-loop (the PlayLoopAnim crash, 2026-09-13). The skill is
+            # deactivated by _finish_deferred_end once the de-rezzed clones are gone.
+            _pc.ActionSkillTime = min(0.99, max(0.0, (duration - remaining) / duration)) if duration > 0 else 0.99
         except Exception:
             _set_action_skill_time_failed = True
             unrealsdk.logging.error(
@@ -4953,10 +5258,13 @@ def _drive_duration() -> None:
             _hud_tick_failed = True
             unrealsdk.logging.error("[DoppelgangerImport] NotifyHUDOfEnableActionSkill failed: " + traceback.format_exc())
 
-    if remaining <= 0.0:
+    if remaining <= DEREZ_SECONDS + 0.7 and not _duration_expired:     # destroyed ~0.7 s before the engine's own 40 s end
+        # De-rez during the bar's last stretch so the clones are destroyed by the
+        # time it empties; the deferred deactivation then finds no pawns to touch.
         _duration_expired = True
-        unrealsdk.logging.info(f"[DoppelgangerImport] duration of {duration}s elapsed -- ending the action skill")
-        _end_action_skill()
+        unrealsdk.logging.info(f"[DoppelgangerImport] {remaining:.1f}s of {duration}s left -- de-rezzing the clones; the skill deactivates once they are gone")
+        _queue_cleanup_all("skill ending")
+        _end_deadline = time.monotonic() + DEREZ_SECONDS + 2.0
 
 
 # Jack's TPS meter clip (UI_HUD_Qu_JackAAMeter) is a 110-frame timeline that
@@ -5060,6 +5368,27 @@ def _bar_pending_disable() -> None:
             _pc.Pawn.NotifyHUDOfEnableActionSkill(Skill=skill, bEnable=False)
     except Exception:
         unrealsdk.logging.error("[DoppelgangerImport] deferred NotifyHUDOfEnableActionSkill(False) failed: " + traceback.format_exc())
+
+
+_end_deadline: float | None = None      # set at duration expiry: deactivate once the de-rezzed clones are destroyed
+
+
+def _finish_deferred_end() -> None:
+    """
+    Deactivate the skill only after the clones are gone. Calling
+    ServerDeactivateSkill while a clone still runs its attack loop crashed BL2
+    ("Failed to find function PlayLoopAnim", 2026-09-13): the engine's own
+    skill-end handling of PlayerMaster-owned pawns ends their action mid-loop.
+    With the pawns already destroyed there is nothing for it to touch.
+    """
+    global _end_deadline
+    if _end_deadline is None or not _active:
+        return
+    if _pending_cleanup and time.monotonic() < _end_deadline:
+        return
+    _end_deadline = None
+    unrealsdk.logging.info(f"[DoppelgangerImport] clones gone ({len(_pending_cleanup)} still pending) -- deactivating the action skill")
+    _end_action_skill()
 
 
 def _end_action_skill() -> None:
@@ -5238,7 +5567,9 @@ def _tick_lifecycle() -> None:
     # Cache reference values from the native DeathTrap pawn -- must happen
     # before we can build our own custom clone from them.
     _phase("cache reference values")
+    _tc = time.perf_counter()
     _cache_reference_values_if_needed(skill)
+    _lap("cache reference values", _tc)
 
     # Decay and leash are the same rules for every Digi-Jack, native or ours,
     # so settle whether this tick applies decay before touching any of them.
@@ -5262,7 +5593,9 @@ def _tick_lifecycle() -> None:
     # animated and assembled differently from the other. See USE_NATIVE_PAWN.
     if not USE_NATIVE_PAWN and skill.DeathTrap is not None and _cached_max_health is not None:
         unrealsdk.logging.info("[DoppelgangerImport] retiring the native pawn -- running both clones ourselves")
+        _tr = time.perf_counter()
         _retire_native(skill, skill.DeathTrap)
+        _lap("retire native pawn", _tr)
 
     # --- the native pawn ---------------------------------------------------
     # Treated as just another Digi-Jack: it decays and leashes exactly like

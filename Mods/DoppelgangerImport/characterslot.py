@@ -506,6 +506,7 @@ def register_doppelganger_slot() -> None:
         )
         player_class_def.CharacterNameId = name_id_def
 
+
         # WillowPlayerPawnDataManager.LoadedOnDemandPackageNames is a runtime-appendable
         # registry (found via reflection, UClass._properties()) that lets PawnArchetypePath
         # point at a genuinely custom, non-Gaige package without the native async pawn
@@ -899,6 +900,55 @@ def _block_customization_for_doppelganger(
 # save's serialized PlayerClassDefinition object (GD_Doppelganger_Package.Doppelganger)
 # back to a live object -- if WillowGlobals was reset since our last registration, that
 # object may no longer exist in memory.
+_cooldown_pool_done = False
+
+
+def _ensure_cooldown_pool() -> None:
+    """
+    Action-skill cooldown. Gaige's class carries Pool_DeathTrapCoolDown, whose
+    maximum is her Cooldown_DeathTrap attribute (60 s); the copies of those
+    objects in Doppelganger_Startup_SF / GD_Doppelganger_UI still sit under her
+    path with her value, so Jack cooled down for 60 s while the streaming
+    package's own Cooldown_DeathTrap (40 s) only feeds the skill's effect
+    entries (measured 2026-09-13). Our class definition gets its own pool
+    object pointing at the 40 s attribute; Gaige's objects stay untouched.
+    Built lazily from the character-select hooks: constructing it during
+    registration (at import, before the frontend) crashed the launch with
+    "Linker object Package MainGameRefs_SF.MainGameRefs mislinked!".
+    """
+    global _cooldown_pool_done
+    if _cooldown_pool_done:
+        return
+    try:
+        class_def = unrealsdk.find_object("PlayerClassDefinition", f"{_PACKAGE_NAME}.{_PLAYER_CLASS_DEF_NAME}")
+        attr = unrealsdk.find_object("InventoryAttributeDefinition", "GD_Doppelganger_Skills.Action.Cooldown_DeathTrap")
+    except ValueError as e:
+        unrealsdk.logging.info(f"[DoppelgangerImport] cooldown pool: not yet ({e}); will retry")
+        return                          # not resident yet; try again on the next hook
+    try:
+        gaige_pool = class_def.SkillCooldownPoolDefinition
+        if gaige_pool is None:
+            unrealsdk.logging.warning("[DoppelgangerImport] cooldown pool override skipped: class definition has no cooldown pool")
+            _cooldown_pool_done = True
+            return
+        if str(gaige_pool.Name) == "Pool_DigiJackCoolDown":
+            _cooldown_pool_done = True
+            return
+        jack_pool = construct_object("ResourcePoolDefinition", class_def.Outer, "Pool_DigiJackCoolDown", template_obj=gaige_pool)
+        base_max = jack_pool.BaseMaxValue
+        base_max.BaseValueAttribute = attr
+        jack_pool.BaseMaxValue = base_max
+        class_def.SkillCooldownPoolDefinition = jack_pool
+        _cooldown_pool_done = True
+        unrealsdk.logging.info(
+            f"[DoppelgangerImport] action-skill cooldown pool -> {jack_pool.Name} "
+            f"(max from {jack_pool.BaseMaxValue.BaseValueAttribute})"
+        )
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[DoppelgangerImport] cooldown pool override failed: {e!r}")
+        _cooldown_pool_done = True      # do not retry every hook
+
+
 @hook("WillowGame.WillowGFxMenuHelperSaveGame:LoadSelectedCharacter", Type.PRE)
 def _clear_unloaded_dlc_flag(
     obj: UObject,
@@ -910,6 +960,7 @@ def _clear_unloaded_dlc_flag(
         register_doppelganger_slot()
     except Exception as e:  # noqa: BLE001
         unrealsdk.logging.error(f"[DoppelgangerImport] pre-load register_doppelganger_slot() failed: {e!r}")
+    _ensure_cooldown_pool()
     try:
         idx = obj.CurrentSelection
         save_games = obj.SaveGames
@@ -957,6 +1008,7 @@ def _fix_unloaded_dlc_load_result(
     ret: object,
     func: BoundFunction,
 ) -> tuple[type[Block], object] | None:
+    _ensure_cooldown_pool()
     try:
         save_game = args.SaveGame
         class_def = save_game.PlayerClassDefinition if save_game is not None else None
@@ -1008,6 +1060,7 @@ def _reregister_on_level_start(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    _ensure_cooldown_pool()
     register_doppelganger_slot()
 
 
@@ -1022,6 +1075,7 @@ def _reregister_before_character_select_switch(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    _ensure_cooldown_pool()
     register_doppelganger_slot()
 
 

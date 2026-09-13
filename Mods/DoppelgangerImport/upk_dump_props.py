@@ -32,7 +32,7 @@ class Pkg:
         self.imports = []
         p = io
         for _ in range(ic):
-            cp, cn, ocn, on, pk, nm, ni = struct.unpack_from("<iiiiiii", t, p)
+            cp, cpn, cn, cnn, pk, nm, ni = struct.unpack_from("<iiiiiii", t, p)      # ClassPackage(idx,num) ClassName(idx,num) Outer Name(idx,num)
             p += 28
             self.imports.append((self.names[cn], pk, self.names[nm] + (f"_{ni - 1}" if ni else "")))
         self.exports = []
@@ -85,6 +85,8 @@ class Pkg:
         p = off
         if self.class_of(idx) != "Class":
             p += 4                       # NetIndex
+            if self.class_of(idx).split(".")[-1].endswith("Component"):
+                p += 4                   # UComponent: one more native int before the tags
         end = off + size
         try:
             p = self.props(p, end, indent)
@@ -171,21 +173,21 @@ class Pkg:
         return p
 
     def struct_array(self, p, end, count, indent):
-        """Elements of a struct array: try tagged properties per element, fall back to hex."""
-        elem = (end - p) // count
+        """Elements of a struct array: consecutive tagged-property blocks (each ends with None); hex if not."""
+        q = p
         for k in range(count):
-            q = p + k * elem
             try:
                 probe_name, _ = self.fname(q)
                 probe_type, _ = self.fname(q + 8)
-                if probe_type.endswith("Property") and probe_name in self.names:
-                    print(f"{indent}[{k}] {{")
-                    self.props(q, end if k == count - 1 else q + elem, indent + "    ")
-                    print(f"{indent}}}")
-                    continue
+                ok = probe_name == "None" or (probe_type.endswith("Property") and probe_name in self.names)
             except Exception:
-                pass
-            print(f"{indent}[{k}] raw {self.t[q:q + elem].hex()}")
+                ok = False
+            if not ok or q >= end:
+                print(f"{indent}[{k}..{count - 1}] raw {self.t[q:end][:48].hex()}{'...' if end - q > 48 else ''}")
+                return
+            print(f"{indent}[{k}] {{")
+            q = self.props(q, end, indent + "    ")
+            print(f"{indent}}}")
 
     def atomic(self, sname, p, size):
         if sname in ("Vector", "Rotator") and size == 12:

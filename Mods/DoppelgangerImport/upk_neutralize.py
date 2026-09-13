@@ -8,6 +8,13 @@ Behavior*, definitions...). Materials, textures and meshes have native
 trailers and must NOT be emptied this way.
 
 Usage:  python upk_neutralize.py <in.upk> <out.upk> <export path prefix> [...]
+        python upk_neutralize.py <in.upk> <out.upk> --retype=<class path> <export path> [...]
+
+--retype=<class path> re-classes the listed exports to an existing class import
+of the file (e.g. WillowGame.Behavior_DebugMessage) and empties their data --
+for objects of classes BL2 does not have (TPS-only OzBehavior_* nodes inside an
+imported AI graph): the node stays a real, harmless behaviour instead of an
+export whose class fails to resolve at load.
 """
 import os
 import struct
@@ -20,11 +27,14 @@ NATIVE = {"Material", "MaterialInstanceConstant", "Texture2D", "StaticMesh", "Sk
           "PhysicsAsset", "Package", "ShaderCache"}
 
 
-def main(src, out, prefixes, to_package=False, force_package=False):
+def main(src, out, prefixes, to_package=False, force_package=False, retype=None):
     p = Package(src)
     d = p.buf
     none_idx = p.name_index["None"]
     core_pkg = p.find_import("Core.Package")
+    new_cls = p.find_import(retype) if retype else None
+    if retype and new_cls is None:
+        raise SystemExit(f"{retype} is not an import of this file (import something of that class first)")
     done = skipped = 0
     for j, e in enumerate(p.exports):
         try:
@@ -33,6 +43,15 @@ def main(src, out, prefixes, to_package=False, force_package=False):
         except Exception:
             continue
         if not any(path == x or path.startswith(x + ".") for x in prefixes):
+            continue
+        if retype:
+            struct.pack_into("<i", d, e["entry_pos"], -(new_cls + 1))
+            blob = struct.pack("<i", 0) + struct.pack("<ii", none_idx, 0)      # NetIndex 0, no properties
+            new_off = len(d)
+            d += blob
+            struct.pack_into("<ii", d, e["entry_pos"] + 32, len(blob), new_off)
+            done += 1
+            print(f"   -> {retype.split('.')[-1]} stub {path} [was {cls}]")
             continue
         if cls in NATIVE or force_package:
             if (to_package or force_package) and cls != "Package":
@@ -81,4 +100,5 @@ def main(src, out, prefixes, to_package=False, force_package=False):
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[3:] if not a.startswith("--")]
-    main(sys.argv[1], sys.argv[2], args, "--natives-to-package" in sys.argv, "--force-package" in sys.argv)
+    retype = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--retype=")), None)
+    main(sys.argv[1], sys.argv[2], args, "--natives-to-package" in sys.argv, "--force-package" in sys.argv, retype)

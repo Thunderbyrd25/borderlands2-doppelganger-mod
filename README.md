@@ -1531,3 +1531,125 @@ from that chain.
    workarounds to need re-measuring against the new class (`bIsTurret`, PHYS_None).
 4. Skill attributes referenced by the AI (`Att_DigiJack_DamageBonusFromSkills` etc.) read as
    0 until the skill tree exists -- fine; they are the hook for the skills milestone.
+
+## Clone combat: working (2026-09-13)
+
+The Digi-Jacks now fight with TPS's own AI, attacks, effects and sounds. Package
+builds live in `Mods/upk backups/DLC_Tulip_Content/` as
+`GD_Doppelganger_Streaming_digijack_vNN.upk`; the live file is v29. What each
+step established, in the order it was learned:
+
+### Post-import pass (after every UPK Explorer save)
+
+UPK Explorer remaps only tagged properties. Run, in this order, against the
+decompressed source package the objects came from (TPS's
+`Quince_Doppel_Streaming_SF` or a BL2 map package):
+
+1. `digijack_shadercache.py raw out` — rebuilds the shader cache AND moves the
+   name/import/export tables to the end of the file; every tool that grows a
+   table relies on that layout.
+2. `upk_dedupe_packages.py` if the import created a package name that is now
+   both an export and an import.
+3. `upk_fix_none_terminators.py ours source out` — property-less components
+   keep the source's `None` name index ("Serial size mismatch").
+4. `upk_fix_archetypes.py ours source out --roots=A,B` — export-table Archetype
+   fields keep source indices ("Bad import index").
+5. `upk_fix_bpd_tails.py ours source out` — the native tail of every
+   (AI)BehaviorProviderDefinition (per-variable records: Attribute 5 ints,
+   InstanceData int+FName, BinaryMath 3, Object 1, Float/Int/Bool 1,
+   NamedVariable 0, Vector 3 floats) keeps source object/name indices.
+   `upk_add_names.py` first if it reports missing names.
+6. `upk_set_prop.py` for every reference the import nulled (`--nested` for
+   struct members); `upk_set_export_data.py` to give a retyped stub the one
+   property its class needs.
+7. `upk_stale_refs.py out` as the final sanity scan; `upk_bpd_graph.py` to read
+   a behaviour graph (events, pins, delays) when something misbehaves.
+
+BL2 gameplay data is cooked into map packages: only 9 loose `GD_*.upk` exist.
+Gildor's `decompress.exe` works on BL2 and TPS files (into a folder outside the
+game tree); `umodel -list` reads compressed packages directly and was used to
+compare class property sets between the two games.
+
+### Attacks
+
+- Wrist bolts: `Projectile_WristLaserBlast`, 5000 u/s, TPS's own homing values
+  (50 deg/s, search 500 u / 90 deg). BL2 homes projectiles with exactly the
+  same `HomingRotationRate` / `ProjectileBehavior_FindHomingTarget` knobs and
+  class defaults as TPS. A two-game diagnostic (`Mods/HomingDiag`) showed
+  TPS's own search acquires a target on about 1 bolt in 25, so wrist bolts are
+  effectively straight shots there too; a wide search let the nearest enemy
+  steal bolts aimed at another one, so the TPS numbers stay.
+- Lob: `Action_AnimAttack_11` -> `Anim_DigiJack_EnergyThrow_Backup` ->
+  `Projectile_BackupEnergyBall` (range limit 512-6000 u with an arc
+  line-of-sight check, so long lobs are by design). Its five particle
+  attachments use the wrist-bullet particle from the v21 FX import; its three
+  E-tech muzzle flashes are BL2 objects (imports added by hand).
+- Grenade throw: `Anim_DigiJackShared_Throw` -> BL2's own
+  `GD_EnemySharedProjectiles.Projectiles.Projectile_GenericGrenade`, imported
+  from `SouthernShelf_Dynamic.upk` (the map-only Bandit/Hyperion/Torgue models
+  point at the always-loaded Vladof one).
+- Melee, targeting (`GD_AI_Targeting.Targeting_Stationary`, a cooked copy in
+  our file) and the attack limits match the TPS source node for node.
+
+Deliberate deltas from TPS, all for the skill milestone: the skill evaluators
+for Diversify / Potential / Resolute / Optimism use a Deathtrap-only stand-in
+skill, `YouHaveMyShieldActive` is None, `Flag_Target_Is_Airborne` reads a
+never-set Deathtrap flag, three melee cosmetics (hit sound, screen swipe,
+camera flinch) are map-only BL2 assets and stay empty, and TPS-only laser
+sounds map to Jack's digi-laser event.
+
+### Lifecycle rules BL2 forces (each one cost a crash run)
+
+- **Never interrupt a clone's `Action_AttackLoop`.** BL2 defines
+  `PlayLoopAnim` only inside that action's Attack state; TPS added a
+  class-level stub. Anything that makes the action leave the state with the
+  loop callback pending dies with "Failed to find function PlayLoopAnim":
+  `HoldAIForMatinee`, the scripted no-attack flags, pausing the mesh, a
+  de-rez special move over the loop, the engine's own skill-end handling of a
+  PlayerMaster-owned pawn, and clearing PlayerMaster on a live pawn. The
+  engine's death path (`SetHealth(0)`) tears the action down safely.
+- **`Destroy()` is refused on these pawns** (returns False, every time). A
+  "cleaned up" clone used to live on invisible with a running AI: that was the
+  phantom-attack bug. Cleanup now tries Destroy, falls back to the engine
+  death with the controller intact (never null `Controller` / `MyWillowMind`
+  first: that was a fatal error), and a zombie check confirms the pawn is gone.
+  Every retired clone's path stays on a projectile-suppression list for the
+  map.
+- **The engine ends the skill by its own 40 s timer** (the skill definition's
+  `InitialDuration`), regardless of the elapsed fraction we write. The de-rez
+  starts 2.5 s early so the clones are dead before that end; the written
+  fraction is capped at 0.99 so the engine never ends it with live pets.
+- **Damage numbers** need `PlayerMaster` on the clone (BL2 credits pets
+  through it; `PlayerMasterPRI`, all TPS sets, is not enough). With it set,
+  TPS's own AI upkeep chain (metronome -> health drain -> distance-to-master
+  kill) killed every clone 2 s after spawn, so that metronome's output link is
+  cut in the package (v29); the mod runs decay and leash itself.
+- **Level**: a hand-spawned pawn is level 0 (nameplate "00", health 353 at a
+  level-6 game stage vs 824 native). `SetGameStage`/`SetExpLevel` before the
+  controller and health pool init fixes both; badass clones get +1.
+- **Cooldown**: the copies of Gaige's startup data in `Doppelganger_Startup_SF`
+  and `GD_Doppelganger_UI` still carry her `Pool_DeathTrapCoolDown` under her
+  path, whose maximum is her 60 s attribute; the streaming package's 40 s
+  attribute only feeds the skill's effect entries. Jack's class definition
+  gets its own pool object (built lazily from the save-load hooks; building
+  it at import crashed the launch with "MainGameRefs_SF mislinked").
+- **Cast hitch** was the mod's own Python (a leftover diagnostic module, a full
+  AkEvent sweep, one-time dumps); now a one-time ~80 ms on the first cast of
+  a session (the first PlayAkEvent of the cast sound), under 10 ms after.
+
+### Diagnostics
+
+`Mods/HomingDiag` is a temporary mod that runs unchanged in BL2 and TPS
+(copy the folder to `sdk_mods/` AND write `sdk_mods/settings/HomingDiag.json`
+= `{"enabled": true}`: a new mod is not auto-enabled). It logs projectile
+spawns, homing searches and tracking, each clone's ownership chain, every
+damage-number event, and dumps any non-wrist projectile's components once.
+`digijack.py` logs cast-path laps over 10 ms, damage taken by clones, clone
+deaths, and health samples.
+
+Proposed parity check before calling the AI done: the same sampler in both
+games recording each clone at 10 Hz (animation / special move, distance to
+player and target, target identity, health, attack events by type), then
+compare time share per animation state, attacks per minute by type,
+engagement distances, target-switch rate, time to first attack and respawn
+cadence between a TPS fight and a BL2 fight.

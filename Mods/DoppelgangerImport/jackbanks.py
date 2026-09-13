@@ -71,18 +71,42 @@ def bank_object(suffix: str):
         return None
 
 
-def bind(quiet: bool = False) -> dict:
-    """Point every Jack AkEvent's RequiredBank at its bank. Safe to repeat (reloaded events pick it up)."""
+_jack_event_paths: list[str] | None = None   # Jack's AkEvents as found by the last full sweep (the cheap re-bind path)
+
+
+def bind(quiet: bool = False, full: bool = False) -> dict:
+    """
+    Point every Jack AkEvent's RequiredBank at its bank. Safe to repeat
+    (reloaded events pick it up). A full sweep walks every AkEvent in memory
+    (thousands; ~50 ms, measured 2026-09-13 as the bulk of the cast-time
+    hitch) and remembers Jack's by path; later calls re-resolve just those
+    paths (~100 lookups) unless `full` is asked for.
+    """
+    global _jack_event_paths
     kinds = event_kinds()
     counts = {"SFX": 0, "Voice": 0, "kept": 0, "no bank": 0}
     if not kinds:
         return counts
     banks = {suffix: bank_object(suffix) for suffix in ("SFX", "Voice")}
-    for ev in unrealsdk.find_all("AkEvent"):
+    sweep = full or _jack_event_paths is None
+    if sweep:
+        events = unrealsdk.find_all("AkEvent")
+    else:
+        events = []
+        for path in _jack_event_paths:
+            try:
+                ev = unrealsdk.find_object("AkEvent", path)
+            except Exception:
+                ev = None
+            if ev is not None:
+                events.append(ev)
+    found: list[str] = []
+    for ev in events:
         try:
             kind = kinds.get(int(ev.ShortId) & 0xFFFFFFFF)
             if kind is None:
                 continue
+            found.append(ev._path_name())
             bank = banks[kind]
             if bank is None:
                 counts["no bank"] += 1
@@ -95,6 +119,8 @@ def bind(quiet: bool = False) -> dict:
             counts[kind] += 1
         except Exception:
             unrealsdk.logging.error(f"{_LOG} binding failed: " + traceback.format_exc())
+    if sweep:
+        _jack_event_paths = found
     # quiet callers (skill start) still get one line whenever something was actually (re)bound
     if not quiet or counts["SFX"] or counts["Voice"]:
         names = [b._path_name() if b is not None else None for b in banks.values()]
@@ -151,7 +177,7 @@ def _command(line: str, cmd_len: int) -> None:
     """`doppelbankfix [status|bind]` -- report Jack's bank binding, or redo it first."""
     arg = line[cmd_len:].strip().lower() or "status"
     if arg == "bind":
-        bind()
+        bind(full=True)
     elif arg != "status":
         unrealsdk.logging.info(f"{_LOG} usage: doppelbankfix [status|bind]")
     status()

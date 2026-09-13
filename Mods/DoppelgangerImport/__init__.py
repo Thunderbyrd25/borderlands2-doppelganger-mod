@@ -12,7 +12,6 @@ from . import dlcbundle  # noqa: F401 -- registers DLC/Doppelganger with the DLC
 from . import jackbanks  # noqa: F401 -- binds Jack's Wwise banks to his AkEvents once the bundle is installed (doppelbankfix)
 from . import digijack  # noqa: F401 -- registers the digi-jack decay/leash hooks
 from . import characterslot
-from . import spawndiag  # noqa: F401 -- TEMPORARY native-spawn placement diagnostic
 from . import dumpinfo  # noqa: F401 -- registers the doppelclass/doppelfind/doppelspawn console commands
 
 __author__ = "Isaac"
@@ -78,8 +77,9 @@ build_mod(
         digijack._on_tick,
         digijack._on_skill_tick,
         digijack._on_deferred_skill_time,
-        spawndiag._diag_on_started,
-        spawndiag._diag_on_tick,
+        digijack._diag_take_damage,
+        digijack._diag_died,
+        digijack._suppress_retiring_projectiles,
         *characterslot.ALL_HOOKS,
         *dlcbundle.ALL_HOOKS,
     ),
