@@ -1768,3 +1768,273 @@ upk_rename_export.py   x2 x3 '<cloned texture>|Texture2D|UI_Doppelganger_SkillIc
 upk_swf_rename_image.py x3 v35 UI_Doppelganger_SkillIcons.SkillIcon-JackExt1 SkillIcon-Mechro02 SkillIcon-JackExt1
                              (same-length rename inside the zlib'd CFX RawData, export re-emitted at EOF)
 ```
+
+### Skill functionality (v36, 2026-09-13)
+
+Survey first (`scratchpad/skill_survey.py`, `skill_refs.py`: every imported
+skill diffed against the TPS source, dropped references, retyped nodes, the
+clone side's references into the skills). Findings that shaped the work:
+
+- Our copies are byte-identical to TPS apart from 24 dropped references and
+  13 retyped TPS-only nodes (9 Behavior_ShowSubroutineLoadedMessage, 3
+  OzBehavior_ArrayAt, 1 OzBehavior_NotifyInstinctSkillAction).
+- Most "holder" effects with EffectTarget TARGET_None only exist so the skill
+  card can print a per-level number; their attribute never matters.
+- The clone side already wires itself to the skills by data: BodyDeath_DigiJack
+  raises CloneDied on Teamwork/Commitment/Accountability/Collaborate/Optimism/
+  Leadership, the AI's OnKilledPawn raises Jack's Cache's PetKilledEnemy, and
+  Skill_DigiJack_DamageBonuses' Kill event feeds Take Their Freedom. With
+  PlayerMaster set on the clones these Behavior_SkillCustomEvent nodes reach
+  the master's skills.
+- Best Foot Forward extends the skill by pushing the live Skill's StartTime
+  forward (Att_DigiJack_StartTime = ObjectProperty 'StartTime' resolved on the
+  action skill by name); Winning restores shields through a native-tail
+  reference to ShieldMaxValue_Player, which BL2 lacks.
+- BL2 does have the grenade-override mechanism (SkillDefinition
+  .OnThrowGrenadeOverrideSkillActivated, the modifier stack on the
+  controller); only the attribute object was missing.
+- TPS-only skill events (SkillDefinition.OzOn* functions) are just behavior
+  event names; `SkillDefinition.FireCustomEvent(EventName, InController,
+  OtherParticipant)` raises any of them from Python. Designer attributes are
+  written with `AttributeDefinitionBase.SetAttributeBaseValue(ContextSource,
+  BaseValue)` (Engine, not WillowGame).
+
+Package pass (new tools, all requiring tables at EOF; digijack_shadercache.py
+between appending steps):
+
+```
+upk_copy_exports.py  ours source out <path>... [--children] [--rename=old=new]
+        cross-package copy with name/object remapping (tagged properties; native
+        tails verbatim -> upk_fix_bpd_tails.py after). Brought over from TPS:
+        Quince_Doppel_Skills.Misc.Init_HealthPercentage(_Inverse) (Persistence, Lean On Me,
+        Supply and Demand), SpecialMove_GrenadeThrow + SpecialMove_ThrowGrenade_1stPerson
+        (Marginal Benefit, Jack's Cache), D_Attributes.SkillAttributes
+        .IsSkillListeningForThrowGrenadeOverrideEvent, a sink designer attribute
+        (Att_Unused_Sink) for TPS-only targets; from BL2's GD_Assassin_Streaming_SF:
+        D_Attributes.Weapon.WeaponSwapTimeMultiplier (High-Frequency Trading) and
+        ReceivedSkillDamageModifier (Resolute).
+upk_set_tag.py       in out export tagpath value     any nested tag (SkillEffectDefinitions[2]
+                     .AttributeToModify, FlagChain[0].FlagDefinition, PathComponentNames#4, ...)
+upk_replace_ref.py   in out old new                  every tagged reference package-wide
+upk_bpd_tail_set.py  in out provider var slot obj    one object slot of a native variable tail
+upk_rename_export.py in out 'path|class|outer|leaf'  rename / re-parent (copied objects whose outer
+                     is an import get moved under Quince_Doppel_Skills.Misc)
+```
+
+Edits: Company Man's gear count and Taxation's magazine fullness became
+DesignerAttributeDefinitions (cloned from Att_Incentives_Count; the old
+constant-resolver attribute renamed *_Const, references swapped); Winning's
+tail -> ShieldMaxValue; Persistence's ShieldMaxValue_Player -> ShieldMaxValue;
+Sponsored By's OzOnOldWeaponSwapped events renamed to BL2's OnWeaponSwapped;
+Att_DigiJack_StartTime's skill path -> GD_Doppelganger_Skills.Action
+.Skill_DeathTrap; Compound Interest's Nisha flag gate -> our
+YouHaveMyShieldActive flag (FLAG_IsFalse: passes).
+
+Python (`skills.py`): FireCustomEvent bridges (menu closed -> Sponsored By /
+Money Is Power; cash up/down -> Money Is Power OnPickup / OnPaidCashForUse;
+Digi-Jack damaged -> Accountability OzOnFriendlyDamaged; skill end ->
+Leadership OzOnActionSkillEnd), the two designer attributes refreshed on the
+tick, Skill_DigiJack_DamageBonuses activated on every clone, Promote the Ranks
+(first clone a badass from Pawn_DigiJack_Badass / CharClass_DigiJack_Badass /
+PawnBalance_Badass_DigiJack, later ones roll Att_PromoteTheRanks_BadassChance),
+and the duration driver now counts from the live Skill.StartTime so Best Foot
+Forward's push reaches the bar and the de-rez. `doppelskill` console command
+for probing (grade / attr / set / fire / active / gear).
+
+Not done: co-op-only events (OzOnFriendlyEnterInjuredState, OzOnDuelEnded),
+OzOnExitedVehicle (Incentives), the Sponsored By subroutine HUD messages,
+missing particle templates (Compound Interest numbers/explosions, Integrity's
+Eridian explosion, Best Foot Forward's arrow, Inspire's screen FX, Merger's
+beam particle, Laser Surplus' impact), Inspire's ally iteration
+(OzBehavior_ArrayAt), Jack's Cache with zero grenades (CanThrowGrenadeWithoutAmmo).
+
+### Skill functionality, second pass (v37-v40, 2026-09-14)
+
+Measured rules of BL2 that decided the port (each cost a test cycle):
+
+- **Clone-side skill checks.** `SkillExpressionEvaluator.Evaluate(ContextSource)` asks the
+  context's OWN controller whether the skill is active (probe: Optimism grade 5 ->
+  pawn False, mind False, player True). PlayerMaster does not redirect it. So every
+  Digi-Jack graph conditional on a Jack skill (Potential nova, Optimism explosion and
+  health cut, Diversify's shotgun-laser flag, You Have My Shield, On My Mark,
+  Collaborate's death check) was false. Same model as BL2's own Deathtrap, whose
+  skills Gaige's graphs activate ON Deathtrap. Fix: `skills.activate_clone_side_skills`
+  activates the player's clone-checked skills on each clone's mind at the player's
+  grade, before `InitializeBehaviorProviders()` (their sequence-enabled conditionals run
+  there).
+- **Clone -> master skill events.** `Behavior_SkillCustomEvent` from a clone-instigated
+  skill DOES reach the master's skill (a clone kill healed the clones through
+  Skill_DigiJack_DamageBonuses' Kill node with our bridge off). BodyDeath's CloneDied
+  nodes do not fire for our clones (they die hidden through SetHealth(0)), so
+  CloneDied and Leadership's kill events are raised from Python with the kernel route
+  (`BehaviorKernel.ActivateBehaviorEventFromScript(handle, provider, EventName)` on
+  the player's Skill instance, what the node itself calls). Best Foot Forward has no
+  clone-side sender: its `Kill` is raised on clone kills.
+- **Named instance data.** `WillowPlayerController.GetInstanceData` answers from the
+  controller's own list and never forwards to the action skill (TPS's player pawn did),
+  so Take Their Freedom's JackClone/JackClone2 targets fell back to the player: three
+  heals on Jack, none on the clones. Registering each clone on the controller AND the
+  action skill fixed it (one heal of 2.5% x grade per clone per kill).
+- **Clone max health.** `SetMaxHealth` never sticks on pool-backed AI health (7379 was
+  written, 177 read back, the pool recomputed to 7379 on its own). MT_Scale modifiers
+  on `HealthMaxValue` are what change it, so v40 gives Skill_DigiJack_DamageBonuses'
+  health effect a clone-local designer attribute `Att_DigiJack_HealthScale`, set per
+  clone to (1 + 0.06 x Bolster + 0.5 x badass) - 1 before the skill activates. The
+  decay tick is 10% of the base, so ticks = 10 x multiplier (user-measured in TPS:
+  13 / 15 / 18). The engine's level-27 reference is 7379.
+- **Death burst on summon** = the engine's own death pizazz (PS_DigiJacks_DeRez) for
+  the native reference pawn retired at cast; BodyDeath_DigiJack's two pizazz nodes are
+  nulled at cast (`_silence_clone_body_death`), `_play_death_burst` is the one burst.
+- **Respec.** `WillowPlayerPawnDataManager.LoadSkillTreeDefinition` returns None for
+  our tree and the SkillTreeDefinition object is garbage-collected once the
+  PlayerSkillTree exists, so the quick-change station computed 0 points spent. The
+  station hook now recomputes `bHasSpentSkillPoints` from `PlayerSkillTree.Branches[]
+  .Definition` + `GetBranchState(BranchDef=, OutBranchState=)`.
+- **Bar.** Skill_DeathTrap.InitialDuration = 43 (v38); the bar runs 40 s, empties with
+  its flourish, the clones de-rez underneath and the skill deactivates once they are
+  gone; the engine's own end at 43 s is the safety net (`SKILL_END_MARGIN`).
+- **Cast hitch.** The two cast/end AkEvents are referenced by nothing, get
+  garbage-collected 20-30 s after use (probe), and every cast reloads the 47 MB
+  streaming package to get them back (160-500 ms). Open: reference them from the
+  package (TPS played them from the action skill graph's PostAkEvent nodes).
+- **Launch crash "MainGameRefs mislinked"**: the not-in-gameplay tick reset must not
+  re-arm the package load or the cooldown-pool build (they then run at the splash
+  screen); the pool is re-checked at cast time instead.
+- Package edits need `Pkg.full_path` for imports under forced-export outers; the Bash
+  tool mangles `</font>` and multiple heredocs -- write patch scripts to files.
+
+### Skill functionality, third pass: the clone graphs (2026-09-14, v41 live)
+
+- **"Freeze on cast with Collaborate"** was never the cast. `activate_clone_side_skills`
+  activated Collaborate on the clone's mind (it was in `CLONE_CHECKED_SKILLS` for the
+  body-death graph's check); Collaborate's `OnActivated` graph then deactivates and
+  re-activates its tracked HUD feedback skill on an AI controller and `ActivateSkill`
+  never returns. The Python log pointed at a frame boundary a full second earlier
+  because `unrealsdk.log` is buffered: a hard kill loses the last few KB (the whole
+  spawn tick). What found it was the SDK's wildcard, `unrealsdk.hooks.log_all_calls`
+  (`unrealsdk.calls.tsv`, every ProcessEvent/CallFunction). `skilltrace.py` keeps the
+  breadcrumb hooks (Skill.Activate/Pause/Resume, the graph nodes, the HUD's tracked-skill
+  events, per-frame markers) armed at every cast; `doppeltrace calls` adds the wildcard
+  for the next cast, `doppeltrace <N>` sets the window. Collaborate is off the clone list;
+  the v42 constraint swap made under the wrong theory is not live (v41 is).
+- **Clone death goes through the clone's own body-death graph.** TPS's native skill raised
+  `CE_CloneDespawned` on `BodyDeath_DigiJack` when it retired a Digi-Jack; raised from
+  Python with the kernel route on the PAWN's consumer handle (`skills.fire_on_clone`) it
+  does the whole TPS list at once: CloneDied to Teamwork / Commitment / Collaborate /
+  Optimism / Leadership (the `Behavior_SkillCustomEvent` nodes resolve the master through
+  the clone -- traced running "on WillowPlayerController"), CloneGibbed to
+  Accountability, and Optimism's `Explosion_Digijack_Optimism` at the clone. The engine's
+  `OnKilledBy` never reaches that sequence for our clones (only the YouHaveMyShield one),
+  so the per-skill Python bridge is the fallback only. `EChangeStatus`: CHANGE_Disable =
+  0, CHANGE_Enable = 1 (`doppelskill seqon` disabled a sequence before that was known).
+- **The clone graphs' skill checks evaluate on the master.** The AI and body-death
+  conditionals log "on WillowPlayerController_2": their context is the PlayerMaster, so
+  Potential's nova, Optimism's explosion and the On My Mark / You Have My Shield spawn
+  checks work off the player's own skills. The mind-side activation is still what makes
+  the pawn-context evaluator true (`doppelskill eval`: pawn=True, mind=True) and stays.
+- **Diversify**: the AI graph's shotgun check hangs off a zero-delay
+  `OnBehaviorSequenceEnabled` link that never fires on our clones (its +0.3 s sibling,
+  Potential's nova, does; the data is byte-identical to TPS). `skills.apply_clone_flags`
+  sets `GD_Quince_JackClone.Flags.HasShotgunSkill` on the clone after
+  `InitializeBehaviorProviders()` (`FlagDefinition.SetValue(ContextSource=pawn, Value)`;
+  the flag's resolver chain maps the pawn to its mind); the wrist-laser projectiles read
+  the flag and become blasts. `doppelskill flag <path> <0|1>` for experiments.
+- **Optimism's missing health** (user-measured in TPS): max health stays; each new clone
+  spawns with health missing, 5% per Digi-Jack death this cast (10% per wave), floor
+  17.5%, reset at cast. Applied when the clone's pool settles (0.5 s), before the first
+  decay tick. Counted in Python: Optimism's own graph caps `Att_Optimism_KillCount` at 7.
+- The splash-screen "MainGameRefs mislinked" crash showed up twice, each time on the
+  launch right after a hard kill of a hung game (once before any mod Python ran); a plain
+  relaunch works. Not a mod bug until it repeats on a clean relaunch.
+
+### Skill functionality, fourth pass: Free Enterprise and the rest (2026-09-14, v43-v49)
+
+Every one of these was a TPS-vs-BL2 difference in the *engine*, not in the skill data:
+
+- **Event parameters.** TPS's native raisers (`SkillDefinition.OzOnFriendlyDamaged(ConsumerHandle,
+  SkillInstigator, DamageSource, DamagedFriendly, Enemy, Damage, Health, MaxHealth)` etc.) filled
+  the event's output variables; a graph output picks its parameter by `ConnectionIndex`. Python
+  raisers passed nothing, so Accountability's first node compared an empty Enemy and stopped.
+  `skills.fire(..., params=event_params(...))` now hands `ActivateBehaviorEventFromScript` the
+  `BehaviorVariableValue` array in the native order (`VariableType` 5 object / 3 float).
+- **Parameter index shifts.** TPS's `OnDamagedEnemy`/`OnDamagedByEnemy` have an extra
+  `OxygenDamageDone`, so every output after it is one index off in BL2. Audited every graph:
+  Sponsored By's Torgue boost (HitLocation 7->6), Compound Interest (ExcessDamageDone 8->7),
+  Delegation (DamageSource 6->5) -- fixed in v44 with `upk_set_tag ...
+  ConsolidatedVariableLinkData[k].ConnectionIndex`.
+- **Sponsored By** ("bonus from the last gun you held"): BL2's `OnWeaponSwapped` carries the NEW
+  weapon, so the boost followed the gun swapped to. TPS's separate `OzOnOldWeaponSwapped
+  (SkillInstigator, OldWeapon)` is what the skill was built on: v45 renames the graph's two
+  swap events to it and `skills._on_weapon_changed` (WillowPlayerPawn.WeaponChanged) raises it
+  with the previous main weapon. Cryo/laser leftovers re-pointed (v43): `WeaponDamage_Is_Ice`
+  -> `_Amp` (evaluator + the graphs' variable tails), `DmgType_Ice_Impact*` -> slag impact,
+  `Status_Ice` -> `Status_Amp`, `OzWillowDmgSource_Laser` constraints -> bullet.
+  HUD: the boosts were TPS "subroutines" (`TRACKEDSKILL_Subroutine`, no SkillIcon; TPS's
+  `UI_HUD_Qu_Sponsored_Icons` is a one-frame movie its HUD drove by script -> black in BL2), so
+  v46-v48 make them `TRACKEDSKILL_Triggered` with eight single-image icon movies cloned from
+  Gaige's wrapper (the v34/v35 recipe: clone under an 18-char name, `upk_swf_rename_image`,
+  texture next to the movie, `upk_inline_texture --repaint` from umodel PNGs of TPS's logos).
+  v49: Scav -> Bandit in the card text and a repainted Bandit wordmark (placeholder art).
+- **Money Is Power**: cash pickups never reach `OnCurrencyChanged` (only spends do; the earlier
+  replicated-value diff reported pickups as spends). The cash item's own `OnUsed ->
+  Behavior_IncrementPlayerStat(STAT_PLAYER_DOLLARS_COLLECTED_FROM_CASH_DROPS)` is the hook
+  (`_on_cash_stat`); spends still clear stacks through the currency delta (`args.ChangedCurrency`).
+- **Jack's Cache at 0 grenades**: TPS's `JacksCache_Active` also set `CanThrowGrenadeWithoutAmmo`
+  (no such attribute in BL2, sunk on import), so the input died in `CanAffordGrenadeCost` before
+  the throw-override the skill listens on. That check is answered yes while the cached throw is
+  armed (`_on_can_afford_grenade`, PRE hook returning `(Block, True)`).
+- **Potential in FFYL**: BL2's downed input mode drops the action-skill key before
+  `StartActionSkill` (no trace at all). `WillowUIInteraction:InputKey` (the SDK keybind hook)
+  fires in every state: with Potential graded and the pawn injured, the bound key calls
+  `StartActionSkill()` directly and the native activation accepts it.
+- **Integrity**: TPS's `HealthStateExpressionEvaluator` has `bUsePercentage`/`HealthPercentage`;
+  BL2's only `bDead/bInjured/bHealthy`, `Evaluate` is native (no hook path) and it fails for the
+  enemy-mind context whatever the flags. `_on_integrity_conditional` blocks the two conditionals'
+  script and, when the enemy is under 40%, fires their output link 1 through
+  `BehaviorKernel.ActivateBehaviorOutputLink(KernelInfo, 1)` -- what the script itself does.
+  The bonus is a second damage event two frames after the hit (TPS's HUD folded same-frame
+  numbers together; BL2 popped 25 then 10), so `_on_display_damage` blocks the hit's
+  `DisplayRecentDamageForPlayer` popup, re-issues it with the bonus added (hit x 0.08 x grade,
+  x4 on the first-hit branch) and swallows the bonus's own popup: one 35.
+- `UObject._path_name()` writes `Outer:Sub.Sub` (colon after the outermost object); compare
+  paths with `.replace(":", ".")` or the hook silently never matches (cost two test cycles).
+- `Skill.SkillState`: 1 = Active, 2 = Paused, 0 = Deactivated (from the trace).
+- Still TPS-only events nothing raises yet: `OzOnFriendlyEnterInjuredState` (Commitment, Teamwork:
+  a co-op friend downed), `OzOnExitedVehicle` (Incentives), `OzOnDuelEnded` (Compound Interest);
+  `OnBledOut` (Inspire, Merger, Money Is Power) is a BL2 event and untested.
+
+### Compound Interest's effects (2026-09-14, v50-v56)
+
+- **The payout burst** (`part_CompoundInterest_Explosion`, v53) loaded only after a copy-tool bug
+  was found: UE3's `Distribution*` classes are `UComponent`s, and a component's export data
+  starts with `TemplateOwnerClass` (an object ref, always `None` in cooked data) and THEN
+  `NetIndex`. `upk_copy_exports` wrote its usual `-1` NetIndex at byte 0, which made the curve's
+  TemplateOwnerClass import #1 (an AkEvent) -- "Fatal error!" at "Searching for downloadable
+  content" for three builds, even with the particle unreferenced. Both copy tools now write
+  `(0, -1)` for components. The Money emitter flies TPS's `Doppel_Money_Smesh` (v55,
+  `upk_fix_tps_mesh_copy.py`: rebases the cooked lazy-array file offset at ~tail+104, remaps the
+  element material ref, dequantises the packed positions, inserts BL2's tail byte) in Deathtrap's
+  digistruct cube material.
+- **The floating "$ 170" counter** (`Part_CompoundInterest_Number`, v54-v56). TPS's particle is a
+  copy of BL2's own particle damage number (`FX_CHAR_Damage_Matrix.Particles.Part_Dynamic_Number`,
+  Startup), so the digits simply use BL2's `Mat_Number_SixDigit` (the value rides in vertex alpha
+  via the `NumberValue` particle parameter, colour in `NumberColor`). The "$" and the coin are
+  byte-copies of BL2's `Mat_Number_K` -- a 17-instruction pixel shader that draws its glyph in a
+  seven-cell strip at `u' = 7u - 4 - 0.4*(digits-1)`, i.e. right after the last digit -- with
+  re-Id'd trailers and, in our SeekFreeShaderCache (`digijack_shadercache.GLYPHS`), the same
+  shader with two `def` constants changed: "$" at `7u - 2 + 0.4*(digits-1)` (one cell left of
+  the first digit), the coin at `7u - 3` on TPS's 840x120 coin sprite (middle cell, the number
+  sits on it). Textures in that shader's convention: red = emissive (times NumberColor), blue =
+  opacity; TPS's `Tex_MoneySign` already is. Both need a black margin -- outside its cell the
+  shader clamps to the texture's edge column, and any glyph pixel there smears into a line
+  across the whole sprite.
+- `upk_grep_names.py` scans a whole cooked install's name tables (python-lzo, chunks covering
+  the table only) in seconds -- how the number materials were found.
+- **The counter's life** is a `WillowServerSideProjectile` spawned by `CompoundInterest_Active`
+  (a skill hosted on the enemy) from one of four Compounding sequences. In BL2 `bAttachToContext`
+  leaves it loose (no `FX_Mark` socket on BL2 pawns) and the sequence's `Behavior_Destroy` of its
+  saved `FX_ProjectileN` never removes it; `Destroy()` from the mod is refused too (`False`, like
+  the clones). `skills._on_ci_spawn` books each counter per (enemy, slot) and bases it on the
+  pawn (`Physics = PHYS_None`, `SetBase`), `_on_ci_destroy`/`on_enemy_died` hide it and set
+  `LifeSpan = 0.1` so the engine deletes it from native code. A refused Destroy leaves the object
+  alive: never forget a seen counter, or the next spawn scan adopts the corpse's.

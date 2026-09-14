@@ -19,7 +19,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from upk_dump_props import Pkg  # noqa: E402
+from upk_dump_props import Pkg, is_component_class  # noqa: E402
 
 ATOMIC = {"Vector", "Rotator", "Color", "LinearColor", "Vector2D", "Guid", "Quat", "Box", "Matrix", "Plane"}
 # plain 4-byte arrays that hold object references (everything else -- animation keys, node children indices -- is ints)
@@ -111,7 +111,7 @@ def main(src, source_path, out, dry=False, roots=None, replace=False):
         oe, te = ours.exports[oi - 1], tps.exports[ti - 1]
         if oe[4] != te[4]:
             continue
-        hdr = 8 if ours.class_of(oi).split(".")[-1].endswith("Component") else 4
+        hdr = 8 if is_component_class(ours.class_of(oi)) else 4
         t_slots, o_slots = [], []
         try:
             object_slots(tps, te[5] + hdr, te[5] + te[4], t_slots)

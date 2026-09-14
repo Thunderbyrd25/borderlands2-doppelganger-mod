@@ -37,7 +37,8 @@ from upk_dump_props import Pkg  # noqa: E402
 RECORD = {"BVAR_Attribute": ("i", "f", "o", "o", "f"), "BVAR_InstanceData": ("i", "n", "n0"), "BVAR_BinaryMath": ("i", "i", "i"),
           "BVAR_Object": ("o",), "BVAR_Float": ("f",), "BVAR_Int": ("i",), "BVAR_Bool": ("i",), "BVAR_NamedVariable": (),
           "BVAR_Vector": ("f", "f", "f"),     # measured 2026-09-13 on BL2's Projectile_GenericGrenade provider (140 B tail, 5 vectors)
-          "BVAR_UnaryMath": ("i", "i"), "BVAR_AllPlayers": ()}   # from the size deltas of TPS's Accountability/Delegation/Commitment providers
+          "BVAR_UnaryMath": ("i", "i"), "BVAR_AllPlayers": (),
+          "BVAR_DirectionVector": tuple("i" * 12)}   # 48 B, from Gaige's ActionSkill_DeathTrap provider (164 B tail, 2026-09-13)   # from the size deltas of TPS's Accountability/Delegation/Commitment providers
 
 
 def tagged_end(pkg, idx):

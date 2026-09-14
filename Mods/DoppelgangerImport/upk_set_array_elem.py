@@ -15,7 +15,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from upk_dump_props import Pkg  # noqa: E402
+from upk_dump_props import Pkg, is_component_class  # noqa: E402
 from upk_set_prop import resolve  # noqa: E402
 
 ATOMIC = {"Vector", "Rotator", "Color", "LinearColor", "Vector2D", "Guid", "Quat", "Box", "Matrix", "Plane"}
@@ -30,7 +30,7 @@ def walk(pkg, p, end, prefix, hits):
         ptype, q = pkg.fname(q)
         psize, arr = struct.unpack_from("<ii", pkg.t, q)
         q += 8
-        path = f"{prefix}{pname}"
+        path = f"{prefix}{pname}" + (f"#{arr}" if arr else "")      # static-array elements: Name#k
         if ptype == "StructProperty":
             sname, q = pkg.fname(q)
             if sname not in ATOMIC:
@@ -72,7 +72,7 @@ def main(src, dst, export_path, tag_path, index, target):
     pkg = Pkg(src)
     idx = pkg.find(export_path)
     cls, sup, outer, name, size, off = pkg.exports[idx - 1]
-    hdr = 8 if pkg.class_of(idx).split(".")[-1].endswith("Component") else 4
+    hdr = 8 if is_component_class(pkg.class_of(idx)) else 4
     hits = []
     walk(pkg, off + hdr, off + size, "", hits)
     match = [h for h in hits if h[0] == tag_path and h[1] == "ArrayProperty"]

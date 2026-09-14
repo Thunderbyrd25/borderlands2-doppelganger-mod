@@ -17,6 +17,16 @@ import sys
 PROP_ATOMIC_STRUCTS = {"Vector", "Rotator", "Color", "LinearColor", "Vector2D", "Guid", "Quat", "Box", "Matrix", "Plane"}
 
 
+
+def is_component_class(cls: str) -> bool:
+    """Exports of UComponent subclasses carry an 8-byte header (NetIndex + template ref) instead of 4.
+    UE3's Distribution* classes (DistributionFloatConstantCurve, DistributionVectorUniform, ...) ARE
+    components, which a name check for "Component" misses -- their copies came out shifted by the
+    missing 4 bytes (2026-09-14, part_CompoundInterest_Explosion)."""
+    leaf = cls.split(".")[-1]
+    return leaf.endswith("Component") or leaf.startswith("Distribution")
+
+
 class Pkg:
     def __init__(self, path):
         self.t = t = open(path, "rb").read()
@@ -68,6 +78,19 @@ class Pkg:
             i = self.imports[-i - 1][1]
         return "(import)" + ".".join(reversed(parts))
 
+    def full_path(self, i):
+        """Object path walking BOTH tables (an import whose outer is one of our forced-export packages,
+        e.g. D_Attributes.HealthResourcePool.HealthMaxValue_Player, prints truncated by obj_path)."""
+        parts = []
+        while i:
+            if i > 0:
+                parts.append(self.exports[i - 1][3])
+                i = self.exports[i - 1][2]
+            else:
+                parts.append(self.imports[-i - 1][2])
+                i = self.imports[-i - 1][1]
+        return ".".join(reversed(parts))
+
     def class_of(self, i):
         cls = self.exports[i - 1][0]
         return self.obj_path(cls).replace("(import)", "") if cls else "Class"
@@ -87,7 +110,7 @@ class Pkg:
         p = off
         if self.class_of(idx) != "Class":
             p += 4                       # NetIndex
-            if self.class_of(idx).split(".")[-1].endswith("Component"):
+            if is_component_class(self.class_of(idx)):
                 p += 4                   # UComponent: one more native int before the tags
         end = off + size
         try:

@@ -11,6 +11,8 @@ from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 from . import dlcbundle  # noqa: F401 -- registers DLC/Doppelganger with the DLC enumerator (hooks) before anything loads our packages
 from . import jackbanks  # noqa: F401 -- binds Jack's Wwise banks to his AkEvents once the bundle is installed (doppelbankfix)
 from . import digijack  # noqa: F401 -- registers the digi-jack decay/leash hooks
+from . import skills  # noqa: F401 -- TPS-only skill events / attributes bridged from Python (doppelskill)
+from . import skilltrace  # noqa: F401 -- cast-time skill-system breadcrumbs (doppeltrace)
 from . import characterslot
 from . import dumpinfo  # noqa: F401 -- registers the doppelclass/doppelfind/doppelspawn console commands
 
@@ -80,6 +82,8 @@ build_mod(
         digijack._diag_take_damage,
         digijack._diag_died,
         digijack._suppress_retiring_projectiles,
+        *skills.ALL_HOOKS,
+        *skilltrace.ALL_HOOKS,
         *characterslot.ALL_HOOKS,
         *dlcbundle.ALL_HOOKS,
     ),

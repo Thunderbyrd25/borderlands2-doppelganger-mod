@@ -16,7 +16,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from upk_dump_props import Pkg  # noqa: E402
+from upk_dump_props import Pkg, is_component_class  # noqa: E402
 from upk_set_prop import resolve  # noqa: E402
 
 
@@ -24,7 +24,7 @@ def main(src, dst, export_path, specs):
     pkg = Pkg(src)
     idx = pkg.find(export_path)
     cls, sup, outer, name, size, off = pkg.exports[idx - 1]
-    hdr = 8 if pkg.class_of(idx).split(".")[-1].endswith("Component") else 4
+    hdr = 8 if is_component_class(pkg.class_of(idx)) else 4
     names = {n: i for i, n in enumerate(pkg.names)}
 
     def fname(s):

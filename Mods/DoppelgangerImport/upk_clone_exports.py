@@ -17,7 +17,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from upk_dump_props import Pkg  # noqa: E402
+from upk_dump_props import Pkg, is_component_class  # noqa: E402
 from upk_fix_archetypes import Table  # noqa: E402
 
 
@@ -57,7 +57,9 @@ def main(src, dst, specs):
         struct.pack_into("<ii", e, 32, size, base + len(data_blobs))  # SerialSize, SerialOffset
         new_entries += bytes(e)
         blob = bytearray(pkg.t[off:off + size])
-        struct.pack_into("<i", blob, 0, -1)          # NetIndex: not network-indexed, so the clone cannot collide with the template
+        # NetIndex -1: not network-indexed, so the clone cannot collide with the template. Components
+        # carry TemplateOwnerClass (must stay None) before NetIndex.
+        struct.pack_into("<i", blob, 4 if is_component_class(pkg.class_of(tidx)) else 0, -1)
         data_blobs += bytes(blob)
         print(f"  clone {leaf} (outer {pkg.obj_path(outer_idx) if outer_idx else 'package root'}) <- {template_path.split('.')[-1]} [{pkg.class_of(tidx).split('.')[-1]}] ({size} B)")
     out += new_entries

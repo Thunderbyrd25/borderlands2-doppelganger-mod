@@ -1,0 +1,265 @@
+"""
+Copy exports from another (decompressed) package into ours, remapping names
+and object references -- the part of UPK Explorer's import we can drive from a
+script, for objects made of tagged properties (attributes, initialization
+definitions, special moves, behaviors ...).
+
+    python upk_copy_exports.py <ours.upk> <source.upk> <out.upk> <path> [<path> ...] [--children] [--rename=old=new,...]
+
+Requires the tables-at-EOF layout (digijack_shadercache.py). For every path
+(and, with --children, everything under it) the export entry and its data
+are appended: class / outer / archetype re-pointed to our objects (imports
+copied from the source with their outer chain when we lack them), every
+FName in the tagged block re-indexed, every object reference mapped by path
+(copied objects, then our exports, then our imports; else None with a note).
+Bytes after the tagged block (native tails) are copied verbatim -- run
+upk_fix_bpd_tails.py afterwards for BehaviorProviderDefinitions. Missing
+outer packages (e.g. D_Attributes.Weapon) are copied too. Sizes never change
+(names and references are fixed-width), so the block is patched in place.
+"""
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from upk_dump_props import Pkg, is_component_class  # noqa: E402
+from upk_fix_archetypes import Table, tps_export_entry_pos  # noqa: E402
+
+ATOMIC = {"Vector", "Rotator", "Color", "LinearColor", "Vector2D", "Guid", "Quat", "Box", "Matrix", "Plane"}
+OBJECT_ARRAYS = {"Skills", "Knowledge", "Prioritization", "ValueResolverChain", "ContextResolverChain", "Limits", "Materials",
+                 "AnimSets", "DialogGroups", "ResourcePools", "Sockets", "Attachments", "SkillEffects", "ParticleEffects",
+                 "Behaviors", "EvaluatorDefinitions", "References", "Children", "LODLevels", "Emitters", "Modules",
+                 "SpawnModules", "UpdateModules", "TrackedActiveSkills", "SkillEffectPresentations", "Flags", "Conditions"}
+
+
+class Copier:
+    def __init__(self, ours_path, source_path):
+        self.ours = Pkg(ours_path)
+        self.src = Pkg(source_path)
+        self.tab = Table(self.ours.t)
+        self.our_paths = {self.ours.full_path(j + 1): j + 1 for j in range(len(self.ours.exports))}
+        self.our_imports = {self.ours.full_path(-(i + 1)): -(i + 1) for i in range(len(self.ours.imports))}
+        self.src_paths = {self.src.full_path(j + 1): j + 1 for j in range(len(self.src.exports))}
+        self.src_import_by_path = {self.src.full_path(-(i + 1)): i for i in range(len(self.src.imports))}
+        n0 = struct.unpack_from("<i", self.src.t, 12)[0]
+        self.src_import_off = struct.unpack_from("<IiiiIiIIIiiI", self.src.t, 16 + n0)[6]
+        self.new_index = {}        # source path -> our new export index
+        self.renames = {}
+        self.notes = []
+        self.added_imports = []
+
+    # -- resolution ---------------------------------------------------------
+    def src_import_entry(self, i):
+        cp, cpn, cn, cnn, pk, nm, ni = struct.unpack_from("<iiiiiii", self.src.t, self.src_import_off + 28 * i)
+        return self.src.names[cp], self.src.names[cn], pk, self.src.names[nm] + (f"_{ni - 1}" if ni else "")
+
+    def resolve_path(self, path, want_import=False):
+        """Our index for a source object path (copied, ours, our import, or an import copied from the source)."""
+        if path in ("None", ""):
+            return 0
+        if path in self.new_index:
+            return self.new_index[path]
+        if path in self.our_paths:
+            return self.our_paths[path]
+        if path in self.our_imports:
+            return self.our_imports[path]
+        if path in self.src_import_by_path:
+            cp, cn, outer_idx, name = self.src_import_entry(self.src_import_by_path[path])
+            outer_path = self.src.full_path(outer_idx) if outer_idx else "None"
+            outer = self.resolve_path(outer_path) if outer_idx else 0
+            idx = self.tab.add_import(cp, cn, outer, name)
+            self.our_imports[path] = idx
+            self.added_imports.append(f"{path} [{cn}]")
+            return idx
+        return None
+
+    def map_obj(self, v, where):
+        if v == 0:
+            return 0
+        path = self.src.full_path(v)
+        idx = self.resolve_path(path)
+        if idx is None:
+            self.notes.append(f"{where}: {path} not available here -> None")
+            return 0
+        return idx
+
+    def map_name(self, at, data):
+        idx, num = struct.unpack_from("<ii", data, at)
+        struct.pack_into("<ii", data, at, self.tab.ensure_name(self.src.names[idx]), num)
+
+    # -- tagged block remap (in place, same size) ---------------------------
+    def remap_block(self, data, p, end, where):
+        s = self.src
+        while p + 8 <= end:
+            pname = s.names[struct.unpack_from("<i", data, p)[0]]
+            self.map_name(p, data)
+            if pname == "None":
+                return p + 8
+            ptype = s.names[struct.unpack_from("<i", data, p + 8)[0]]
+            self.map_name(p + 8, data)
+            psize, arr = struct.unpack_from("<ii", data, p + 16)
+            q = p + 24
+            if ptype == "StructProperty":
+                sname = s.names[struct.unpack_from("<i", data, q)[0]]
+                self.map_name(q, data)
+                q += 8
+                if sname not in ATOMIC:
+                    self.remap_block(data, q, q + psize, where + "." + pname)
+                q += psize
+            elif ptype == "ByteProperty":
+                self.map_name(q, data)          # enum name
+                q += 8
+                if psize == 8:
+                    self.map_name(q, data)      # enum value as a name
+                q += psize
+            elif ptype == "BoolProperty":
+                q += 1
+            elif ptype == "NameProperty":
+                self.map_name(q, data)
+                q += psize
+            elif ptype in ("ObjectProperty", "ComponentProperty", "InterfaceProperty"):
+                v = struct.unpack_from("<i", data, q)[0]
+                struct.pack_into("<i", data, q, self.map_obj(v, where + "." + pname))
+                q += psize
+            elif ptype == "ArrayProperty":
+                count = struct.unpack_from("<i", data, q)[0]
+                body, blen = q + 4, psize - 4
+                is_struct = False
+                if count and blen != 4 * count and blen != 8 * count:
+                    try:
+                        n0 = s.names[struct.unpack_from("<i", data, body)[0]]
+                        t0 = s.names[struct.unpack_from("<i", data, body + 8)[0]]
+                        is_struct = n0 == "None" or t0.endswith("Property")
+                    except Exception:
+                        is_struct = False
+                if is_struct:
+                    r = body
+                    for k in range(count):
+                        r = self.remap_block(data, r, body + blen, f"{where}.{pname}[{k}]")
+                elif count and blen == 4 * count and pname in OBJECT_ARRAYS:
+                    for k in range(count):
+                        v = struct.unpack_from("<i", data, body + 4 * k)[0]
+                        struct.pack_into("<i", data, body + 4 * k, self.map_obj(v, f"{where}.{pname}[{k}]"))
+                elif count and blen == 8 * count and count <= 64:
+                    # a name array?  every element must be a valid (name index, small number) pair
+                    ok = all(0 <= struct.unpack_from("<i", data, body + 8 * k)[0] < len(s.names) and 0 <= struct.unpack_from("<i", data, body + 8 * k + 4)[0] < 64 for k in range(count))
+                    if ok and pname in ("CustomEvents", "AnimNames", "SocketNames", "BoneNames", "TagNames", "EventNames"):
+                        for k in range(count):
+                            self.map_name(body + 8 * k, data)
+                    elif ok:
+                        self.notes.append(f"{where}.{pname}: {count}-element 8-byte array left raw (add to name arrays if it holds names)")
+                q += psize
+            else:
+                q += psize      # Int, Float, Str, Delegate: raw
+            p = q
+        return p
+
+    # -- main -----------------------------------------------------------------
+    def copy(self, paths, children=False):
+        targets = []
+        for path in paths:
+            if path not in self.src_paths:
+                raise SystemExit(f"{path}: not an export in the source")
+            targets.append(path)
+            if children:
+                targets += [p for p in self.src_paths if p.startswith(path + ".")]
+        # outer chain: copy source packages/objects we do not have
+        extra = []
+        for path in targets:
+            parts = path.split(".")
+            for k in range(1, len(parts)):
+                outer_path = ".".join(parts[:k])
+                if outer_path not in self.our_paths and outer_path not in self.our_imports and outer_path in self.src_paths and outer_path not in targets and outer_path not in extra:
+                    extra.append(outer_path)
+        targets = sorted(set(targets + extra), key=lambda p: (p.count("."), p))
+        skipped = [p for p in targets if p in self.our_paths]
+        targets = [p for p in targets if p not in self.our_paths]
+        for p in skipped:
+            self.notes.append(f"{p}: already present, not copied")
+        base_index = self.tab.ec
+        for k, path in enumerate(targets):
+            self.new_index[path] = base_index + k + 1
+        # pass 1: names, imports (tables grow here)
+        blobs = []
+        for path in targets:
+            si = self.src_paths[path]
+            cls, sup, outer, name, size, off = self.src.exports[si - 1]
+            data = bytearray(self.src.t[off:off + size])
+            leaf = self.renames.get(path, path.split(".")[-1])
+            self.tab.ensure_name(leaf.rsplit("_", 1)[0] if False else leaf)
+            hdr = 8 if is_component_class(self.src.class_of(si)) else 4
+            # UComponent data starts with TemplateOwnerClass (an object ref, 0 = None in every cooked
+            # component) and THEN NetIndex; writing -1 at offset 0 made the ref import #1 (an AkEvent)
+            # and BL2 died in package load (v51/bisect A, 2026-09-14). Non-components: NetIndex first.
+            struct.pack_into("<i", data, 0, 0 if hdr == 8 else -1)
+            if hdr == 8:
+                struct.pack_into("<i", data, 4, -1)       # NetIndex
+            tag_end = self.remap_block(data, hdr, size, path)
+            cls_idx = self.resolve_path(self.src.full_path(cls))
+            if cls_idx is None:
+                raise SystemExit(f"{path}: class {self.src.full_path(cls)} unavailable")
+            outer_path = self.src.full_path(outer) if outer else "None"
+            outer_idx = self.resolve_path(outer_path)
+            if outer_idx is None:
+                raise SystemExit(f"{path}: outer {outer_path} unavailable")
+            epos = tps_export_entry_pos(self.src, si)
+            arche = struct.unpack_from("<i", self.src.t, epos + 20)[0]
+            arche_idx = self.map_obj(arche, path + ".Archetype") if arche else 0
+            flags = self.src.t[epos + 24:epos + 32]
+            eflags = struct.unpack_from("<I", self.src.t, epos + 40)[0]
+            blobs.append((path, leaf, cls_idx, outer_idx, arche_idx, flags, eflags, bytes(data), size - tag_end))
+        # pass 2: entries + data at EOF
+        t = self.tab.t
+        p = self.tab.eo
+        tail_template = None
+        for k in range(self.tab.ec):
+            ncount = struct.unpack_from("<i", t, p + 44)[0]
+            span = 48 + 4 * ncount + 20
+            if tail_template is None:
+                tail_template = bytes(t[p + 44:p + span])
+            p += span
+        assert p == len(t), "export table must end the file"
+        entries = b""
+        base = len(t) + len(blobs) * (48 - 4 + len(tail_template))
+        data_out = b""
+        for path, leaf, cls_idx, outer_idx, arche_idx, flags, eflags, data, tail_len in blobs:
+            name_idx = self.tab.name_index[leaf]
+            entry = struct.pack("<iiiii", cls_idx, 0, outer_idx, name_idx, 0) + struct.pack("<i", arche_idx) + flags + struct.pack("<iiI", len(data), base + len(data_out), eflags) + tail_template
+            entries += entry
+            data_out += data
+            print(f"  copied {path} [{self.src.class_of(self.src_paths[path]).split('.')[-1]}] as #{self.new_index[path]} ({len(data)} B{', native tail ' + str(tail_len) + ' B' if tail_len else ''})")
+        t += entries
+        t += data_out
+        self.tab.ec += len(blobs)
+        self.tab.write_header()
+        # generation export count
+        n = struct.unpack_from("<i", t, 12)[0]
+        gpos = 16 + n + 48 + 16
+        gen_count = struct.unpack_from("<i", t, gpos)[0]
+        last = gpos + 4 + 12 * (gen_count - 1)
+        ge, gn, gnet = struct.unpack_from("<iii", t, last)
+        struct.pack_into("<iii", t, last, self.tab.ec, gn, gnet)
+        for a in self.added_imports:
+            print("  added import", a)
+        for n_ in self.notes:
+            print("  note:", n_)
+        return bytes(t)
+
+
+def main(ours, source, out, paths, children=False, renames=None):
+    c = Copier(ours, source)
+    c.renames = dict(renames or {})
+    data = c.copy(paths, children)
+    open(out, "wb").write(data)
+    print(f"exports now {c.tab.ec}, imports {c.tab.ic}, names {c.tab.nc}; wrote {out}")
+
+
+if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    renames = {}
+    for a in sys.argv[1:]:
+        if a.startswith("--rename="):
+            for pair in a[len("--rename="):].split(","):
+                old, new = pair.split("=")
+                renames[old] = new
+    main(args[0], args[1], args[2], args[3:], "--children" in sys.argv, renames)

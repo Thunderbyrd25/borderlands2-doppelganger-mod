@@ -16,7 +16,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from upk_dump_props import Pkg  # noqa: E402
+from upk_dump_props import Pkg, is_component_class  # noqa: E402
 
 
 def resolve(pkg, path):
@@ -78,7 +78,7 @@ def _walk(pkg, p, end, prop, hits):
 def find_prop(pkg, idx, prop, nested=False):
     """Offset of the value of property `prop` in export idx (top level, or anywhere with nested=True), or None."""
     cls, sup, outer, name, size, off = pkg.exports[idx - 1]
-    hdr = 8 if pkg.class_of(idx).split(".")[-1].endswith("Component") else 4
+    hdr = 8 if is_component_class(pkg.class_of(idx)) else 4
     hits = []
     if nested:
         _walk(pkg, off + hdr, off + size, prop, hits)

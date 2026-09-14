@@ -33,7 +33,10 @@ def main(src, dst, specs):
     names = {n: i for i, n in enumerate(pkg.names)}
     for spec in specs:
         path, cls, outer_path, leaf = spec.split("|")
-        idx = pkg.find(path, None if cls in ("", "-") else cls)
+        idx = next((j + 1 for j in range(len(pkg.exports)) if pkg.full_path(j + 1) == path
+                    and (cls in ("", "-") or pkg.class_of(j + 1).split(".")[-1] == cls)), None)
+        if idx is None:
+            raise SystemExit(f"not found: {path}" + (f" [{cls}]" if cls not in ("", "-") else ""))
         p = pos[idx - 1]
         if outer_path not in ("", "-"):
             struct.pack_into("<i", data, p + 8, pkg.find(outer_path))

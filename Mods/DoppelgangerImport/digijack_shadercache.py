@@ -41,6 +41,63 @@ JACK_MAP_INDEX = 12908          # RefShaderCache material map for Jack's body pe
 MATERIALS = ("M_DigiJack_Master", "MI_DigiJack_Body", "MI_DigiJack_Head", "MI_DigiJack_WristLasers")
 MASTER_ID = bytes.fromhex("ca03ad8c54266a4a802dade910dfe5c0")   # TPS M_DigiJack_Master resource Id
 
+# Compound Interest's floating "$ 000170" (2026-09-14): BL2 draws its damage numbers with
+# FX_CHAR_Damage_Matrix's Mat_Number_SixDigit / Mat_Number_K particle materials (TPS's number
+# effect is a copy of that particle). Mat_Number_K's pixel shader places its glyph in a 7-cell
+# strip at u' = 7u - 4 - 0.4*(digits-1), i.e. right after the last digit of the centred number.
+# The glyph materials below are byte-copies of Mat_Number_K (upk_copy_exports, trailer re-Id'd
+# by the build script) whose base-pass pixel shaders get those two constants changed so the
+# glyph sits LEFT of the first digit ("$", one cell out) or, for the coin the number sits on,
+# in the middle cell of TPS's 840x120 coin sprite with no per-digit shift at all.
+GLYPH_REF_MAP = 7369                 # RefShaderCache map of Mat_Number_K
+GLYPH_TYPE = "TBasePassPixelShaderFNoLightMapPolicySkyLight"
+GLYPHS = {                           # material export name -> (resource Id, cell offset, per-digit shift)
+    "Mat_Number_Dollar": (bytes.fromhex("d0774a5e1c2b4c8e9f3a6b1e5c0d2f81"), -2.0, 0.4),
+    "Mat_Number_Coin": (bytes.fromhex("6e1b93c2a4f04d0b8c57e2d1b09a3f44"), -3.0, 0.0),
+}
+
+
+def patch_glyph(txt, offset, shift):
+    """Mat_Number_K base pass: c0.w is the per-digit shift (-0.4), c1.y the cell offset (-4)."""
+    import re
+    lines = txt.splitlines()
+    hit = 0
+    for i, l in enumerate(lines):
+        m = re.match(r"\s*def (c[01]), (.*)", l)
+        if not m:
+            continue
+        vals = [v.strip() for v in m.group(2).split(",")]
+        if m.group(1) == "c0" and vals[3].startswith("-0.4"):
+            vals[3] = repr(float(shift)); hit += 1
+        elif m.group(1) == "c1" and vals[1] == "-4":
+            vals[1] = repr(float(offset)); hit += 1
+        lines[i] = f"    def {m.group(1)}, " + ", ".join(vals)
+    assert hit == 2, f"glyph constants not found ({hit})"
+    return "\n".join(lines) + "\n"
+
+
+def glyph_bodies(ref, D, index, gmap, allowed, name_of, offset, shift):
+    """{(vf, type): (guid, parts, patched)} for a glyph material's map: the base-pass pixel
+    shaders (one per vertex-factory family) get the mirrored constants and fresh GUIDs."""
+    out, done = {}, {}
+    for vf, ents in gmap.items():
+        for t, g in ents:
+            if t != GLYPH_TYPE:
+                out[(vf, t)] = (g, None, False)
+                continue
+            if g not in done:
+                typ, s, e = index[g]
+                body = D[s:e]
+                code, tail = shader_code(body)
+                new_code = assemble(patch_glyph(disassemble(code), offset, shift))
+                new_guid = uuid.uuid4().bytes
+                assert tail[12:28] == g
+                new_tail, hits = remap_tail_names(tail[:12] + new_guid + tail[28:], ref, allowed, name_of)
+                ref_base = ref.exports[0]["off"]
+                done[g] = (new_guid, (body[:2], new_code, new_tail, ref_base + s + 6 + len(code), ref_base + e), True)
+            out[(vf, t)] = done[g]
+    return out
+
 
 # ---------------------------------------------------------------- uniform expressions
 # SLOT MAP (must agree with digijack_shaderpatch.py):
@@ -217,7 +274,14 @@ def load_ref():
     jack = pickle.load(open(os.path.join(DECOMP, "jack_map_12908.pkl"), "rb"))
     s, e_, bid, statics, body = maps[JACK_MAP_INDEX]
     ver, lic, extra = struct.unpack_from("<iii", D, body - 16)
+    from shadercache_maps import decode_map_body
+    s, e_, bid, statics, body = maps[GLYPH_REF_MAP]
+    global GLYPH_MAP
+    GLYPH_MAP = decode_map_body(ref, D[body:e_])["mesh"]
     return ref, D, index, type_crcs, vf_crcs, jack, (ver, lic, extra)
+
+
+GLYPH_MAP = None
 
 
 def remap_tail_names(tail, ref, allowed, name_of):
@@ -316,6 +380,14 @@ def build_blob(dst: Package, blob_file_offset: int):
     allowed = {"None"} | {nm for nm, _ in type_crcs} | {nm for nm, _ in vf_crcs} | {
         s for s, _ in ref.names if s.endswith("VertexFactoryShaderParameters")}
     shaders = patched_bodies(ref, D, index, jack, allowed, dst.ensure_name)
+    glyph_targets = []                 # (export index, name) for glyph materials present in the package
+    for i, e in enumerate(dst.exports):
+        if e["name"] in GLYPHS:
+            glyph_targets.append((i, e["name"]))
+    glyph_shaders = {}
+    for _, gname in glyph_targets:
+        _, off, sh = GLYPHS[gname]
+        glyph_shaders[gname] = glyph_bodies(ref, D, index, GLYPH_MAP, allowed, dst.ensure_name, off, sh)
     w = Writer(dst.ensure_name)
     w.i32(-1)                       # NetIndex
     w.fname("None")                 # no tagged properties
@@ -335,6 +407,12 @@ def build_blob(dst: Package, blob_file_offset: int):
     if BISECT.startswith("only:"):      # comma-separated type-name substrings
         keys = BISECT[5:].split(",")
         patched = [x for x in patched if any(k in x[1] for k in keys)]
+    if not BISECT:
+        for gname, gsh in glyph_shaders.items():
+            seen = set()
+            for (vf, t), (g, body, p) in gsh.items():
+                if p and g not in seen:
+                    seen.add(g); patched.append((vf, t, g, body))
     print("shaders included:", [(vf[:5], t[:40]) for vf, t, _, _ in patched])
     w.i32(len(patched))
     rebased = 0
@@ -360,7 +438,32 @@ def build_blob(dst: Package, blob_file_offset: int):
         print(f"  NOTE: not in the package yet, no map written: {sorted(missing)}")
     if BISECT and BISECT != "full":     # every bisect variant leaves the material maps out
         targets = []
-    w.i32(len(targets))
+    if BISECT and BISECT != "full":
+        glyph_targets = []
+    w.i32(len(targets) + len(glyph_targets))
+    for gi, gname in glyph_targets:
+        gid, _, _ = GLYPHS[gname]
+        sset = gid + bytes(16)                     # a plain Material: Id + four empty static arrays
+        w.raw(sset)
+        w.i32(ver); w.i32(lic); w.i32(extra)
+        skip_pos = len(w.buf); w.i32(0)
+        w.i32(0)
+        w.i32(len(GLYPH_MAP))
+        for vf, ents in GLYPH_MAP.items():
+            w.i32(len(ents))
+            for t, g in ents:
+                w.fname(t); w.raw(glyph_shaders[gname][(vf, t)][0]); w.fname(t)
+            w.fname(vf)
+        w.raw(uuid.uuid4().bytes)
+        w.fstring(gname)
+        w.raw(sset)
+        for lst in ([Vec("SelectionColor", (0, 0, 0, 1))], [], [Tex(0)], []):   # Mat_Number_K's set
+            w.i32(len(lst))
+            for ex in lst:
+                w.expr(ex)
+        w.raw(b"\0" * 16)
+        struct.pack_into("<i", w.buf, skip_pos, blob_file_offset + len(w.buf))
+        print(f"  glyph map for {dst.obj_path(gi + 1)}: Id {gid.hex()}")
     for i in targets:
         sset = static_set_bytes(dst, i)
         w.raw(sset)
@@ -385,7 +488,7 @@ def build_blob(dst: Package, blob_file_offset: int):
         w.raw(b"\0" * 16)
         struct.pack_into("<i", w.buf, skip_pos, blob_file_offset + len(w.buf))
         print(f"  map for {dst.obj_path(i + 1)}: static set {len(sset)} B")
-    print(f"blob: {len(w.buf)} B, {len(patched)} patched shaders, {len(targets)} maps")
+    print(f"blob: {len(w.buf)} B, {len(patched)} patched shaders, {len(targets) + len(glyph_targets)} maps")
     return bytes(w.buf)
 
 

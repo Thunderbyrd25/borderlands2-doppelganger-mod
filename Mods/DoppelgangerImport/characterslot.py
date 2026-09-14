@@ -903,6 +903,22 @@ def _block_customization_for_doppelganger(
 _cooldown_pool_done = False
 
 
+def reset_session_caches() -> None:
+    """After a save-quit / level change. Deliberately does NOT re-arm the package load or
+    the cooldown-pool build: the not-in-gameplay tick also fires at the splash screen, and
+    loading / constructing there is the "MainGameRefs mislinked" launch crash (2026-09-14).
+    The pool is re-checked at cast time instead (refresh_cooldown_pool)."""
+    return
+
+
+def refresh_cooldown_pool() -> None:
+    """Cast time, in gameplay: a reload may have brought the class definition back from disk
+    with Gaige's pool, so re-run the (idempotent) lazy build."""
+    global _cooldown_pool_done
+    _cooldown_pool_done = False
+    _ensure_cooldown_pool()
+
+
 def _ensure_cooldown_pool() -> None:
     """
     Action-skill cooldown. Gaige's class carries Pool_DeathTrapCoolDown, whose
