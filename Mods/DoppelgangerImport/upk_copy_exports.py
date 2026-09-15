@@ -23,7 +23,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from upk_dump_props import Pkg, is_component_class  # noqa: E402
-from upk_fix_archetypes import Table, tps_export_entry_pos  # noqa: E402
+from upk_fix_archetypes import Table, split_fname, tps_export_entry_pos  # noqa: E402
 
 ATOMIC = {"Vector", "Rotator", "Color", "LinearColor", "Vector2D", "Guid", "Quat", "Box", "Matrix", "Plane"}
 OBJECT_ARRAYS = {"Skills", "Knowledge", "Prioritization", "ValueResolverChain", "ContextResolverChain", "Limits", "Materials",
@@ -86,6 +86,28 @@ class Copier:
     def map_name(self, at, data):
         idx, num = struct.unpack_from("<ii", data, at)
         struct.pack_into("<ii", data, at, self.tab.ensure_name(self.src.names[idx]), num)
+
+    # -- native tails with object refs ---------------------------------------
+    def remap_material_tail(self, data, p, end, where, cls):
+        """Material / MaterialInstanceConstant: the cooked FMaterialResource after the tags is
+        `CompileErrors count, TextureDependencyLengthMap count, MaxTextureDependencyLength,
+        Id(16), NumUserTexCoords, UniformExpressionTextures (count + object refs), ...` -- the
+        texture list is what the shaders sample (Tex#i), so those refs are remapped like tags
+        (2026-09-14; the Delegation/Merger beam particle's five BL2-copied materials)."""
+        if cls.split(".")[-1] not in ("Material", "MaterialInstanceConstant") or p + 36 > end:
+            return
+        c0, c1, maxdep = struct.unpack_from("<iii", data, p)
+        if c0 != 0 or c1 != 0:
+            self.notes.append(f"{where}: unexpected material trailer head {c0},{c1}; texture refs left alone")
+            return
+        q = p + 12 + 16 + 4                                   # Id, NumUserTexCoords
+        n, = struct.unpack_from("<i", data, q); q += 4
+        if n < 0 or n > 64 or q + 4 * n > end:
+            self.notes.append(f"{where}: unexpected texture list count {n}; left alone")
+            return
+        for k in range(n):
+            v, = struct.unpack_from("<i", data, q + 4 * k)
+            struct.pack_into("<i", data, q + 4 * k, self.map_obj(v, f"{where}.UniformExpressionTextures[{k}]"))
 
     # -- tagged block remap (in place, same size) ---------------------------
     def remap_block(self, data, p, end, where):
@@ -186,7 +208,8 @@ class Copier:
             cls, sup, outer, name, size, off = self.src.exports[si - 1]
             data = bytearray(self.src.t[off:off + size])
             leaf = self.renames.get(path, path.split(".")[-1])
-            self.tab.ensure_name(leaf.rsplit("_", 1)[0] if False else leaf)
+            base, number = split_fname(leaf)          # 'Foo_3' is FName('Foo', 4): never a literal name string
+            self.tab.ensure_name(base)
             hdr = 8 if is_component_class(self.src.class_of(si)) else 4
             # UComponent data starts with TemplateOwnerClass (an object ref, 0 = None in every cooked
             # component) and THEN NetIndex; writing -1 at offset 0 made the ref import #1 (an AkEvent)
@@ -195,6 +218,7 @@ class Copier:
             if hdr == 8:
                 struct.pack_into("<i", data, 4, -1)       # NetIndex
             tag_end = self.remap_block(data, hdr, size, path)
+            self.remap_material_tail(data, tag_end, size, path, self.src.class_of(si))
             cls_idx = self.resolve_path(self.src.full_path(cls))
             if cls_idx is None:
                 raise SystemExit(f"{path}: class {self.src.full_path(cls)} unavailable")
@@ -207,7 +231,7 @@ class Copier:
             arche_idx = self.map_obj(arche, path + ".Archetype") if arche else 0
             flags = self.src.t[epos + 24:epos + 32]
             eflags = struct.unpack_from("<I", self.src.t, epos + 40)[0]
-            blobs.append((path, leaf, cls_idx, outer_idx, arche_idx, flags, eflags, bytes(data), size - tag_end))
+            blobs.append((path, (base, number), cls_idx, outer_idx, arche_idx, flags, eflags, bytes(data), size - tag_end))
         # pass 2: entries + data at EOF
         t = self.tab.t
         p = self.tab.eo
@@ -222,9 +246,9 @@ class Copier:
         entries = b""
         base = len(t) + len(blobs) * (48 - 4 + len(tail_template))
         data_out = b""
-        for path, leaf, cls_idx, outer_idx, arche_idx, flags, eflags, data, tail_len in blobs:
-            name_idx = self.tab.name_index[leaf]
-            entry = struct.pack("<iiiii", cls_idx, 0, outer_idx, name_idx, 0) + struct.pack("<i", arche_idx) + flags + struct.pack("<iiI", len(data), base + len(data_out), eflags) + tail_template
+        for path, (base_name, number), cls_idx, outer_idx, arche_idx, flags, eflags, data, tail_len in blobs:
+            name_idx = self.tab.name_index[base_name]
+            entry = struct.pack("<iiiii", cls_idx, 0, outer_idx, name_idx, number) + struct.pack("<i", arche_idx) + flags + struct.pack("<iiI", len(data), base + len(data_out), eflags) + tail_template
             entries += entry
             data_out += data
             print(f"  copied {path} [{self.src.class_of(self.src_paths[path]).split('.')[-1]}] as #{self.new_index[path]} ({len(data)} B{', native tail ' + str(tail_len) + ' B' if tail_len else ''})")

@@ -2038,3 +2038,165 @@ Every one of these was a TPS-vs-BL2 difference in the *engine*, not in the skill
   pawn (`Physics = PHYS_None`, `SetBase`), `_on_ci_destroy`/`on_enemy_died` hide it and set
   `LifeSpan = 0.1` so the engine deletes it from native code. A refused Destroy leaves the object
   alive: never forget a seen counter, or the next spawn scan adopts the corpse's.
+
+### Merger, Leadership's popup, and the last three skills (2026-09-14/15, v57-v64)
+
+- **Merger's beams** (v57 TPS `Part_Jack_WristLaserBeam` on `FireMode_Merger`, v58 the Maliwan
+  laser start/end AkEvents in our SFX bank on `FiringModeSoundDef_Merger`). The geometry is
+  driven from `skills._merger_tick`, not the emitter: `beamdump` (same file in both games)
+  showed TPS starts each beam at the FIRST-PERSON wrist socket with its lateral offset scaled
+  x3.45 (so the beam hides behind the gauntlet) and aims every beam at one point on the
+  crosshair ray -- the eased minimum of the beams' own hit distances (`MERGER_ORIGIN_MODE="tps"`,
+  `MERGER_FP_SCALE`, `MERGER_CONVERGE_RATE`; the "shared" entry must be excluded from that
+  minimum or it ratchets down forever). Socket placement is done in the bone frame
+  (`GetBoneLocation/GetBoneQuaternion`), and the socket/manager lookups are path-cached
+  (`find_all` per tick was 45 ms). Console: `doppelskill beamshift/beamscale/beamlead/beamk/beamorigin`.
+- **Leadership's revive popup under the duration bar**: the HUD's `p1.dying1` module is
+  `swapDepths`'d above `p1.activeAbility` (`_raise_revive_module`, restored later); GFx calls
+  go through `GFxObject.Invoke(Member, args=[ASValue(Type=2, N=...)])`.
+- **Laser Surplus** (v59 Bandit icon for Sponsored By; v60-v64 visuals). BL2 has no slam, so it
+  fires on a grenade throw: `WillowPlayerController:ThrowGrenade` (PRE) gated on
+  `bThrowingGrenade` and `CanAffordGrenadeCost` (no cone on an empty pouch or key spam), then
+  `ActivateSkill(LaserSurplus_Active)`. The TPS tracer/impact particles are copied as-is; their
+  TPS materials are rebuilt at runtime as MICs of BL2's `Mat_FX_Unlit_Add_MS` /
+  `Mat_Basic_FX_Unlit_Tran_MS` (`FX_RUNTIME_MATERIALS`, `_fx_apply_materials`; the v60 package
+  clones carried TPS static permutations with no BL2 shader map and rendered as checkerboards).
+  `Laser_Default_Comp` is a channel pack (R streaks, G core, B glow) -- read as RGB it is green;
+  v64 ships a single solid-line texture (`laser_bolt_solid.png`, `upk_inline_texture.py --repaint`)
+  with the hue from the particle colour and `p_color` x2.5 for TPS's CoreStrength. The cone
+  spawns from the view location (`bSpawnFromContextViewLocation`, `LS_CONE_OFFSET`); impacts use
+  BL2's incendiary bullet burst. Description string set with `upk_set_str.py`.
+- **Inspire**: the line plays from `_on_dialog_event`; screen effects via
+  `pc.ShowScreenParticle(InitParams=node.Parameters)` with the TPS screen particles, the
+  action-skill bar hidden for their duration (screen particles are world-rendered; the HUD always
+  draws over them). Disillusion is a 50% roll on going down (`_disillusion_tick`).
+- **On My Mark's grenades** whiffed until the projectile was built the way the native throw does
+  it: `SpawnProjectile` -> `InitializeFromDefinition(..., bSkipOnSpawn=True)` -> copy the mod's
+  attributes -> `OnGrenadeSpawned` on the mod and every `*ItemPartDefinition` -> enable the
+  projectile graph's sequences (`Delivery_Lob`, `Payload_*`) through
+  `BehaviorKernel.ChangeBehaviorSequenceActivationStatus` -> `Init(Direction)` -> `DoOnSpawn()`.
+  `DetonateProjectile()` takes no arguments; `Explode(HitLocation, HitNormal)` is the fallback.
+- **Promote the Ranks' Digi-Missile Barrage**: the badass AI tree gates on the flags
+  `IsBadassDigiJack` and `CanFireUp`, neither of which reaches a hand-spawned clone, so
+  `arm_badass` sets them (`FlagDefinition.SetValue`). TPS-only assets on the barrage projectiles
+  get BL2 stand-ins (`BADASS_FIXUPS`: skill damage source, launcher muzzle flash, rocket trails
+  through `ProjectileDefinition.InFlightEffects`).
+
+### The streaming package was never rooted (2026-09-15, `rooting.py`)
+
+The fatal crash on "save-quit, continue, summon" was the last symptom of one cause: nothing
+keeps `GD_Doppelganger_Streaming` alive. BL2 keeps a character's on-demand package resident
+through the `Engine.ObjectReferencer` cooked into the file, held in
+`WillowPlayerPawnDataManager.LoadedOnDemandPackageReferencers`; our package is registered by
+NAME only (so the native loader neither hangs nor rejects it), so the engine never picks that
+referencer up. Every object of ours that no live actor or skill happens to reference is purged
+by the next periodic GC: the badass archetype and balance, Jack's AkEvents and the TPS particles
+came and went between casts (each cast paid a 250 ms `load_package`), the once-only package
+fix-ups silently reverted, the reskin's cached `SkeletalMesh` wrapper started failing
+"not instance of SkeletalMesh" (its memory had been reused), and a cached badass archetype
+wrapper finally pointed at freed memory during a spawn.
+
+Fix: our own `ObjectReferencer` in `Transient`, constructed with `RF_RootSet` (0x4000, verified
+at runtime against the engine's own rooted `Transient` package), referencing every object of ours
+in the file -- ~4900 paths read from the .upk's export table at runtime (`ROOT_KEYS`; the foreign
+forced-export packages are left alone so BL2's copies keep winning). Built on the first gameplay
+tick with Jack in play, probed every 3 s (a missing sentinel object means "purged": reload and
+re-root), rebuilt after any fallback load, released when another character is played. Alongside
+it every cache of a package object in `digijack.py` now stores a PATH and re-finds it
+(`_resolve_first`, `_get_pawn_archetype`, `_asset_cache`, `_cached_ai_class`, the balance
+fields). Console: `doppelroot [status|refresh|reload|release|gc]` -- `gc` runs the engine's
+`obj garbage` and prints the status before/after, so the rooting can be verified in one session.
+
+### Digi-Missile Barrage visuals (2026-09-15, v65)
+
+- **Jack's Promote the Ranks lines** were never triggered: in TPS the summon graph fires
+  `VOBD_Gen_Start_Askill_Promote` on the player right after each badass spawn
+  (`Behavior_TriggerDialogEvent_129/130` off the badass branches of `ActionSkill_SummonDigiJack`);
+  `skills.on_clone_spawned` now does the same for a badass.
+- **Trails pointing nowhere**: BL2's rocket trails are local-space emitters that fire backwards along
+  the projectile's rotation, and every BL2 rocket sets `bAlwaysOrientInDirectionOfMovement`; TPS's
+  barrage projectiles leave it off. Set at fix-up time on both definitions.
+- **The comet itself** (v65): TPS puts `FX_CO_FinalBoss.Particles.Part_FinalBoss_MortarProjectile_Fire`
+  on both barrage projectiles' body-composition `ParticleSystemComponent`s (scale 2 / 0.8); our copy
+  had the template NULLed (TPS-only). BL2 has no such particle (`upk_grep_names`: nothing named
+  MortarProjectile), so it is copied from Jack's TPS streaming file with its children into
+  `Quince_FX.Particles.Part_BadassShot_Fire` (`build_v65.py`; the copier's `FX_CO_FinalBoss` package
+  exports are parked under `Quince_FX`). Six emitters: two `ribbon_dark` ribbon tails
+  (`Mat_FinalBoss_ProjectileTrail_Trans` on TPS's `ProjectileTrail` streaks), a local-space head flare
+  (`Mati_SlagFlare`), `Embers` and a spawn burst (`Mat_GlowingEmbers`, textureless), and a 4x2 SubUV
+  crackle (`Mat_EridianBolts_Omni` on `Bolts_Omni`, a channel pack: R bolts, G radial glow). All four
+  materials are TPS-only: package MIC clones of BL2's FX masters (`MI_FX_MortarTrail` translucent,
+  `MI_FX_MortarGlow` / `MI_FX_MortarBolts` additive) carry the inlined textures (`ProjectileTrail`
+  512x256; `Bolts_Omni` re-encoded as the greyscale composite R + 0.35 G), and the runtime MICs in
+  `skills.FX_RUNTIME_MATERIALS` (`MortarTrail`, `MortarBolts`, `Sparkle` for the flare/embers) take
+  over before each barrage (`arm_badass` -> `_fx_apply_materials`; unnamed emitters are matched by
+  object name). `BADASS_FX_MODE` / `doppelskill barragefx psc|inflight|both` chooses between the
+  cooked component (TPS's slot) and BL2's `InFlightEffects` slot in case the component does not play;
+  `doppelskill fxmaster <material> add|tran|subuv` swaps a runtime material's master live.
+
+### Export names with numbers (v66, 2026-09-15)
+
+`doppelroot missing` listed 606 objects of ours as not resident: every particle module, emitter, LOD
+level and behavior provider our own tools had copied or cloned. They were loaded and working -- but
+unreachable by path. UE3 builds every FName from a string by splitting a trailing `_<digits>` (no
+leading zero) into the name NUMBER: the engine stores `ParticleModuleSpawn_14` as
+`('ParticleModuleSpawn', 15)` and `FName("...ParticleModuleSpawn_14")` from a path is that same pair.
+`upk_copy_exports` / `upk_clone_exports` / `upk_rename_export` wrote the whole display string as the
+name (number 0), so the display matched and every reference by index worked, while
+`find_object` by path could never match -- the reason `_fx_apply_materials` had to walk particle
+systems by property. All three tools now split through `upk_fix_archetypes.split_fname`;
+`upk_fix_name_numbers.py` rewrote the 493 existing entries in place (v66; references are by
+index, nothing else moves).
+
+### Comet materials, the skill-cosmetics audit and hold-to-retract (2026-09-15, v67-v68)
+
+- **Squares instead of sprites** came from three separate things, found by isolating emitters with
+  `doppelskill comet <ribbon|flare|embers|bolts|burst|all>`: (1) BL2's SubUV master
+  (`Mat_FX_Unlit_Add_SubUV_MS`) samples `SubUV_Texture`, not `Emissive_GP` -- the override was
+  silently ignored and every particle drew the master's flat white stub; (2) the bolt sheet's
+  greyscale composite carried the wide radial glow channel, lit to the cell edges (v67: R + 0.4 G^3);
+  (3) TPS drives the comet at HDR colours (flare x10, bolts x3-10, ribbon x1-5, a 128-unit burst with
+  alpha 0) through materials with their own falloff -- on BL2's additive masters a soft flare at x10
+  clips into a flat square. The flare/embers now use the translucent master (shape from opacity),
+  the ribbon the only additive master compiled for beam/ribbon emitters (`Mat_FX_Unlit_Add_2-Sided_MS`),
+  the curves are trimmed in the modules (`COMET_TONE`) and the burst is disabled. Those colours are
+  MEANT to clip -- (1, 0.1, 0.01) x10 lands at (1, 1, 0.1), a yellow core fading through orange to
+  red; trimmed to x0.15 the comet went plain red. Master parameter names come from dumping the
+  masters in WillowGame.upk (`Emissive_GP`/`Opc_GP` + `Emissive_GP_Channel`/`OPC_Mask_Channel`
+  static masks + `sw_SingleGP_or_DXT5`; SubUV: `SubUV_Texture`, `SubUV_Channel`, `p_color`).
+- **Cosmetics audit** (every Behavior_SpawnParticleSystem / ScreenParticle / PostAkEvent /
+  TriggerDialogEvent under the skills, TPS vs ours): Compound Interest's payout burst was NULL on
+  three of its four Compounding sequences (v68 wires it); Best Foot Forward's kill arrow
+  (`Part_BestFootForward_Up` = BL2's Goliath level-up mesh + Lilith's flare, all Startup residents)
+  and On My Mark's target marker (`PS_LaserGuided_Target`, BL2 materials) were never imported (v68
+  copies both; the marker is spawned from `skills._omm_show_marker` through the emitter pool with the
+  trace/stop sounds); Integrity's E-tech burst (`Part_EridianExplosionSmall`) is cooked into three BL2
+  maps only, so BL2's small slag explosion stands in at fix-up time. Incentives has no cosmetics in
+  TPS (a 10 s fire-rate/accuracy buff on weapon swap, no graph FX, no sound). Still open: TPS's target
+  painter beam on On My Mark (`Behavior_FireBeam` with `FireMode_TargetPainter` from the weapon's
+  SnapZoom socket -- the node's native signature takes kernel/context structs), the clone laser shot
+  sound (`Ak_Play_Cork_Wep_Laser_Maliwan_Shot_Short`, needs the v58 bank surgery) and the clones'
+  melee hit sound (`Ak_Play_Imp_Axe_Flesh`, a map-cooked BL2 event).
+- **Hold to retract**: TPS ends Expendable Assets early on a held action-skill key, then
+  `Skill_EndActionSkillEarly` ("Retract Drones", 3 s) adds `Att_ExpendableAssets_EndEarly_
+  CooldownRefundRate` x 0.4 to the cooldown's consumption rate, the rate being remaining seconds x 0.68
+  -- 82% of the unused duration comes off the cooldown. Here: the action-skill key while the skill runs
+  starts a timer (`WillowUIInteraction:InputKey`, press/release); a release before 0.75 s is the tap
+  (On My Mark), the tick past 0.75 s calls `digijack.end_action_skill_early` (the empty-bar path:
+  de-rez, deactivate once the clones are gone) and a POST hook on
+  `WillowPlayerController:StartActiveSkillCooldown` takes the refund off `SkillCooldownPool.Data`
+  (`ResourcePool.SetCurrentValue`). Corrections after testing: BL2 fills the cooldown pool at CAST
+  (`StartActiveSkillCooldown` fires with the next activation), so the refund is applied from the tick
+  once the controller reports the cooldown running -- and, like TPS's 3 s skill, drained over 3 s
+  (a fast charge-back, then the normal cooldown) rather than as a lump; the pool's counting direction
+  is measured on the first slice. Integrity's bonus shows as its own damage number (TPS does; the
+  merge is kept behind `INTEGRITY_MERGE_NUMBERS`), its burst is spawned on the enemy from the
+  conditional hook, and Best Foot Forward's arrow is imported but off (`BFF_ARROW_ENABLED`): TPS
+  shows nothing either -- the node lands on the controller there too, or it is cut content.
+- **v69**: Integrity's real burst. TPS uses BL2's own `FX_WEP_Explosions.Particles.Eridan.
+  Part_EridianExplosionSmall`, which BL2 cooks into three map files only; it is copied from
+  `Grass_Cliffs_Dynamic` as a forced export with the three of its materials that live there
+  (`Mat_CrabPortalDistortion`, `Mat_EnergyHoleSparkles`, `Mat_ShockTrail`; their textures and the two
+  other materials are Startup residents reached through imports -- only `T_Liquid_Puddle_GP_02` is
+  map-cooked too and stays an import). Copying a BL2 material keeps its shader-map Id and a BL2 texture
+  its Textures.tfc offsets, so nothing needs re-shadering or inlining.

@@ -24,6 +24,7 @@ bridges what TPS did in native code:
 Console: `doppelskill grade <leaf>` | `attr <path>` | `set <path> <value>` |
 `fire <leaf> <event>` | `active` | `gear`.
 """
+import math
 import random
 import time
 import traceback
@@ -35,6 +36,7 @@ from unrealsdk.hooks import Block, Type
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
 from .characterslot import is_doppelganger
+from . import rooting
 
 TAG = "[DoppelgangerImport]"
 
@@ -337,14 +339,31 @@ def on_skill_start(pc: UObject | None) -> None:
 
 
 def reset_session() -> None:
-    """Level change / save-quit: drop every cached package object."""
+    """Level change / save-quit: drop every cached package object, and every once-per-session
+    package edit (a reload brings the streaming package back from disk without them: the
+    runtime FX materials, the Laser Surplus / badass-barrage stand-ins) plus every path cache."""
     global _skill_def_cache, _cash_last, _gear_last, _ammo_last, _last_weapon_path, _action_skill_keys
+    global _fx_applied, _ls_fixed, _badass_fixed, _merger_manager_path, _merger_impact_path, _fx_next_try
+    global _skill_key_down_since, _skill_key_hold_done
+    _skill_key_down_since, _skill_key_hold_done = 0.0, False
     _skill_def_cache = None
     _last_weapon_path = None
     _action_skill_keys = None
     _cash_last = None
     _gear_last = -1
     _ammo_last = -1.0
+    _fx_applied = False
+    _fx_materials.clear()
+    _fx_next_try = 0.0
+    _ls_fixed = False
+    _badass_fixed = False
+    _merger_manager_path = None
+    _merger_impact_path = None
+    _body_socket_paths.clear()
+    _merger_socket_backup.clear()
+    _tracked_projectiles.clear()
+    _merger_hit_dist.clear()
+    unrealsdk.logging.info(f"{TAG} session caches reset (level change)")
 
 
 STACKS_RESET_AT_SKILL_END = ("Quince_Doppel_GreaterGood.Misc.Att_Collaborate_CurrentStacks",)
@@ -556,11 +575,218 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
             _log_once(f"instdata:fail:{label}", f"SetInstanceData({name}) on the {label} failed: " + traceback.format_exc().splitlines()[-1])
     if grade("YouHaveMyShield", pc) > 0:
         share_shield(pc, pawn)
+    if badass:
+        arm_badass(pawn)
+        try:                                     # TPS: the badass spawn branches trigger the Promote lines on Jack himself
+            from . import digijack
+            if pc.Pawn is not None and digijack._trigger_dialog(pc.Pawn, digijack.SKILL_PROMOTE_LINE_TAG, "Promote the Ranks line"):
+                n = _fired.get("badass:line", 0) + 1
+                _fired["badass:line"] = n
+                if n <= 3:
+                    unrealsdk.logging.info(f"{TAG} Promote the Ranks line triggered on {pc.Pawn.Name}")
+        except Exception:
+            _log_once("badass:line", "Promote the Ranks line failed: " + traceback.format_exc().splitlines()[-1])
     # Bolster's clone-side total (TPS's native skill wrote it from the skill's holder effect);
     # feeds the clone damage-bonus skill's damage formula. Health is enforced by digijack.
     bolster = BOLSTER_HEALTH_PER_GRADE * _bolster_grade_at_start
     if bolster > 0:
         set_attr("GD_Quince_JackClone.Misc.Att_Bolster_TotalHealthBonus", pawn, bolster)
+
+
+# TPS: the badass clone's AI tree (AIDef_DigiJack_BaseAndBadass, priority node children
+# 'BadassBlast Up' / 'BadassBlast Front') plays Anim_DigiJack_BadassBlast(_Front); the anim's timed
+# event spawns Projectile_DigiJack_BadassShot_Parent (straight up / forward), which detonates on a
+# timer into homing BadassShot_Child missiles. The tree gates on AI flags: IsBadassDigiJack (set by
+# CharClass_DigiJack_Badass's DesignerFlagStartingValues at mind init) and CanFireUp (set by the AI
+# graph's spawn trace) -- neither reliably reaches our hand-spawned clones, so they are set here.
+FLAG_IS_BADASS = "GD_Quince_JackClone.Flags.IsBadassDigiJack"
+FLAG_CAN_FIRE_UP = "GD_Quince_JackClone.Flags.CanFireUp"
+BADASS_SHOT_PARENT = "GD_Quince_JackClone.Projectiles.Projectile_DigiJack_BadassShot_Parent"
+BADASS_SHOT_CHILD = "GD_Quince_JackClone.Projectiles.Projectile_DigiJack_BadassShot_Child"
+BADASS_FIXUPS = (
+    # TPS-only assets on the barrage projectiles -> BL2 stand-ins (Behavior_Explode_9's source was OzWillowDmgSource_Laser).
+    # (v60-v64 put BL2 rocket trails on InFlightEffects; v65 restores TPS's comet, see BADASS_FX_MODE.)
+    ("Behavior_Explode", BADASS_SHOT_PARENT + ".BehaviorProviderDefinition_0.Behavior_Explode_9", "DamageSource", "class:WillowDmgSource_Skill"),
+    ("Behavior_SpawnParticleSystem", BADASS_SHOT_PARENT + ".BehaviorProviderDefinition_0.Behavior_SpawnParticleSystem_8", "ParticleEffect", "ParticleSystem:FX_WEP_Launchers.Particles.Part_Launcher_Muzzle_Incendiary"),
+)
+_badass_fixed = False
+BADASS_COMET = "Quince_FX.Particles.Part_BadassShot_Fire"       # v65: TPS's Part_FinalBoss_MortarProjectile_Fire, the comet both barrage projectiles carry
+BADASS_FX_MODE = "psc"                                         # "psc": the cooked body-composition component (as TPS); "inflight": BL2's InFlightEffects slot; "both"; `doppelskill barragefx x`
+
+
+def _badass_fixups() -> None:
+    global _badass_fixed
+    if _badass_fixed:
+        return
+    notes = []
+    try:                                     # the comet: on the projectiles' own component (cooked in v65) and/or BL2's in-flight slot
+        comet = unrealsdk.find_object("ParticleSystem", BADASS_COMET)
+        for path in (BADASS_SHOT_PARENT, BADASS_SHOT_CHILD):
+            pdef = unrealsdk.find_object("ProjectileDefinition", path)
+            pdef.InFlightEffects = comet if BADASS_FX_MODE in ("inflight", "both") else None
+            for att in pdef.BodyComposition.Attachments:
+                comp = att.Data.ComponentData.Component
+                if comp is not None and comp.Class.Name == "ParticleSystemComponent":
+                    comp.Template = comet if BADASS_FX_MODE in ("psc", "both") else None
+        notes.append(f"comet mode {BADASS_FX_MODE}")
+    except Exception as e:
+        notes.append(f"comet failed: {str(e)[:90]}")
+    for cls, leaf, prop, factor, floor in COMET_TONE:     # once: the tables persist (rooted), the floor check keeps a re-run from compounding
+        try:
+            mod = unrealsdk.find_object(cls, BADASS_COMET + "." + leaf)
+            table = getattr(mod, prop).LookupTable
+            if len(table) > 1 and table[1] >= floor:
+                for i in range(len(table)):
+                    table[i] = table[i] * factor
+                notes.append(f"{leaf} x{factor}")
+        except Exception as e:
+            notes.append(f"{leaf} tone failed: {str(e)[:80]}")
+    try:
+        comet = unrealsdk.find_object("ParticleSystem", BADASS_COMET)
+        for em in comet.Emitters:
+            if em is not None and str(em.Name) in COMET_DISABLED:
+                for lod in em.LODLevels:
+                    if lod is not None and lod.bEnabled:
+                        lod.bEnabled = False
+                        notes.append(f"{em.Name} disabled")
+    except Exception as e:
+        notes.append(f"comet emitters: {str(e)[:80]}")
+    for cls, path, prop, spec in BADASS_FIXUPS:
+        try:
+            obj = unrealsdk.find_object(cls, path)
+            kind, target = spec.split(":", 1)
+            value = unrealsdk.find_class(target) if kind == "class" else unrealsdk.find_object(kind, target)
+            if getattr(obj, prop) is None:
+                setattr(obj, prop, value)
+                notes.append(f"{path.split('.')[-1]}.{prop}")
+        except Exception as e:
+            notes.append(f"{path.split('.')[-1]}.{prop} failed: {str(e)[:70]}")
+    for path in (BADASS_SHOT_PARENT, BADASS_SHOT_CHILD):
+        try:                                     # BL2's rocket trails are local-space emitters: the projectile must turn with its velocity
+            pdef = unrealsdk.find_object("ProjectileDefinition", path)
+            if not pdef.bAlwaysOrientInDirectionOfMovement:
+                pdef.bAlwaysOrientInDirectionOfMovement = True
+                notes.append(f"{path.split('.')[-1]}.bAlwaysOrientInDirectionOfMovement")
+        except Exception as e:
+            notes.append(f"{path.split('.')[-1]} orient failed: {str(e)[:70]}")
+    _badass_fixed = True
+    unrealsdk.logging.info(f"{TAG} badass barrage fix-ups: {notes}")
+
+
+def arm_badass(pawn: UObject) -> None:
+    """A Promote the Ranks badass: the AI flags its missile-barrage attacks are gated on."""
+    _badass_fixups()
+    try:
+        _log_once("badass:fxmat", "barrage FX materials: " + _fx_apply_materials())   # the comet's runtime materials, before the first barrage
+    except Exception:
+        _log_once("badass:fxmat:fail", "barrage FX materials failed: " + traceback.format_exc().splitlines()[-1])
+    ok1 = set_flag(FLAG_IS_BADASS, pawn, True)
+    ok2 = set_flag(FLAG_CAN_FIRE_UP, pawn, True)
+    n = _fired.get("badass:armed", 0) + 1
+    _fired["badass:armed"] = n
+    if n <= 4:
+        unrealsdk.logging.info(f"{TAG} badass {pawn.Name}: IsBadassDigiJack={ok1} CanFireUp={ok2} (Digi-Missile Barrage armed)")
+
+
+_badass_probe = 0
+
+
+COMET_EMITTERS = {"ribbon": ("ParticleSpriteEmitter_14", "ParticleSpriteEmitter_1"), "flare": ("ParticleSpriteEmitter_11",),
+                  "embers": ("ParticleSpriteEmitter_12",), "burst": ("ParticleSpriteEmitter_2",), "bolts": ("ParticleSpriteEmitter_3",)}
+
+
+def _comet_enable(names) -> str:
+    """Diagnostic: enable only the named comet emitters (ParticleLODLevel.bEnabled), `all` for every one."""
+    try:
+        ps = unrealsdk.find_object("ParticleSystem", BADASS_COMET)
+    except Exception:
+        return "comet not resident"
+    wanted = set()
+    for n in names:
+        if n == "all":
+            wanted.update(e for group in COMET_EMITTERS.values() for e in group)
+        else:
+            wanted.update(COMET_EMITTERS.get(n, ()))
+    state = []
+    for em in ps.Emitters:
+        if em is None:
+            continue
+        on = str(em.Name) in wanted
+        for lod in em.LODLevels:
+            if lod is not None:
+                lod.bEnabled = on
+        state.append(f"{em.Name}={'on' if on else 'off'}")
+    return ", ".join(state)
+
+
+def _fx_dump(ps_leaf: str) -> str:
+    """Every emitter of the named particle system: LOD required-module materials, their parents and textures."""
+    ps = None
+    for ps_path in FX_PARTICLE_EMITTERS:
+        if ps_path.endswith("." + ps_leaf):
+            try:
+                ps = unrealsdk.find_object("ParticleSystem", ps_path)
+            except Exception:
+                return f"{ps_path} not resident"
+    if ps is None:
+        return f"{ps_leaf}: not a listed particle system"
+    lines = []
+    for em in ps.Emitters:
+        if em is None:
+            continue
+        for k, lod in enumerate(em.LODLevels):
+            req = lod.RequiredModule if lod is not None else None
+            mat = req.Material if req is not None else None
+            parent = None
+            texs = []
+            try:
+                parent = mat.Parent
+                for tp in mat.TextureParameterValues:
+                    tex = tp.ParameterValue
+                    if tex is None:
+                        texs.append(f"{tp.ParameterName}=None")
+                        continue
+                    mips = ""
+                    try:
+                        mips = f" {tex.SizeX}x{tex.SizeY} resident={tex.ResidentMips} requested={tex.RequestedMips} forced={bool(tex.bForceMiplevelsToBeResident)}"
+                    except Exception:
+                        pass
+                    texs.append(f"{tp.ParameterName}={tex.Name}{mips}")
+            except Exception:
+                pass
+            lines.append(f"{em.Name}[{em.EmitterName}] lod{k}: {mat._path_name() if mat is not None else None} parent={parent.Name if parent is not None else None} {texs}")
+    return "; ".join(lines)
+
+
+@hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_badass_blast_pre")
+def _on_badass_blast_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        outer = obj.Outer._path_name()
+        if "BadassBlast" not in outer and "BadassShot" not in outer:
+            return
+        how = _fx_apply_materials()          # the comet's runtime materials must be on the template before the instance activates
+        n = _fired.get("badass:fxpre", 0) + 1
+        _fired["badass:fxpre"] = n
+        if n <= 2:
+            unrealsdk.logging.info(f"{TAG} barrage FX before {obj.Name}: {how}")
+            unrealsdk.logging.info(f"{TAG} comet emitters: {_fx_dump('Part_BadassShot_Fire')}")
+    except Exception:
+        _log_once("badass:fxpre", "barrage FX pre-hook failed: " + traceback.format_exc().splitlines()[-1])
+
+
+@hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.POST, hook_identifier="doppel_badass_blast")
+def _on_badass_blast(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    global _badass_probe
+    try:
+        outer = obj.Outer._path_name()
+        if "BadassBlast" not in outer and "BadassShot" not in outer:
+            return
+        if _badass_probe < 12:
+            _badass_probe += 1
+            ctx = args.ContextObject
+            unrealsdk.logging.info(f"{TAG} badass barrage: {obj.Name} ({outer.split('.')[-2]}) on {ctx.Name if ctx is not None else None} -> {obj.ProjectileDefinition.Name if obj.ProjectileDefinition is not None else None}")
+    except Exception:
+        pass
 
 
 def share_shield(pc: UObject, pawn: UObject) -> None:
@@ -592,6 +818,8 @@ CLONE_KILLS_COUNT_AS_PLAYER_KILLS = False    # off until the OnKilledEnemy diag 
 
 
 LEADERSHIP_KILL_LISTENERS = ("BestFootForward", "TakeTheirFreedom", "JacksCache")
+KILL_SKILLS = ("Believe", "Synergy", "Winning", "AbsoluteAdvantage")       # Jack's SKILL_TYPE_Kill skills
+SKILL_TYPE_KILL = 3              # ESkillType: Passive 0, Action 1, ActionAugment 2, Kill 3, Proficiency 4
 
 
 TTF_BRIDGE = False
@@ -615,6 +843,96 @@ def _snapshot_clone_health(label: str) -> None:
         _health_snapshot_due = time.monotonic() + 0.3
 
 
+def _hostile_pawn(pc: UObject) -> UObject | None:
+    """Any live enemy of the player (the victim slot of a kill)."""
+    me = pc.Pawn
+    if me is None:
+        return None
+    from . import digijack
+    for p in unrealsdk.find_all("WillowAIPawn", exact=False):
+        try:
+            if p.Name.startswith("Default__") or p.Controller is None or digijack._is_digijack_pawn(p):
+                continue
+            if p.GetHealth() <= 0 or not p.IsEnemy(me):
+                continue
+            return p
+        except Exception:
+            continue
+    return None
+
+
+def _trigger_kill_skills(pc: UObject) -> str:
+    """What the engine does on a kill for SKILL_TYPE_Kill skills (read off
+    WillowPlayerController.UpdateKillSkills / ForceKillSkillsOff, 2026-09-14): arm the
+    kill-skill timer (KillSkillTimeRemaining, Globals.KillSkillDurationsPerPlayers[players-1]
+    times the duration multiplier) and run UpdateKillSkills(state, True) for every graded kill
+    skill in the tree -- that starts the ones not running (no stacking) and the HUD's kill-skill
+    icons; the timer's expiry (ForceKillSkillsOff) ends them together."""
+    tree = pc.PlayerSkillTree
+    if tree is None:
+        return "no skill tree"
+    duration = 7.0
+    try:
+        g = unrealsdk.find_object("GlobalsDefinition", "GD_Globals.General.Globals")
+        players = max(1, min(4, len([p for p in unrealsdk.find_all("WillowPlayerController", exact=False) if not p.Name.startswith("Default__") and p.Pawn is not None])))
+        duration = float(g.KillSkillDurationsPerPlayers[players - 1].Duration) * float(pc.KillSkillDurationMultiplier or 1.0)
+    except Exception:
+        pass
+    graded = []
+    for sd in tree.Skills:                       # PlayerSkillTreeSkillData: Definition, Grade
+        d = sd.Definition
+        try:
+            if d is not None and int(d.SkillType) == SKILL_TYPE_KILL and int(sd.Grade) > 0:
+                graded.append(f"{d.Name}:g{sd.Grade}")
+        except Exception:
+            pass
+    # UpdateKillSkills(bEnable) walks the tree itself (its SkillState is a local, not a parameter)
+    # and starts every kill skill afresh each call (four clone deaths = four Synergies,
+    # 2026-09-14): the engine only calls it when the timer has run out, otherwise it just
+    # refreshes the timer. Same here.
+    global _kill_skills_until
+    remaining = float(pc.KillSkillTimeRemaining)
+    running = any(active_skill(k_, pc) is not None for k_ in KILL_SKILLS)
+    ok = None
+    if not running:
+        ok = pc.UpdateKillSkills(bEnable=True)
+    pc.KillSkillTimeRemaining = duration
+    pc.DurationOfLastKillSkillActivation = duration
+    _kill_skills_until = time.monotonic() + duration
+    return f"{'refreshed' if running else f'UpdateKillSkills(True) -> {ok}'} (timer was {remaining:.2f}) for {graded}, {duration:.1f}s"
+
+
+_kill_skills_until = 0.0
+_kill_skill_probe_at = 0.0
+
+
+def _kill_skill_tick(now: float) -> None:
+    """Does the engine run KillSkillTimeRemaining down and switch the skills off? Probe once a
+    second after a Leadership kill; if the timer is not moving, end them ourselves."""
+    global _kill_skill_probe_at, _kill_skills_until
+    if not _kill_skills_until:
+        return
+    pc = _pc()
+    if pc is None:
+        return
+    if now >= _kill_skill_probe_at:
+        _kill_skill_probe_at = now + 1.0
+        try:
+            running = [k_ for k_ in KILL_SKILLS if active_skill(k_, pc) is not None]
+            unrealsdk.logging.info(f"{TAG} kill-skill timer {float(pc.KillSkillTimeRemaining):.2f} s, running {running}")
+        except Exception:
+            pass
+    if now >= _kill_skills_until + 0.5:
+        _kill_skills_until = 0.0
+        try:
+            if float(pc.KillSkillTimeRemaining) > 0.5 and any(active_skill(k_, pc) is not None for k_ in KILL_SKILLS):
+                pc.KillSkillTimeRemaining = 0.0
+                pc.ForceKillSkillsOff()
+                unrealsdk.logging.info(f"{TAG} kill-skill timer never ran down: ForceKillSkillsOff() from the mod")
+        except Exception:
+            _log_once("killskill:off", "ForceKillSkillsOff failed: " + traceback.format_exc().splitlines()[-1])
+
+
 def on_clone_died(pawn: UObject, badass: bool) -> None:
     """A Digi-Jack dies: raise CE_CloneDespawned on ITS body-death graph, what TPS's native action
     skill did when it retired one. That 'Skill' sequence sends CloneDied to Teamwork, Commitment,
@@ -629,18 +947,33 @@ def on_clone_died(pawn: UObject, badass: bool) -> None:
     a kill") is done directly."""
     global _clone_deaths_this_cast
     _clone_deaths_this_cast += 1
-    if not fire_on_clone(pawn, "CE_CloneDespawned"):
+    despawned = fire_on_clone(pawn, "CE_CloneDespawned")
+    if not despawned:
         for leaf in CLONE_DIED_LISTENERS:
             fire(leaf, "CloneDied", other=pawn)
     pc = _pc()
     if pc is not None and grade("Leadership", pc) > 0:
-        for leaf in LEADERSHIP_KILL_LISTENERS:
-            fire(leaf, "CE_LeadershipActivate", other=pawn)
+        # "counts as if you had killed an enemy": the kill-event listeners (Best Foot Forward,
+        # Take Their Freedom, Jack's Cache) hear TPS's CE_LeadershipActivate; the kill skills go
+        # through the engine's kill-skill timer below. (WillowPlayerPawn.KilledEnemy(clone) on
+        # top of that started Synergy a second time -- stacking icon, 2026-09-14.)
+        killed = False
+        if not despawned:
+            # only when the death graph did not run: its CloneDied reaches Leadership, whose own
+            # SkillCustomEvent nodes send CE_LeadershipActivate (a second send here doubled Take
+            # Their Freedom's heal and Best Foot Forward's counter, traced 2026-09-15)
+            for leaf in LEADERSHIP_KILL_LISTENERS:
+                fire(leaf, "CE_LeadershipActivate", other=pawn)
+        how = "none"
         try:
-            pc.GetSkillManager().NotifySkillEvent(EventType=SEVT_KILLED_ENEMY, EventInstigator=pc, EventRecipient=pawn)
-            _log_once("leadership:kill", "Leadership: clone death raised as a player kill (kill skills)")
+            how = _trigger_kill_skills(pc)
         except Exception:
-            _log_once("leadership:fail", "Leadership NotifySkillEvent failed: " + traceback.format_exc().splitlines()[-1])
+            _log_once("leadership:killskills", "Leadership kill-skill start failed: " + traceback.format_exc().splitlines()[-1])
+        n = _fired.get("leadership:kill", 0) + 1
+        _fired["leadership:kill"] = n
+        if n <= 4:
+            unrealsdk.logging.info(f"{TAG} Leadership: clone death counted as a kill (KilledEnemy(clone) {killed}; kill skills {how}); graded "
+                                   f"{[k_ for k_ in KILL_SKILLS if grade(k_, pc) > 0]}; listeners graded {[k_ for k_ in LEADERSHIP_KILL_LISTENERS if grade(k_, pc) > 0]}")
 
 
 def on_clone_killed(victim: UObject, clone: UObject) -> None:
@@ -852,6 +1185,774 @@ def on_enemy_died(pawn: UObject) -> None:
         _fired["ci:died"] = _fired.get("ci:died", 0) + 1
 
 
+# ---------------------------------------------------------------- Delegation
+# Delegation's graph runs whole in BL2 (traced 2026-09-14: shield+health damage summed, alive
+# clones counted, the player healed by the delegated share, one Projectile_Delegation per
+# clone with the clone as Instigator = homing target). The projectile's own graph then deals
+# that share to the clone from ProjectileDefinition.OnCloseToTarget -- a TPS-only event BL2's
+# WillowProjectile never raises (6 spawns, 0 damage nodes). The mod watches the bolts and
+# raises the event through the kernel when one reaches its clone.
+DELEGATION_BPD = "Quince_Doppel_GreaterGood.Skills.Delegation.BehaviorProviderDefinition_0"
+DELEGATION_PROJECTILE = "Projectile_Delegation"
+DELEGATION_PROJ_BPD = "Quince_Doppel_GreaterGood.Projectiles.Projectile_Delegation.BehaviorProviderDefinition_0"
+DELEGATION_CLOSE = 150.0         # units: the bolts circle their clone for a second or two before they get within 90
+DELEGATION_TIMEOUT = 4.0         # seconds: a bolt that never gets close still pays out
+_delegation_bolts: dict[str, float] = {}      # projectile path -> spawn time
+_delegation_seen: set[str] = set()
+
+
+@hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.POST, hook_identifier="doppel_delegation_spawn")
+def _on_delegation_spawn(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        if obj.Outer._path_name().replace(":", ".") != DELEGATION_BPD:
+            return
+        now = time.monotonic()
+        for proj in unrealsdk.find_all("WillowServerSideProjectile", exact=False):
+            d = proj.Definition
+            if d is None or d.Name != DELEGATION_PROJECTILE or proj.Name.startswith("Default__"):
+                continue
+            path = proj._path_name()
+            if path not in _delegation_seen:
+                _delegation_seen.add(path)
+                _delegation_bolts[path] = now
+        if len(_delegation_seen) > 400:
+            _delegation_seen.intersection_update(_delegation_bolts)
+    except Exception:
+        _log_once("delegation:spawn", "Delegation spawn hook failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def _delegation_close_to_target(proj: UObject, why: str) -> None:
+    """TPS's OnCloseToTarget(ConsumerHandle, CurrentTarget): the bolt's graph deals the delegated
+    damage to its clone (CauseDamage_94) and destroys itself."""
+    target = proj.HomingActor
+    try:
+        provider = unrealsdk.find_object("BehaviorProviderDefinition", DELEGATION_PROJ_BPD)
+        _kernel().ActivateBehaviorEventFromScript(ConsumerHandle=proj.GetBehaviorConsumerHandle(), ProviderDefinition=provider,
+                                                  EventName="OnCloseToTarget", EventOutputToActivate=0, Parameters=event_params(target))
+        n = _fired.get("delegation:hit", 0) + 1
+        _fired["delegation:hit"] = n
+        if n <= 4:
+            unrealsdk.logging.info(f"{TAG} Delegation bolt {proj.Name} -> {target.Name if target is not None else None} ({why}, #{n})")
+    except Exception:
+        _log_once("delegation:fire", "Delegation OnCloseToTarget failed: " + traceback.format_exc().splitlines()[-1])
+    try:
+        if not proj.bDeleteMe:                     # Destroy() is refused on these; the graph's Destroy too
+            proj.SetHidden(True)
+            proj.LifeSpan = 0.1
+    except Exception:
+        pass
+
+
+def _delegation_tick(now: float) -> None:
+    if not _delegation_bolts:
+        return
+    for path, t0 in list(_delegation_bolts.items()):
+        try:
+            proj = unrealsdk.find_object("WillowServerSideProjectile", path)
+        except Exception:
+            proj = None
+        if proj is None or proj.bDeleteMe:
+            _delegation_bolts.pop(path, None)
+            continue
+        try:
+            target = proj.HomingActor
+            if target is None:
+                if now - t0 > DELEGATION_TIMEOUT:
+                    _delegation_bolts.pop(path, None)
+                    proj.LifeSpan = 0.1
+                continue
+            a, b = proj.Location, target.Location
+            dist = ((a.X - b.X) ** 2 + (a.Y - b.Y) ** 2 + (a.Z - b.Z) ** 2) ** 0.5
+            if dist <= DELEGATION_CLOSE or now - t0 > DELEGATION_TIMEOUT:
+                _delegation_bolts.pop(path, None)
+                _delegation_close_to_target(proj, f"{dist:.0f} units after {now - t0:.2f}s")
+        except Exception:
+            _delegation_bolts.pop(path, None)
+            _log_once("delegation:tick", "Delegation bolt check failed: " + traceback.format_exc().splitlines()[-1])
+
+
+# ---------------------------------------------------------------- Merger
+# The dual wrist beams are BL2's WillowLightProjectileManager beams (Behavior_FireBeam ->
+# AddBeam) from the two wrist sockets. TPS aimed them with bFirstPersonSource (a TPS-only
+# flag); in BL2 they leave the third-person sockets and land apart. Probe first: what the
+# manager holds for them while they fire.
+MERGER_BEAM_BPD = "Quince_Doppel_FreeEnterprise.SpecialMoves.SpecialMove_DualLaser.BehaviorProviderDefinition_1"
+MERGER_SOCKETS = ("L_WristBeam_Muzzle", "R_WristBeam_Muzzle")
+_merger_beams_until = 0.0
+_merger_probe_lines = 0
+_merger_beam_sockets: dict[int, str] = {}     # beam index -> wrist socket it was fired from
+MERGER_FORWARD, MERGER_SIDE, MERGER_UP = 60.0, 12.0, 40.0     # beam start in the controller's view frame (calibrated by the probe)
+
+
+def _v(x) -> str:
+    try:
+        return f"({x.X:.0f},{x.Y:.0f},{x.Z:.0f})"
+    except Exception:
+        return str(x)
+
+
+@hook("WillowGame.Behavior_FireBeam:ApplyBehaviorToContext", Type.POST, hook_identifier="doppel_merger_beam")
+def _on_merger_beam(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    global _merger_beams_until
+    try:
+        if obj.Outer._path_name().replace(":", ".") != MERGER_BEAM_BPD:
+            return
+        _merger_beams_until = time.monotonic() + 5.0
+        _merger_beam_sockets.clear()
+        global _merger_motion_lines
+        _merger_motion_lines = 0
+        _merger_prev_origin.clear()
+        if _fired.get("merger:fire", 0) < 3:
+            unrealsdk.logging.info(f"{TAG} Merger beam node {obj.Name} on {args.ContextObject}")
+        _fired["merger:fire"] = _fired.get("merger:fire", 0) + 1
+    except Exception:
+        _log_once("merger:hook", "Merger beam hook failed: " + traceback.format_exc().splitlines()[-1])
+
+
+_merger_manager_path: str | None = None
+_merger_impact_path: str | None = None
+MERGER_IMPACT_NAMES = ("Bullet_Laser_Shock", "Bullet_Shock", "Bullet_Shock_Impact", "Bullet_Impact_Shock")
+
+
+def _merger_impact_def() -> UObject | None:
+    """TPS's wrist beams carry GD_Cork_Impacts.Bullets.Bullet_Laser_Shock (hit flash/decal/sound);
+    ours were imported with none. Use it if it came along, else BL2's own shock bullet impact."""
+    global _merger_impact_path
+    if _merger_impact_path == "":
+        return None
+    if _merger_impact_path:
+        try:
+            return unrealsdk.find_object("WillowImpactDefinition", _merger_impact_path)
+        except Exception:
+            _merger_impact_path = None
+    found = {}
+    try:
+        for d in unrealsdk.find_all("WillowImpactDefinition", exact=False):
+            n = d.Name
+            if n in MERGER_IMPACT_NAMES and n not in found:
+                found[n] = d
+    except Exception:
+        pass
+    for n in MERGER_IMPACT_NAMES:
+        if n in found:
+            _merger_impact_path = found[n]._path_name()
+            unrealsdk.logging.info(f"{TAG} Merger impact definition: {_merger_impact_path}")
+            return found[n]
+    _merger_impact_path = ""
+    unrealsdk.logging.info(f"{TAG} Merger impact definition: none of {MERGER_IMPACT_NAMES} is loaded")
+    return None
+
+
+def _merger_manager(pawn: UObject) -> UObject | None:
+    global _merger_manager_path
+    if _merger_manager_path is not None:
+        try:
+            mgr = unrealsdk.find_object("WillowLightProjectileManager", _merger_manager_path)
+            if mgr.PawnOwner is not None and mgr.PawnOwner.Name == pawn.Name:
+                return mgr
+        except Exception:
+            pass
+        _merger_manager_path = None
+    for mgr in unrealsdk.find_all("WillowLightProjectileManager", exact=False):
+        try:
+            if mgr.PawnOwner is not None and mgr.PawnOwner.Name == pawn.Name:
+                _merger_manager_path = mgr._path_name()
+                return mgr
+        except Exception:
+            continue
+    return None
+
+
+def _aim_point(pc: UObject, pawn: UObject, max_range: float = 8000.0):
+    """Where the crosshair lands: FastTrace bisection along the camera ray (Trace() never hits
+    world geometry through the SDK, FastTrace only answers clear/blocked)."""
+    cam = pawn.GetPawnViewLocation()
+    rot = pc.Rotation
+    pitch, yaw = rot.Pitch * math.pi / 32768.0, rot.Yaw * math.pi / 32768.0
+    d = (math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch))
+    def at(t):
+        return unrealsdk.make_struct("Vector", X=cam.X + d[0] * t, Y=cam.Y + d[1] * t, Z=cam.Z + d[2] * t)
+    lo, hi = 60.0, max_range                      # start outside the pawn's own cylinder
+    if pc.FastTrace(TraceEnd=at(hi), TraceStart=at(lo)):
+        return at(hi)
+    for _ in range(13):
+        mid = (lo + hi) / 2
+        if pc.FastTrace(TraceEnd=at(mid), TraceStart=at(lo)):
+            lo = mid
+        else:
+            hi = mid
+    return at(hi)
+
+
+def _fp_socket(pawn: UObject, socket: str):
+    """World location of a socket on Jack's first-person arms."""
+    from .characterslot import _find_hands_component
+    comp = _find_hands_component(pawn)
+    if comp is None:
+        return None
+    zero = unrealsdk.make_struct("Vector", X=0, Y=0, Z=0)
+    rot0 = unrealsdk.make_struct("Rotator", Pitch=0, Yaw=0, Roll=0)
+    r = comp.GetSocketWorldLocationAndRotation(InSocketName=socket, OutLocation=zero, OutRotation=rot0)
+    if isinstance(r, tuple):
+        for v in r:
+            if hasattr(v, "X"):
+                return v
+    return None
+
+
+_merger_proxy_path: str | None = None
+
+
+def _merger_proxy(pawn: UObject) -> UObject | None:
+    """An invisible Emitter the beams lock on to (BeamLocationData.Actor); moved to the view
+    ray every tick, so both beams converge on the crosshair and follow the pitch."""
+    global _merger_proxy_path
+    proxy = None
+    if _merger_proxy_path:
+        try:
+            proxy = unrealsdk.find_object("Emitter", _merger_proxy_path)
+            if proxy.bDeleteMe:
+                proxy = None
+        except Exception:
+            proxy = None
+    if proxy is None:
+        loc = pawn.Location
+        tried = []
+        for cname in ("Emitter", "TargetPoint", "Note", "DynamicSMActor"):
+            try:
+                cls = unrealsdk.find_class(cname)
+                proxy = pawn.Spawn(SpawnClass=cls, SpawnOwner=pawn, SpawnTag="None", SpawnLocation=loc, SpawnRotation=pawn.Rotation,
+                                   ActorTemplate=None, bNoCollisionFail=True)
+                tried.append(f"{cname}:{proxy.Name if proxy is not None else None}")
+                if proxy is not None:
+                    break
+            except Exception as e:
+                tried.append(f"{cname}:{e!r}"[:80])
+        _merger_proxy_path = proxy._path_name() if proxy is not None else None
+        _log_once("merger:proxy:" + str(proxy is not None), f"Merger: beam target proxy spawn {tried}")
+    return proxy
+
+
+MERGER_BODY = "Quince_Char_Doppelganger.Mesh.Skel_Doppelganger_Body"
+MERGER_AIM_SOCKETS = {"L_WristBeam_Muzzle": "FX_Mark", "R_WristBeam_Muzzle": "MissionDirectParticle"}   # Root-bone sockets of Jack's body, re-aimed while the beams run ('Spawn' never took a rotation)
+_merger_socket_backup: dict[str, tuple] = {}
+_merger_yaw_trim: dict[str, int] = {}          # (old feedback trim; kept for the fallback path only)
+_merger_bone_failed = False                    # GetBoneLocation/GetBoneQuaternion unavailable -> pawn-frame fallback
+
+
+def _quat_axes(q):
+    """Rows = the X/Y/Z axes of a UE3 quaternion's rotation, in world space."""
+    x, y, z, w = float(q.X), float(q.Y), float(q.Z), float(q.W)
+    x2, y2, z2 = x + x, y + y, z + z
+    xx, xy, xz = x * x2, x * y2, x * z2
+    yy, yz, zz = y * y2, y * z2, z * z2
+    wx, wy, wz = w * x2, w * y2, w * z2
+    return ((1.0 - (yy + zz), xy + wz, xz - wy),
+            (xy - wz, 1.0 - (xx + zz), yz + wx),
+            (xz + wy, yz - wx, 1.0 - (xx + yy)))
+
+
+def _rot_axes(pitch: int, yaw: int, roll: int = 0):
+    """Rows = the axes of UE3's FRotationMatrix(Rotator)."""
+    k = math.pi / 32768.0
+    sp, cp = math.sin(pitch * k), math.cos(pitch * k)
+    sy, cy = math.sin(yaw * k), math.cos(yaw * k)
+    sr, cr = math.sin(roll * k), math.cos(roll * k)
+    return ((cp * cy, cp * sy, sp),
+            (sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp),
+            (-(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp))
+
+
+def _dot(a, b) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _axes_to_rotator(ax) -> tuple[int, int, int]:
+    """UE3 FMatrix::Rotator() on a row-axes matrix, in Unreal rotation units."""
+    X, Y, Z = ax
+    pitch = math.atan2(X[2], math.sqrt(X[0] * X[0] + X[1] * X[1]))
+    yaw = math.atan2(X[1], X[0])
+    sy_axis = _rot_axes(int(pitch * 32768.0 / math.pi), int(yaw * 32768.0 / math.pi), 0)[1]
+    roll = math.atan2(_dot(Z, sy_axis), _dot(Y, sy_axis))
+    k = 32768.0 / math.pi
+    return int(round(pitch * k)) & 0xFFFF, int(round(yaw * k)) & 0xFFFF, int(round(roll * k)) & 0xFFFF
+
+
+def _place_socket_world(mesh: UObject, so: UObject, origin, pitch: int, yaw: int) -> bool:
+    """Set a socket's RelativeLocation/Rotation so that it sits at `origin` facing (pitch, yaw)
+    in world space RIGHT NOW, from its bone's actual world transform (GetBoneLocation /
+    GetBoneQuaternion, Space 0 = world). The body mesh's yaw lags the pawn's and its Root bone
+    rides the jump/strafe animations, which is what made a pawn-frame offset drift against
+    the first-person view (2026-09-15)."""
+    bone = str(so.BoneName)
+    bl = mesh.GetBoneLocation(BoneName=bone, Space=0)
+    bq = mesh.GetBoneQuaternion(BoneName=bone, Space=0)
+    B = _quat_axes(bq)                                   # bone axes in world
+    d = (origin.X - bl.X, origin.Y - bl.Y, origin.Z - bl.Z)
+    try:                                                 # the relative location is scaled by the component
+        s3 = mesh.Scale3D
+        sx, sy_, sz = float(mesh.Scale) * float(s3.X), float(mesh.Scale) * float(s3.Y), float(mesh.Scale) * float(s3.Z)
+    except Exception:
+        sx = sy_ = sz = 1.0
+    so.RelativeLocation = unrealsdk.make_struct("Vector", X=_dot(d, B[0]) / (sx or 1.0), Y=_dot(d, B[1]) / (sy_ or 1.0), Z=_dot(d, B[2]) / (sz or 1.0))
+    D = _rot_axes(pitch, yaw, 0)                         # desired socket axes in world
+    # relative = desired * bone^-1 (row-vector convention): row i of R_rel = D[i] expressed in bone axes
+    R = tuple((_dot(D[i], B[0]), _dot(D[i], B[1]), _dot(D[i], B[2])) for i in range(3))
+    p_, y_, r_ = _axes_to_rotator(R)
+    so.RelativeRotation = unrealsdk.make_struct("Rotator", Pitch=p_, Yaw=y_, Roll=r_)
+    return True
+
+
+_body_socket_paths: dict[str, str] = {}      # socket name -> object path (a find_all over every SkeletalMeshSocket per beam per tick cost ~45 ms a frame, 2026-09-15)
+
+
+def _body_socket(name: str) -> UObject | None:
+    path = _body_socket_paths.get(name)
+    if path is not None:
+        try:
+            return unrealsdk.find_object("SkeletalMeshSocket", path)
+        except Exception:
+            _body_socket_paths.pop(name, None)
+    for so in unrealsdk.find_all("SkeletalMeshSocket", exact=False):
+        try:
+            if str(so.SocketName) == name and so._path_name().replace(":", ".").startswith(MERGER_BODY + "."):   # Outer:Sub paths
+                _body_socket_paths[name] = so._path_name()
+                return so
+        except Exception:
+            continue
+    return None
+
+
+def _merger_restore_sockets() -> None:
+    for name, (loc, rot) in list(_merger_socket_backup.items()):
+        so = _body_socket(name)
+        if so is not None:
+            so.RelativeLocation = unrealsdk.make_struct("Vector", X=loc[0], Y=loc[1], Z=loc[2])
+            so.RelativeRotation = unrealsdk.make_struct("Rotator", Pitch=rot[0], Yaw=rot[1], Roll=rot[2])
+    _merger_socket_backup.clear()
+
+
+MERGER_ORIGIN = [60.0, 22.0, -12.0]      # beam start in camera space: forward, side (mirrored per wrist), up; `doppelskill beamorigin f s u`
+MERGER_SHIFT = [0.0, 0.0, 0.0]           # common camera-space nudge for both beams; `doppelskill beamshift f s u`
+MERGER_BEAM_SCALE = 1.0                  # beam particle component scale (TPS runs it at 1.0 -- beamdump 2026-09-15); `doppelskill beamscale x`
+# Measured in TPS (beamdump, standing still): the beam starts where the first-person wrist socket
+# is, with its camera-space side/up components multiplied by ~3.45 -- i.e. ~113 units out, wide
+# and LOW (L (113,-28,-24), R (115,+47,-23)), behind and below the drawn gauntlets, whose
+# foreground FOV hides the first stretch; the beam then appears to leave the gauntlet tip. Both
+# beams end on the crosshair ray (5000 units out when nothing is hit), so they converge.
+MERGER_FP_SCALE = 3.45                   # `doppelskill beamk x`
+MERGER_CONVERGE_DEFAULT = 5000.0         # TPS's BeamMaxLockOnDistance: aim point when the beam hits nothing
+_merger_hit_dist: dict = {}              # beam index -> distance from the camera to its end point; "shared" -> the eased aim distance both beams use
+MERGER_CONVERGE_RATE = 12.0              # 1/s: easing rate of the shared aim distance
+MERGER_LEAD = 1.0                        # frames of pawn velocity the origin is led by (`doppelskill beamlead x`). Measured 2026-09-15: PlayerTick runs before the pawn's move, the beam manager samples the socket before it too, the camera after -- one frame of motion
+_merger_motion_lines = 0                 # per activation: lag measurement lines while moving
+_merger_prev_origin: dict[str, tuple] = {}
+_last_dt = 1.0 / 60.0
+_last_view_yaw: int | None = None
+_last_view_pitch: int | None = None
+MERGER_ORIGIN_MODE = "tps"               # "tps": first-person socket, lateral x MERGER_FP_SCALE (measured in TPS); "camera": fixed camera-frame offsets; "socket": the projected first-person socket
+
+
+def _beam_origin(pc: UObject, pawn: UObject, socket: str):
+    """Where a wrist beam should start. The first-person arms are not drawn where their world
+    sockets are (foreground FOV, camera-relative placement), so a fixed camera-frame offset
+    tuned against the drawn gauntlet tips is the reliable version; the socket projection is
+    kept for comparison."""
+    if MERGER_ORIGIN_MODE == "socket":
+        fp = _fp_socket(pawn, socket)
+        return _apparent_fp_point(pc, pawn, fp) if fp is not None else None
+    cam0 = pawn.GetPawnViewLocation()
+    cam = cam0
+    rot = pc.Rotation
+    lead = MERGER_LEAD * _last_dt
+    if lead:
+        try:                                     # lead the pawn's motion by the sampling lag (jumps/strafes dragged the beams behind the view)
+            vel = pawn.Velocity
+            cam = unrealsdk.make_struct("Vector", X=cam.X + vel.X * lead, Y=cam.Y + vel.Y * lead, Z=cam.Z + vel.Z * lead)
+        except Exception:
+            pass
+    pitch, yaw = rot.Pitch * math.pi / 32768.0, rot.Yaw * math.pi / 32768.0
+    F = (math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch))
+    R = (-math.sin(yaw), math.cos(yaw), 0.0)
+    U = (-math.sin(pitch) * math.cos(yaw), -math.sin(pitch) * math.sin(yaw), math.cos(pitch))
+    if MERGER_ORIGIN_MODE == "tps":
+        fp = _fp_socket(pawn, socket)
+        if fp is None:
+            return None
+        d = (fp.X - cam0.X, fp.Y - cam0.Y, fp.Z - cam0.Z)     # the socket against the un-led camera: its own frame
+        x = _dot(d, F) + MERGER_SHIFT[0]
+        y = _dot(d, R) * MERGER_FP_SCALE + MERGER_SHIFT[1]
+        z = _dot(d, U) * MERGER_FP_SCALE + MERGER_SHIFT[2]
+        return unrealsdk.make_struct("Vector", X=cam.X + x * F[0] + y * R[0] + z * U[0], Y=cam.Y + x * F[1] + y * R[1] + z * U[1], Z=cam.Z + x * F[2] + y * R[2] + z * U[2])
+    x, y, z = MERGER_ORIGIN
+    y = -y if socket.startswith("L_") else y
+    x, y, z = x + MERGER_SHIFT[0], y + MERGER_SHIFT[1], z + MERGER_SHIFT[2]
+    return unrealsdk.make_struct("Vector", X=cam.X + x * F[0] + y * R[0] + z * U[0], Y=cam.Y + x * F[1] + y * R[1] + z * U[1], Z=cam.Z + x * F[2] + y * R[2] + z * U[2])
+
+
+def _apparent_fp_point(pc: UObject, pawn: UObject, fp):
+    """The first-person arms are drawn with the controller's ForegroundFOV, the world with
+    FOVAngle: a world-space point at a first-person socket shows up nearer the screen centre
+    than the arms do. Push the point's camera-lateral components out by
+    tan(FOVAngle/2) / tan(ForegroundFOV/2) so a world effect lands on the drawn wrist."""
+    try:
+        fov_world, fov_fore = float(pc.FOVAngle), float(pc.ForegroundFOV)
+        if fov_fore <= 1.0 or fov_world <= 1.0:
+            return fp
+        k = math.tan(math.radians(fov_world) / 2) / math.tan(math.radians(fov_fore) / 2)
+        cam = pawn.GetPawnViewLocation()
+        rot = pc.Rotation
+        pitch, yaw = rot.Pitch * math.pi / 32768.0, rot.Yaw * math.pi / 32768.0
+        F = (math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch))
+        R = (-math.sin(yaw), math.cos(yaw), 0.0)
+        U = (-math.sin(pitch) * math.cos(yaw), -math.sin(pitch) * math.sin(yaw), math.cos(pitch))
+        d = (fp.X - cam.X, fp.Y - cam.Y, fp.Z - cam.Z)
+        x = d[0] * F[0] + d[1] * F[1] + d[2] * F[2]
+        y = d[0] * R[0] + d[1] * R[1] + d[2] * R[2]
+        z = d[0] * U[0] + d[1] * U[1] + d[2] * U[2]
+        y, z = y * k, z * k
+        if _fired.get("merger:fov", 0) < 1:
+            _fired["merger:fov"] = 1
+            unrealsdk.logging.info(f"{TAG} Merger: world FOV {fov_world:.1f}, foreground FOV {fov_fore:.1f}, lateral scale {k:.3f}")
+        return unrealsdk.make_struct("Vector", X=cam.X + x * F[0] + y * R[0] + z * U[0], Y=cam.Y + x * F[1] + y * R[1] + z * U[1], Z=cam.Z + x * F[2] + y * R[2] + z * U[2])
+    except Exception:
+        _log_once("merger:fov", "FOV correction failed: " + traceback.format_exc().splitlines()[-1])
+        return fp
+
+
+def _merger_tick(now: float) -> None:
+    """Steer the wrist beams the way TPS's bFirstPersonSource did. Measured 2026-09-14: a beam's
+    direction is its source SOCKET's rotation (with no socket the manager falls back to the
+    pawn's yaw-only rotation, whatever actor is named; a locked target aims at the target
+    actor itself; no proxy actor spawns from here). The wrist sockets ride the arms, which the
+    dual-laser animation splays (~30 degrees apart). So two sockets on the body's Root bone are
+    borrowed for the duration: every tick their relative location is set to the first-person
+    wrist position and their relative rotation to the view pitch."""
+    global _merger_probe_lines, _merger_bone_failed, _merger_tick_cost
+    if now > _merger_beams_until:
+        if _merger_socket_backup:
+            _merger_restore_sockets()
+            if _merger_tick_cost:
+                unrealsdk.logging.info(f"{TAG} Merger tick cost: max {max(_merger_tick_cost) * 1000:.1f} ms, mean {sum(_merger_tick_cost) / len(_merger_tick_cost) * 1000:.1f} ms over {len(_merger_tick_cost)} ticks")
+                _merger_tick_cost = []
+        return
+    t0 = time.perf_counter()
+    try:
+        _merger_tick_body(now)
+    finally:
+        _merger_tick_cost.append(time.perf_counter() - t0)
+
+
+_merger_tick_cost: list[float] = []
+
+
+def _merger_tick_body(now: float) -> None:
+    global _merger_probe_lines, _merger_bone_failed
+    pc = _pc()
+    pawn = pc.Pawn if pc is not None else None
+    if pawn is None:
+        return
+    try:
+        mgr = _merger_manager(pawn)
+        if mgr is None:
+            _log_once("merger:nomgr", "Merger: no WillowLightProjectileManager owned by the player pawn")
+            return
+        base = pawn.Location
+        try:                                     # the body mesh hangs below the pawn's centre: Root sits at its feet
+            mt = pawn.Mesh.Translation
+            root = (base.X + mt.X, base.Y + mt.Y, base.Z + mt.Z)
+        except Exception:
+            root = (base.X, base.Y, base.Z)
+        yaw = pawn.Rotation.Yaw * math.pi / 32768.0
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        pitch = int(pc.Rotation.Pitch)
+        view_yaw = int(pc.Rotation.Yaw)
+        for i, b in enumerate(mgr.MyBeams):
+            core = b.CoreBeamState
+            if not core.bEnabled:
+                continue
+            socket = str(core.SourceData.Socket)
+            if socket in MERGER_SOCKETS:
+                _merger_beam_sockets[i] = socket
+            socket = _merger_beam_sockets.get(i)
+            if socket is None:
+                continue
+            aim_name = MERGER_AIM_SOCKETS[socket]
+            so = _body_socket(aim_name)
+            if so is None:
+                _log_once("merger:socket:" + aim_name, f"Merger: body socket {aim_name} not found")
+                continue
+            if aim_name not in _merger_socket_backup:
+                l, r = so.RelativeLocation, so.RelativeRotation
+                _merger_socket_backup[aim_name] = ((l.X, l.Y, l.Z), (r.Pitch, r.Yaw, r.Roll))
+            fp = _beam_origin(pc, pawn, socket)
+            placed = False
+            aim_pitch, aim_yaw = pitch, view_yaw
+            if fp is not None and MERGER_ORIGIN_MODE == "tps":
+                # a BL2 free beam runs straight along its socket's rotation, so point each beam at
+                # a spot on the crosshair ray: as far as this beam's last impact (5000 out when it
+                # hit nothing) -- the two beams then meet where the crosshair lands, as in TPS
+                try:
+                    cam = pawn.GetPawnViewLocation()
+                    # how far the beams reach: the engine's per-frame end point (LastImpactLocation
+                    # only refreshes every TraceInterval = 0.2 s, which re-aimed the beams in visible
+                    # steps while strafing); shared by both beams and eased so a change in reach
+                    # (wall -> sky) is a glide, not a jump
+                    ep = b.CurrentEndPoint
+                    measured = math.sqrt((ep.X - cam.X) ** 2 + (ep.Y - cam.Y) ** 2 + (ep.Z - cam.Z) ** 2) if abs(ep.X) + abs(ep.Y) + abs(ep.Z) > 1.0 else MERGER_CONVERGE_DEFAULT
+                    measured = max(150.0, min(measured, MERGER_CONVERGE_DEFAULT))
+                    _merger_hit_dist[i] = measured
+                    target_d = min(v for k, v in _merger_hit_dist.items() if k != "shared")   # nearest beam end (never the eased value itself: that only ratcheted down)
+                    dist = _merger_hit_dist.get("shared")
+                    if dist is None:
+                        dist = target_d
+                    else:
+                        dist += (target_d - dist) * min(1.0, _last_dt * MERGER_CONVERGE_RATE)
+                    _merger_hit_dist["shared"] = dist
+                    vp, vy = pc.Rotation.Pitch * math.pi / 32768.0, pc.Rotation.Yaw * math.pi / 32768.0
+                    tx = cam.X + math.cos(vp) * math.cos(vy) * dist - fp.X
+                    ty = cam.Y + math.cos(vp) * math.sin(vy) * dist - fp.Y
+                    tz = cam.Z + math.sin(vp) * dist - fp.Z
+                    aim_yaw = int(round(math.atan2(ty, tx) * 32768.0 / math.pi))
+                    aim_pitch = int(round(math.atan2(tz, math.sqrt(tx * tx + ty * ty)) * 32768.0 / math.pi))
+                except Exception:
+                    _log_once("merger:aim", "Merger aim failed: " + traceback.format_exc().splitlines()[-1])
+            if fp is not None and not _merger_bone_failed:
+                try:
+                    placed = _place_socket_world(pawn.Mesh, so, fp, aim_pitch, aim_yaw)
+                except Exception:
+                    _merger_bone_failed = True
+                    _log_once("merger:bone", "Merger: bone-frame socket placement unavailable, pawn-frame fallback: " + traceback.format_exc().splitlines()[-1])
+            if not placed:
+                pitch = aim_pitch
+                if fp is not None:
+                    dx, dy, dz = fp.X - root[0], fp.Y - root[1], fp.Z - root[2]
+                    so.RelativeLocation = unrealsdk.make_struct("Vector", X=dx * cy + dy * sy, Y=-dx * sy + dy * cy, Z=dz)   # Root frame
+                # the beam's last direction tells how far the Root frame's yaw is from the view's
+                trim = _merger_yaw_trim.get(aim_name, 0)
+                try:
+                    if str(core.SourceData.Socket) == aim_name:
+                        err = ((view_yaw - int(b.CurrentDirection.Yaw) + 32768) % 65536) - 32768
+                        if abs(err) < 12000:
+                            trim = int(trim + 0.5 * err)
+                            _merger_yaw_trim[aim_name] = trim
+                except Exception:
+                    pass
+                so.RelativeRotation = unrealsdk.make_struct("Rotator", Pitch=pitch, Yaw=trim, Roll=0)
+            try:
+                part = b.PartRef                                   # the beam's ParticleSystemComponent
+                if part is not None and abs(float(part.Scale) - MERGER_BEAM_SCALE) > 0.01:
+                    part.SetScale(NewScale=MERGER_BEAM_SCALE)
+                    _log_once("merger:scale:" + str(MERGER_BEAM_SCALE), f"Merger beam particle {part.Class.Name} {part.Name} scale -> {MERGER_BEAM_SCALE} (template {part.Template.Name if part.Template is not None else None})")
+            except Exception:
+                _log_once("merger:scale", "beam particle scale failed: " + traceback.format_exc().splitlines()[-1])
+            src, tgt = core.SourceData, core.TargetData
+            if str(src.Socket) != aim_name:
+                src.Actor = pawn
+                src.Socket = aim_name
+                src.bUseWeapon = False
+                src.Offset = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=0.0)
+                tgt.Actor = None
+                tgt.Socket = "None"
+                tgt.bUseWeapon = False
+                tgt.Offset = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=0.0)
+                core.bLocked = False
+                _merger_hit_dist.clear()
+                try:                                     # TPS: Bullet_Laser_Shock impacts, no impact audio (beamdump 2026-09-15)
+                    core.bPlayImpactAudio = False
+                    imp = _merger_impact_def()
+                    if imp is not None and core.ImpactDefinition is None:
+                        core.ImpactDefinition = imp
+                except Exception:
+                    _log_once("merger:impact", "Merger impact setup failed: " + traceback.format_exc().splitlines()[-1])
+            if _merger_probe_lines < 12:
+                unrealsdk.logging.info(f"{TAG} Merger beam[{i}] {socket}->{aim_name} ({'bone' if placed else 'pawn'} frame): origin {_v(fp)} view {_v(pc.Rotation)} | engine start {_v(b.CurrentStartPoint)} dir {_v(b.CurrentDirection)}")
+                _merger_probe_lines += 1
+                try:                                     # how the manager positions the beam particle: attached to a socket, or moved by hand?
+                    part = b.PartRef
+                    if part is not None:
+                        att = []
+                        from .characterslot import _find_hands_component
+                        for host_name, host in (("Mesh", pawn.Mesh), ("hands", _find_hands_component(pawn))):
+                            if host is None:
+                                continue
+                            for a in host.Attachments:
+                                try:
+                                    if a.Component is not None and a.Component.Name == part.Name:
+                                        att.append(f"{host_name}@{a.BoneName} rel {_v(a.RelativeLocation)}")
+                                except Exception:
+                                    continue
+                        unrealsdk.logging.info(f"{TAG} Merger beam[{i}] particle {part.Name}: owner {part.Owner.Name if part.Owner is not None else None}, translation {_v(part.Translation)} abs {part.AbsoluteTranslation}, attachments {att}")
+                except Exception:
+                    _log_once("merger:attprobe", "Merger attachment probe failed: " + traceback.format_exc().splitlines()[-1])
+            # lag measurement while moving: where the engine's start point sits against the origin
+            # we asked for last tick and this tick, along the velocity (in frames) and across it
+            global _merger_motion_lines
+            try:
+                vel = pawn.Velocity
+                speed = math.sqrt(vel.X * vel.X + vel.Y * vel.Y + vel.Z * vel.Z)
+                if fp is not None and speed > 150.0 and _merger_motion_lines < 60:
+                    sp = b.CurrentStartPoint
+                    prev = _merger_prev_origin.get(socket)
+                    vh = (vel.X / speed, vel.Y / speed, vel.Z / speed)
+                    def _decomp(o):
+                        d = (sp.X - o[0], sp.Y - o[1], sp.Z - o[2])
+                        along = _dot(d, vh)
+                        perp = math.sqrt(max(0.0, _dot(d, d) - along * along))
+                        return along / (speed * _last_dt), perp
+                    now_f, now_p = _decomp((fp.X, fp.Y, fp.Z))
+                    prev_txt = ""
+                    if prev is not None:
+                        pf, pp = _decomp(prev)
+                        prev_txt = f" vs prev origin {pf:+.2f} frames along, {pp:.1f} across"
+                    try:
+                        pov = pc.PlayerCamera.CameraCache.POV
+                        cam = pawn.GetPawnViewLocation()
+                        cam_txt = f" | camera-eye delta ({pov.Location.X - cam.X:+.1f},{pov.Location.Y - cam.Y:+.1f},{pov.Location.Z - cam.Z:+.1f}) roll {pov.Rotation.Roll}"
+                    except Exception:
+                        cam_txt = ""
+                    unrealsdk.logging.info(f"{TAG} Merger lag {socket}: speed {speed:.0f} dt {_last_dt * 1000:.1f}ms phys {pawn.Physics}: engine start vs this origin {now_f:+.2f} frames along, {now_p:.1f} across{prev_txt}{cam_txt} | aim dist {_merger_hit_dist.get('shared', 0):.0f} (this beam {_merger_hit_dist.get(i, 0):.0f})")
+                    _merger_motion_lines += 1
+                if fp is not None:
+                    _merger_prev_origin[socket] = (fp.X, fp.Y, fp.Z)
+            except Exception:
+                _log_once("merger:lagprobe", "Merger lag probe failed: " + traceback.format_exc().splitlines()[-1])
+    except Exception:
+        _log_once("merger:tick", "Merger steer failed: " + traceback.format_exc().splitlines()[-1])
+
+
+# The HUD movie's layout container is the unnamed-looking sprite at root depth 1 -- the
+# executable addresses it as "p1" (p1.secondwind.gotoAndPlay, p1.dying1.killRevive.inner.
+# killReviveText.text, ...; Borderlands2.exe strings, 2026-09-15). A generic revive message
+# ("Corporate Benefits. Leadership!") is written into the FFYL module's killRevive banner,
+# p1.dying1.killRevive, and in the 16:9 layout sprite dying1 is placed at depth 98 -- under
+# activeAbility (depth 348), the module the action-skill bar is loaded into. So the message
+# is drawn behind the bar. Measured: swapDepths through GFxObject.Invoke works (p1.secondwind
+# went -16360 -> 0), so dying1 is lifted to the container's top while a message plays and put
+# back afterwards (its full-width bkgd would otherwise sit over the rest of the HUD in FFYL).
+REVIVE_MODULE = "_root.p1.dying1"
+SECONDWIND_CLIP = "_root.p1.secondwind"
+BAR_CLIP = "_root.p1.activeAbility"
+REVIVE_RAISE_SECONDS = 4.0
+_revive_module_restore: tuple[float, int] | None = None   # (monotonic deadline, original depth)
+_revive_logged: set[str] = set()
+
+
+def _hud_movie(pc: UObject):
+    try:
+        return pc.myHUD.GetHUDMovie()
+    except Exception:
+        return None
+
+
+def _as_depth(clip: UObject | None) -> int | None:
+    if clip is None:
+        return None
+    try:
+        return int(clip.Invoke(Member="getDepth", args=[]).N)
+    except Exception:
+        return None
+
+
+def _swap_depth(clip: UObject, depth: int) -> None:
+    clip.Invoke(Member="swapDepths", args=[unrealsdk.make_struct("ASValue", Type=2, N=float(depth))])   # AS_Number
+
+
+def _raise_revive_module(movie: UObject) -> str:
+    """Lift p1.dying1 (and the second-wind clip) above everything else in the layout
+    container for REVIVE_RAISE_SECONDS."""
+    global _revive_module_restore
+    try:
+        p1 = movie.GetVariableObject("_root.p1")
+        mod = movie.GetVariableObject(REVIVE_MODULE)
+        if p1 is None or mod is None:
+            return f"{REVIVE_MODULE} not found in the HUD movie"
+        bar_depth = _as_depth(movie.GetVariableObject(BAR_CLIP))
+        before = _as_depth(mod)
+        nxt = int(p1.GetNextHighestDepth())
+        if before is not None and before == nxt - 1:
+            if _revive_module_restore is not None:
+                _revive_module_restore = (time.monotonic() + REVIVE_RAISE_SECONDS, _revive_module_restore[1])
+            return f"{REVIVE_MODULE} already on top (depth {before}; bar {bar_depth})"
+        _swap_depth(mod, nxt)
+        after = _as_depth(mod)
+        if before is not None:
+            _revive_module_restore = (time.monotonic() + REVIVE_RAISE_SECONDS, before)
+        sw = movie.GetVariableObject(SECONDWIND_CLIP)
+        sw_depth = None
+        if sw is not None:
+            _swap_depth(sw, int(p1.GetNextHighestDepth()))
+            sw_depth = _as_depth(sw)
+        return f"{REVIVE_MODULE} depth {before} -> {after} (bar {bar_depth}; second-wind clip {sw_depth})"
+    except Exception:
+        return f"{REVIVE_MODULE} raise failed: " + traceback.format_exc().splitlines()[-1]
+
+
+def _revive_module_restore_tick(pc: UObject) -> None:
+    """Put dying1 back at its timeline depth once the message has played."""
+    global _revive_module_restore
+    if _revive_module_restore is None or time.monotonic() < _revive_module_restore[0]:
+        return
+    _, depth = _revive_module_restore
+    _revive_module_restore = None
+    movie = _hud_movie(pc)
+    if movie is None:
+        return
+    try:
+        mod = movie.GetVariableObject(REVIVE_MODULE)
+        if mod is None:
+            return
+        _swap_depth(mod, depth)
+        how = f"{REVIVE_MODULE} restored to depth {_as_depth(mod)} (asked {depth})"
+    except Exception:
+        how = f"{REVIVE_MODULE} restore failed: " + traceback.format_exc().splitlines()[-1]
+    if how not in _revive_logged:
+        _revive_logged.add(how)
+        unrealsdk.logging.info(f"{TAG} HUD: {how}")
+
+
+_leadership_revive_at = 0.0
+_leadership_revive_def: UObject | None = None
+
+
+@hook("WillowGame.WillowHUDGFxMovie:DisplayGenericRevive", Type.PRE, hook_identifier="doppel_leadership_revive")
+def _on_generic_revive(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """Leadership's "Corporate Benefits. Leadership!" goes into the HUD's second-wind clip --
+    the same clip the engine's own DisplaySecondWind() writes "SECOND WIND" into a moment
+    later, so the message was never seen (2026-09-14). Remember it; the banner is repeated
+    with our text afterwards."""
+    global _leadership_revive_at, _leadership_revive_def
+    try:
+        d = args.ReviveDef
+        how = _raise_revive_module(obj)          # any revive message: its banner is under the action-skill bar
+        if d is not None and d.Name == "ReviveMessage_Leadership":
+            _leadership_revive_at = time.monotonic()
+            _leadership_revive_def = d
+            unrealsdk.logging.info(f"{TAG} Leadership revive message displayed; {how}")
+    except Exception:
+        _log_once("revive:hook", "revive message hook failed: " + traceback.format_exc().splitlines()[-1])
+
+
+@hook("WillowGame.WillowHUDGFxMovie:DisplaySecondWind", Type.POST, hook_identifier="doppel_leadership_secondwind")
+def _on_second_wind(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    global _in_revive_replay
+    try:
+        if _in_revive_replay or _leadership_revive_def is None or time.monotonic() - _leadership_revive_at > 2.0:
+            unrealsdk.logging.info(f"{TAG} SECOND WIND banner (no Leadership message pending)")
+            return
+        _in_revive_replay = True
+        try:
+            obj.DisplayGenericRevive(ReviveDef=_leadership_revive_def, OtherPRI=None, bIsOtherEventParticipant=False)
+        finally:
+            _in_revive_replay = False
+        unrealsdk.logging.info(f"{TAG} SECOND WIND banner replaced by the Leadership message")
+    except Exception:
+        _log_once("revive:secondwind", "second wind hook failed: " + traceback.format_exc().splitlines()[-1])
+
+
+_in_revive_replay = False
+
+
 def on_clone_damaged(pawn: UObject, damage: float = 0.0, instigator: UObject | None = None) -> None:
     """Accountability: a Digi-Jack taking damage is a friendly taking damage. TPS's native raiser
     was SkillDefinition.OzOnFriendlyDamaged(ConsumerHandle, SkillInstigator, DamageSource,
@@ -979,6 +2080,13 @@ def _refresh_attributes(pc: UObject) -> None:
 # --- hooks -----------------------------------------------------------------------------------------------------------------
 @hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
 def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    global _last_dt
+    try:
+        dt = float(args.DeltaTime)
+        if 0.0 < dt < 0.5:
+            _last_dt = dt
+    except Exception:
+        pass
     if not _ours(obj):
         return
     global _health_snapshot_due
@@ -989,6 +2097,21 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         _refresh_attributes(obj)
     except Exception:
         _log_once("tick", "attribute refresh failed: " + traceback.format_exc().splitlines()[-1])
+    _delegation_tick(time.monotonic())
+    _merger_tick(time.monotonic())
+    _kill_skill_tick(time.monotonic())
+    _revive_module_restore_tick(obj)
+    try:
+        _omm_tick(obj)
+        _projectile_tracker_tick()
+        _laser_surplus_census()
+        _disillusion_tick(obj)
+        _screen_fx_bar_tick(obj)
+        _skill_key_hold_tick(obj)
+        if not _ls_fixed:                    # the once-per-session package fix-ups (laser, Integrity burst) from the first tick, not the first throw
+            _laser_surplus_fixups()
+    except Exception:
+        _log_once("omm:tick", "On My Mark tick failed: " + traceback.format_exc().splitlines()[-1])
     global _last_weapon_path
     if _last_weapon_path is None:
         try:
@@ -1232,6 +2355,33 @@ def _on_explode(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
         return
     try:
         me = args.SelfObject
+        try:
+            mp = me._path_name() if me is not None else ""
+            if mp in _tracked_projectiles:
+                d = obj.Definition
+                unrealsdk.logging.info(f"{TAG} projectile {_tracked_projectiles[mp][0]}: Behavior_Explode {obj.Name} (provider {obj.Outer.Name}) def {d.Name if d is not None else None} source {obj.DamageSource} at {_v(me.Location)}")
+        except Exception:
+            pass
+        try:
+            if "BadassShot" in obj.Outer._path_name():
+                n = _grenade_probe.get("badass-explode", 0)
+                if n < 6:
+                    _grenade_probe["badass-explode"] = n + 1
+                    d = obj.Definition
+                    unrealsdk.logging.info(f"{TAG} badass barrage: {obj.Name} explodes on {me.Name if me is not None else None} (def {d.Name if d is not None else None}, source {obj.DamageSource})")
+                return
+        except Exception:
+            pass
+        try:
+            if "SlamLaser" in obj.Outer._path_name():
+                n = _grenade_probe.get("ls-explode", 0)
+                if n < 4:
+                    _grenade_probe["ls-explode"] = n + 1
+                    d = obj.Definition
+                    unrealsdk.logging.info(f"{TAG} Laser Surplus: {obj.Name} explodes on {me.Name if me is not None else None} at {_v(me.Location) if me is not None else '?'} (def {d.Name if d is not None else None}, source {obj.DamageSource})")
+                return
+        except Exception:
+            pass
         ai = getattr(me, "AIClass", None)
         if ai is None or "DigiJack" not in str(ai.Name):
             return
@@ -1334,6 +2484,7 @@ INTEGRITY_CONDITIONALS = {
     "Quince_Doppel_GreaterGood.Skills.Integrity.BehaviorProviderDefinition_0.Behavior_Conditional_267",
 }
 INTEGRITY_HEALTH_FRACTION = 0.4
+INTEGRITY_MERGE_NUMBERS = False          # TPS shows the bonus as its own damage number (checked in TPS 2026-09-15); the merge stays available
 INTEGRITY_DAMAGE_PER_LEVEL = 0.08        # Att_Integrity_DamagePerLevel
 INTEGRITY_FIRST_HIT_MULT = 4.0           # Att_Integrity_BonusMultiplier (the "not damaged previously" branch)
 _integrity_logged = 0
@@ -1349,7 +2500,7 @@ def _on_display_damage(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
     conditional has just fired for this enemy, the hit's popup is shown with the bonus folded in
     and the bonus's own popup is swallowed."""
     global _in_display, _merges_logged
-    if _in_display or not _integrity_pending:
+    if not INTEGRITY_MERGE_NUMBERS or _in_display or not _integrity_pending:
         return None
     try:
         pc = args.PC
@@ -1392,6 +2543,37 @@ def _on_display_damage(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
     return None
 
 
+_integrity_burst_last: dict = {}
+
+
+def _integrity_burst(pawn: UObject) -> None:
+    """TPS's graph spawns its E-tech burst on the enemy after the bonus lands (Delay_171 ->
+    SpawnParticleSystem_103, attached to the context, DrawScale 0.75); with the controller as the
+    node's context here it lands nowhere, so the stand-in is spawned on the enemy directly, at most
+    once every 0.4 s per enemy."""
+    try:
+        now = time.monotonic()
+        if now - _integrity_burst_last.get(pawn.Name, 0.0) < 0.4:
+            return
+        _integrity_burst_last[pawn.Name] = now
+        pc = _pc()
+        ps = unrealsdk.find_object("ParticleSystem", INTEGRITY_BURST)
+        loc = pawn.Location
+        spawn = unrealsdk.make_struct("Vector", X=loc.X, Y=loc.Y, Z=loc.Z)
+        rot = unrealsdk.make_struct("Rotator", Pitch=0, Yaw=0, Roll=0)
+        comp = pc.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=ps, SpawnLocation=spawn, SpawnRotation=rot, AttachToActor=pawn)
+        try:
+            comp.SetScale(NewScale=0.75)
+        except Exception:
+            pass
+        n = _fired.get("integrity:burst", 0) + 1
+        _fired["integrity:burst"] = n
+        if n <= 3:
+            unrealsdk.logging.info(f"{TAG} Integrity: burst on {pawn.Name}")
+    except Exception:
+        _log_once("integrity:burst", "Integrity burst failed: " + traceback.format_exc().splitlines()[-1])
+
+
 @hook("WillowGame.Behavior_Conditional:ApplyBehaviorToContext", Type.PRE)
 def _on_integrity_conditional(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
     """Integrity's 'enemy below 40% health' test. TPS's HealthStateExpressionEvaluator has
@@ -1415,6 +2597,7 @@ def _on_integrity_conditional(obj: UObject, args: WrappedStruct, ret, func: Boun
             # for the damage-number merge: bonus = hit x 0.08 x grade (x4 on the first hit, node 266)
             mult = INTEGRITY_DAMAGE_PER_LEVEL * grade("Integrity", _pc()) * (INTEGRITY_FIRST_HIT_MULT if obj.Name.endswith("266") else 1.0)
             _integrity_pending[pawn.Name] = {"t": time.monotonic(), "mult": mult, "expected": None}
+            _integrity_burst(pawn)
     except Exception:
         _log_once("integrity:fail", "Integrity health test failed: " + traceback.format_exc().splitlines()[-1])
         return None
@@ -1429,6 +2612,935 @@ def _on_integrity_conditional(obj: UObject, args: WrappedStruct, ret, func: Boun
 _action_skill_keys: set | None = None
 _ffyl_casts_logged = 0
 IE_PRESSED = 0
+IE_RELEASED = 1
+
+# --- Laser Surplus -----------------------------------------------------------------------------
+# TPS: "Slam Augment. When you Slam, you shoot a Cone of Lasers in front of you." The skill's own
+# graph is EMPTY (40-byte BPD): TPS's native slam activates LaserSurplus_Active, whose graph
+# spawns 5 Projectile_SlamLaser in a +-5 degree cone from ChestFront (250 units out) and
+# deactivates 0.1 s later. BL2 has no slam, so (user's call, 2026-09-15) the cone fires when a
+# grenade is thrown instead: WillowPlayerController.ThrowGrenade(ProjectileDefinition) is script.
+_laser_surplus_logged = 0
+_laser_surplus_last = 0.0
+_grenade_probe: dict = {}                # function -> calls logged (which of BL2's throw functions actually run)
+_omm_spawning = False                    # our own On My Mark spawns must not count as the player's throw
+
+
+# TPS's cone is invisible as imported: Projectile_SlamLaser.InFlightEffects (a TPS laser tracer)
+# and Explosion_LaserSurplus.ExplosionPSTemplate (PS_LaserSurplus_Impact) came across as None,
+# and the explode nodes' DamageSource is the TPS-only OzWillowDmgSource_Slam. BL2 stand-ins:
+LS_PROJECTILE = "Quince_Doppel_FreeEnterprise.Projectiles.Projectile_SlamLaser"
+LS_EXPLOSION = "Quince_Doppel_FreeEnterprise.Explosion.Explosion_LaserSurplus"
+LS_EXPLODE_NODES = ("Quince_Doppel_FreeEnterprise.Projectiles.Projectile_SlamLaser.BehaviorProviderDefinition_0.Behavior_Explode_12",
+                    "Quince_Doppel_FreeEnterprise.Projectiles.Projectile_SlamLaser.BehaviorProviderDefinition_0.Behavior_Explode_13")
+LS_TRACER = "FX_WEP_Trails.Particles.Part_Wep_Tracer_Shock"
+LS_IMPACT = "FX_WEP_Explosions.Particles.Incendiary.Part_Incendiary_Bullet_Burst"   # orange burst: the TPS flash's SubUV sheet drew as squares here
+LS_DAMAGE_SOURCE = "WillowDmgSource_Skill"
+LS_SPAWN_NODE = "Quince_Doppel_FreeEnterprise.Skills.LaserSurplus_Active.BehaviorProviderDefinition_0.Behavior_SpawnProjectile_22"
+LS_CONE_OFFSET = [120.0, 0.0, -25.0]        # from the view point: forward, right, up (TPS: ChestFront socket + 250 forward); `doppelskill lasercone f r u`
+_ls_fixed = False
+_ls_census_at = 0.0
+_ls_census2_at = 0.0
+
+# The v60 package carries TPS's laser bolt / impact flash / Inspire screen particles with material
+# instances CLONED from instances that have a static shader permutation (bHasStaticPermutationResource):
+# their permutation map is keyed on the template's Id and is not in any BL2 cache for a TPS-authored
+# template, so the emitters drew nothing (2026-09-15). Instances built here at runtime carry no
+# permutation and render with the BL2 master's own shaders.
+FX_MASTER_ADD = "FX_Shared_MasterShaders.Materials.Additive.Mat_FX_Unlit_Add_MS"
+FX_MASTER_TRAN = "FX_Shared_MasterShaders.Materials.Translucent.Mat_Basic_FX_Unlit_Tran_MS"
+FX_MASTER_SUBUV = "FX_Shared_MasterShaders.Materials.Additive.SubUV.Mat_FX_Unlit_Add_SubUV_MS"
+FX_MASTER_ADD2 = "FX_Shared_MasterShaders.Materials.Additive.Mat_FX_Unlit_Add_2-Sided_MS"   # the only additive master compiled for beam/ribbon emitters (bUsedWithBeamTrails)
+FX_MASTERS = {"add": FX_MASTER_ADD, "tran": FX_MASTER_TRAN, "subuv": FX_MASTER_SUBUV, "add2": FX_MASTER_ADD2}   # `doppelskill fxmaster <name> add|tran|subuv|add2`
+FX_RUNTIME_MATERIALS = {
+    # name: (master, {parameter: texture})
+    "LaserTracer": (FX_MASTER_ADD, {"Emissive_GP": "Quince_FX.Textures.Laser_Default_Comp"}),
+    # the SubUV master's sampler is `SubUV_Texture` (MaterialExpressionTextureSampleParameterSubUV, default StubWhite_Gray): an
+    # `Emissive_GP` override on it is silently ignored and every particle draws the flat white stub (the bolt squares, 2026-09-15)
+    "LaserImpact": ("FX_Shared_MasterShaders.Materials.Additive.SubUV.Mat_FX_Unlit_Add_SubUV_MS", {"SubUV_Texture": "FX_Shared_Energy.GreyPack.T_World_MuzzleFlashSubUV_GP_01"}),
+    "Sparkle": (FX_MASTER_ADD, {"Emissive_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif"}),
+    "Rainbow": (FX_MASTER_ADD, {"Emissive_GP": "Quince_FX.Textures.T_FX_Rainbow_D"}),
+    "InspiredText": (FX_MASTER_TRAN, {"Emissive_GP": "Quince_FX.Textures.T_FX_Inspired", "Opc_GP": "Quince_FX.Textures.T_FX_Inspired"}),
+    "DisillusionedText": (FX_MASTER_TRAN, {"Emissive_GP": "Quince_FX.Textures.T_FX_Disillusioned", "Opc_GP": "Quince_FX.Textures.T_FX_Disillusioned"}),
+    "SadJack": (FX_MASTER_TRAN, {"Emissive_GP": "Quince_FX.Textures.T_FX_Disillusioned_SadJack_D", "Opc_GP": "Quince_FX.Textures.T_FX_Disillusioned_SadJack_M"}),
+    "Tear": (FX_MASTER_TRAN, {"Emissive_GP": "FX_Shared_Energy.Textures.Tex_INC_Trail_M", "Opc_GP": "FX_Shared_Energy.Textures.Tex_INC_Trail_M"}),
+    # v65: the Digi-Missile Barrage's comet (TPS Part_FinalBoss_MortarProjectile_Fire): ribbon tail on TPS's
+    # ProjectileTrail streaks, flare/embers/burst on the round flare, crackle on the bolt sheet (greyscale composite)
+    "MortarTrail": (FX_MASTER_ADD2, {"Emissive_GP": "Quince_FX.Textures.ProjectileTrail", "Opc_GP": "Quince_FX.Textures.ProjectileTrail"}),   # ribbons need a beam-trail master
+    "MortarBolts": (FX_MASTER_SUBUV, {"SubUV_Texture": "Quince_FX.Textures.Bolts_Omni"}),
+    "MortarFlare": (FX_MASTER_TRAN, {"Emissive_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif", "Opc_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif"}),
+    "MortarEmbers": (FX_MASTER_TRAN, {"Emissive_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif", "Opc_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif"}),
+    "MortarBurst": (FX_MASTER_TRAN, {"Emissive_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif", "Opc_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif"}),
+}
+FX_PARTICLE_EMITTERS = {
+    # particle system: {EmitterName: runtime material name}; emitters not listed keep what they have
+    "FX_CO_Wep_Laser_140512.Meshes.Part_Laser_Blaster_3P": {"ThirdPersonShaft": "LaserTracer"},
+    "Quince_FX.Particles.PS_LaserSurplus_Impact": {"MuzzleFlash": "LaserImpact"},
+    "Quince_FX.Particles.Part_Inspire_Screen": {"Inspired_ENG": "InspiredText", "Rainbow_Trail": "Rainbow", "GeneratorBody": "Sparkle",
+                                                "HorizontalSpark": "Sparkle", "VerticalSpark": "Sparkle", "RotatorSpark": "Sparkle", "Star": "Sparkle"},
+    "Quince_FX.Particles.Part_Inspire_DisIllusioned_Screen": {"sad": "SadJack", "Disillusioned_ENG": "DisillusionedText", "Tears": "Tear"},
+    # keys are EmitterName OR the emitter object's name (three of this system's emitters are unnamed)
+    "Quince_FX.Particles.Part_BadassShot_Fire": {"ribbon_dark": "MortarTrail", "ParticleSpriteEmitter_11": "MortarFlare", "ParticleSpriteEmitter_12": "MortarEmbers",
+                                                 "ParticleSpriteEmitter_2": "MortarBurst", "ParticleSpriteEmitter_3": "MortarBolts"},
+}
+FX_PACKAGE_MATERIALS = {"SadJack": "MI_FX_SadJackBL2"}      # v60 clone names that differ from the runtime names
+FX_MATERIAL_MODE = "runtime"                     # "runtime" (built here) or "package" (the v60 clones); `doppelskill fxmat x`
+FX_COLOR_BOOST = {"LaserTracer": 2.5, "LaserImpact": 1.5,   # p_color multiplier: TPS's laser core ran at CoreStrength 4 over a 0..1 texture; `doppelskill laserboost x`
+                  # The comet's emitters drive HDR colours (ColorScaleOverLife x10 on the flare, x3..10 on the bolts, x1..5 on the
+                  # ribbon; the 128-unit spawn burst has alpha 0 for its whole life) through TPS materials with their own falloff;
+                  # on BL2's linear masters a soft flare at x10 saturates into a flat square, so each is scaled back here. `doppelskill fxboost <name> x`
+                  "MortarEmbers": 4.0}   # embers: TPS's Mat_GlowingEmbers brightened its (1, 0.1, 0.01) into a clipped orange; the comet's other curves are scaled in the modules (COMET_TONE)
+COMET_TONE = (
+    # (module, distribution property, factor, only when the table's max is at least): TPS curves -> BL2 masters.
+    # The colours are MEANT to clip: (1, 0.1, 0.01) x10 lands at (1, 1, 0.1) -- a yellow-white core fading through
+    # orange to red -- which is the TPS look; scaled down to 0.15 it stayed (1.5, 0.15, ...) = plain red (2026-09-15).
+    # The flare keeps its full x10 (its shape now comes from opacity, so clipping cannot square it); the additive
+    # ribbon and bolts are trimmed just enough not to burn into bars.
+    ("ParticleModuleColorScaleOverLife", "ParticleModuleColorScaleOverLife_3", "ColorScaleOverLife", 0.7, 4.0),    # ribbon x1..5 -> x0.7..3.5
+    ("ParticleModuleColorScaleOverLife", "ParticleModuleColorScaleOverLife_4", "ColorScaleOverLife", 0.5, 5.0),    # bolts x3..10 -> x1.5..5
+)
+COMET_DISABLED = ("ParticleSpriteEmitter_2",)          # the 128-unit spawn burst: alpha 0 for its whole life in TPS (never visible there)
+_fx_materials: dict[str, str] = {}               # name -> object path of the instance built this session
+_fx_serial = 0
+_fx_applied = False
+
+
+def _fx_runtime_material(name: str) -> UObject | None:
+    path = _fx_materials.get(name)
+    if path:
+        try:
+            return unrealsdk.find_object("MaterialInstanceConstant", path)
+        except Exception:
+            _fx_materials.pop(name, None)
+    master_path, params = FX_RUNTIME_MATERIALS[name]
+    master = unrealsdk.find_object("Material", master_path)
+    # outered to the engine's Transient package like any runtime object -- NOT to the streaming
+    # package's group: after a save-quit that group object can be the old, dying copy while the
+    # package reloads, and objects constructed inside it crash the game a second later (2026-09-15)
+    outer = unrealsdk.find_object("Package", "Transient")
+    global _fx_serial
+    _fx_serial += 1
+    mic = unrealsdk.construct_object("MaterialInstanceConstant", outer, f"MI_FX_Runtime_{name}_{_fx_serial}")
+    mic.SetParent(NewParent=master)
+    for pname, tpath in params.items():
+        if master_path == FX_MASTER_SUBUV and pname == "Emissive_GP":
+            pname = "SubUV_Texture"          # the SubUV master's only sampler (`doppelskill fxmaster x subuv`)
+        elif master_path != FX_MASTER_SUBUV and pname == "SubUV_Texture":
+            pname = "Emissive_GP"
+        tex = unrealsdk.find_object("Texture2D", tpath)
+        try:
+            # Nothing registers a runtime instance's textures with the texture streamer, so a streamed
+            # BL2 texture (Round_Flare_Sun_Dif) stays at its tiny in-package mip: every sprite sampled
+            # one average colour and drew as a flat square (the barrage comet, 2026-09-15; the same
+            # thing left the clones' hole noise at 64x64). Forced resident, the streamer loads all mips.
+            if not tex.bForceMiplevelsToBeResident:
+                tex.bForceMiplevelsToBeResident = True
+        except Exception:
+            _log_once("fx:mips:" + tpath, f"could not force mips resident on {tpath}: " + traceback.format_exc().splitlines()[-1])
+        mic.SetTextureParameterValue(ParameterName=pname, Value=tex)
+    boost = FX_COLOR_BOOST.get(name)
+    if boost is not None:
+        try:
+            mic.SetVectorParameterValue(ParameterName="p_color", Value=unrealsdk.make_struct("LinearColor", R=boost, G=boost, B=boost, A=1.0))
+        except Exception:
+            _log_once("fx:boost:" + name, f"p_color on {name} failed: " + traceback.format_exc().splitlines()[-1])
+    _fx_materials[name] = mic._path_name()
+    return mic
+
+
+def _fx_apply_materials() -> str:
+    """Point the imported particles' emitters at the runtime instances (or back at the v60 clones),
+    walking each loaded particle system's emitters by property (module paths were not resolvable)."""
+    global _fx_applied
+    done, failed, missing = [], [], []
+    for ps_path, emitters in FX_PARTICLE_EMITTERS.items():
+        try:
+            ps = unrealsdk.find_object("ParticleSystem", ps_path)
+        except Exception:
+            missing.append(ps_path.split(".")[-1])
+            continue
+        try:
+            for em in ps.Emitters:
+                if em is None:
+                    continue
+                name = emitters.get(str(em.EmitterName))
+                if name is None:
+                    name = emitters.get(str(em.Name))
+                if name is None:
+                    continue
+                for lod in em.LODLevels:
+                    req = lod.RequiredModule if lod is not None else None
+                    if req is None:
+                        continue
+                    try:
+                        if FX_MATERIAL_MODE == "runtime":
+                            req.Material = _fx_runtime_material(name)
+                        else:
+                            req.Material = unrealsdk.find_object("MaterialInstanceConstant", "Quince_FX.Materials." + FX_PACKAGE_MATERIALS.get(name, "MI_FX_" + name))
+                        done.append(f"{ps_path.split('.')[-1]}/{em.EmitterName}>{name}")
+                    except Exception:
+                        failed.append(f"{ps_path.split('.')[-1]}/{em.Name}>{name}: " + traceback.format_exc().splitlines()[-1][:140])
+        except Exception:
+            failed.append(ps_path.split(".")[-1] + ": " + traceback.format_exc().splitlines()[-1][:120])
+    _fx_applied = not failed and not missing
+    return f"FX materials ({FX_MATERIAL_MODE}): set {done}; not loaded {missing}; failures {failed}"
+
+
+INTEGRITY_BURST_NODE = "Quince_Doppel_GreaterGood.Skills.Integrity.BehaviorProviderDefinition_0.Behavior_SpawnParticleSystem_103"
+INTEGRITY_BURST = "FX_WEP_Explosions.Particles.Eridan.Part_EridianExplosionSmall"  # BL2's own, copied in as a forced export (v69: map-cooked only otherwise)
+
+
+def _laser_surplus_fixups() -> None:
+    """Point the imported slam-laser assets at BL2 particles / a BL2 damage source (once)."""
+    global _ls_fixed
+    if _ls_fixed:
+        return
+    notes = []
+    try:                                     # Integrity's burst on the enemy (audit 2026-09-15): a BL2 stand-in for the E-tech burst
+        node = unrealsdk.find_object("Behavior_SpawnParticleSystem", INTEGRITY_BURST_NODE)
+        if node.ParticleEffect is None:
+            node.ParticleEffect = unrealsdk.find_object("ParticleSystem", INTEGRITY_BURST)
+            notes.append("Integrity burst")
+    except Exception as e:
+        notes.append(f"Integrity burst failed: {str(e)[:80]}")
+    try:
+        pdef = unrealsdk.find_object("ProjectileDefinition", LS_PROJECTILE)
+        if pdef.InFlightEffects is None:
+            pdef.InFlightEffects = unrealsdk.find_object("ParticleSystem", LS_TRACER)
+            notes.append("tracer")
+    except Exception as e:
+        notes.append(f"tracer failed: {str(e)[:80]}")
+    try:
+        ex = unrealsdk.find_object("ExplosionDefinition", LS_EXPLOSION)
+        scales = ex.ExplosionScale
+        if len(scales):
+            scales[0].ExplosionPSTemplate = unrealsdk.find_object("ParticleSystem", LS_IMPACT)
+            notes.append("impact particle")
+    except Exception as e:
+        notes.append(f"impact failed: {str(e)[:80]}")
+    try:                                     # in first person the body's ChestFront socket sits low and to the side of the camera
+        node = unrealsdk.find_object("Behavior_SpawnProjectile", LS_SPAWN_NODE)
+        node.bSpawnFromContextViewLocation = True
+        node.RelativeLocation = unrealsdk.make_struct("Vector", X=LS_CONE_OFFSET[0], Y=LS_CONE_OFFSET[1], Z=LS_CONE_OFFSET[2])
+        notes.append("cone from the view point")
+    except Exception as e:
+        notes.append(f"cone origin failed: {str(e)[:80]}")
+    try:
+        cls = unrealsdk.find_class(LS_DAMAGE_SOURCE)
+        for path in LS_EXPLODE_NODES:
+            node = unrealsdk.find_object("Behavior_Explode", path)
+            if node.DamageSource is None:
+                node.DamageSource = cls
+                notes.append(node.Name + " damage source")
+    except Exception as e:
+        notes.append(f"damage source failed: {str(e)[:80]}")
+    _ls_fixed = True
+    unrealsdk.logging.info(f"{TAG} Laser Surplus fix-ups: {notes}")
+
+
+_fx_next_try = 0.0
+
+
+def _fx_materials_tick() -> None:
+    """Until every imported particle system has its runtime materials: retry every 2 s."""
+    global _fx_next_try
+    if _fx_applied or FX_MATERIAL_MODE != "runtime":
+        return
+    now = time.monotonic()
+    if now < _fx_next_try:
+        return
+    _fx_next_try = now + 2.0
+    how = _fx_apply_materials()
+    key = "fx:" + str(_fx_applied)
+    if key not in _fired:
+        _fired[key] = 1
+        unrealsdk.logging.info(f"{TAG} {how}")
+
+
+def _laser_surplus_fire(pc: UObject, why: str) -> None:
+    global _laser_surplus_logged, _laser_surplus_last, _ls_census_at
+    try:
+        if not _ours(pc):
+            return
+        if grade("LaserSurplus", pc) <= 0:
+            _log_once("ls:grade", f"Laser Surplus: {why} but the skill has no points")
+            return
+        now = time.monotonic()
+        if now - _laser_surplus_last < 0.5:
+            return
+        if active_skill("LaserSurplus_Active", pc) is not None:
+            _log_once("ls:active", "Laser Surplus: LaserSurplus_Active still active when the grenade left")
+            return
+        d = skill_def("LaserSurplus_Active")
+        if d is None:
+            from . import dlcbundle
+            from .characterslot import _STREAMING_PACKAGE_NAME
+            try:
+                dlcbundle.load_package(_STREAMING_PACKAGE_NAME)
+                rooting.after_fallback_load("Laser Surplus")
+            except Exception as e:
+                _log_once("ls:load", f"Laser Surplus: load_package({_STREAMING_PACKAGE_NAME}) failed: {str(e)[:80]}")
+            d = skill_def("LaserSurplus_Active")
+        if d is None:
+            _log_once("ls:def", "Laser Surplus: LaserSurplus_Active not resident even after loading our packages")
+            return
+        _laser_surplus_fixups()
+        for name in ("LaserTracer", "LaserImpact"):
+            _fx_materials.pop(name, None)
+        how = _fx_apply_materials()
+        if "failures []" not in how:
+            _log_once("ls:mats", "Laser Surplus materials: " + how[:300])
+        _laser_surplus_last = now
+        _ls_census_at = now + 0.25
+        ok = pc.GetSkillManager().ActivateSkill(Definition=d, SkillInstigator=pc, SkillGrade=1)
+        if _laser_surplus_logged < 6:
+            _laser_surplus_logged += 1
+            unrealsdk.logging.info(f"{TAG} Laser Surplus: {why} -> cone of lasers (ActivateSkill {ok})")
+    except Exception:
+        _log_once("lasersurplus", "Laser Surplus failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def _laser_surplus_census() -> None:
+    """0.25 s and 1.0 s after activation: did the five slam lasers spawn, are they moving?"""
+    global _ls_census_at, _ls_census2_at
+    now = time.monotonic()
+    if _ls_census_at and now >= _ls_census_at:
+        _ls_census_at = 0.0
+        _ls_census2_at = now + 0.75
+        label = ""
+    elif _ls_census2_at and now >= _ls_census2_at:
+        _ls_census2_at = 0.0
+        label = " (+1.0s)"
+    else:
+        return
+    try:
+        pc = _pc()
+        pl = pc.Pawn.Location if pc is not None and pc.Pawn is not None else None
+        found = []
+        for pr in unrealsdk.find_all("WillowProjectile", exact=False):
+            try:
+                d = pr.Definition
+                if d is not None and d.Name == "Projectile_SlamLaser" and not pr.bDeleteMe:
+                    dist = math.sqrt((pr.Location.X - pl.X) ** 2 + (pr.Location.Y - pl.Y) ** 2 + (pr.Location.Z - pl.Z) ** 2) if pl is not None else -1
+                    found.append(f"{pr.Name} phys {pr.Physics} {dist:.0f}u away vel {_v(pr.Velocity)}")
+            except Exception:
+                continue
+        unrealsdk.logging.info(f"{TAG} Laser Surplus census{label}: {len(found)} slam lasers alive: {found[:5]}")
+    except Exception:
+        _log_once("ls:census", "Laser Surplus census failed: " + traceback.format_exc().splitlines()[-1])
+
+
+@hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_ls_spawnnode")
+def _on_ls_spawn_node(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        if "LaserSurplus" not in obj.Outer._path_name():
+            return
+        n = _grenade_probe.get("ls-node", 0)
+        if n < 4:
+            _grenade_probe["ls-node"] = n + 1
+            unrealsdk.logging.info(f"{TAG} Laser Surplus: {obj.Name} on context {args.ContextObject} sockets {list(obj.FireLocationSocketNames)} projectile {obj.ProjectileDefinition.Name if obj.ProjectileDefinition is not None else None}")
+    except Exception:
+        pass
+
+
+def _grenade_probe_log(name: str, obj, args) -> None:
+    n = _grenade_probe.get(name, 0)
+    if n >= 3:
+        return
+    _grenade_probe[name] = n + 1
+    try:
+        arg_txt = ", ".join(f"{k}={getattr(args, k)}" for k in ("ProjectileDefinition", "ProjectileDef", "SpawnLocation") if hasattr(args, k))
+    except Exception:
+        arg_txt = "?"
+    unrealsdk.logging.info(f"{TAG} grenade probe: {name} on {obj.Name} ({arg_txt})")
+
+
+@hook("WillowGame.WillowPlayerController:StartThrowGrenadeSkill", Type.POST, hook_identifier="doppel_ls_startthrow")
+def _on_start_throw_grenade_skill(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    _grenade_probe_log("StartThrowGrenadeSkill", obj, args)
+
+
+@hook("WillowGame.WillowPlayerController:GrenadeThrowComplete", Type.POST, hook_identifier="doppel_ls_throwdone")
+def _on_grenade_throw_complete(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    _grenade_probe_log("GrenadeThrowComplete", obj, args)
+
+
+@hook("WillowGame.WillowPlayerController:ThrowGrenade", Type.PRE, hook_identifier="doppel_ls_throw")
+def _on_throw_grenade(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """Once per real throw. ThrowGrenade runs on every press of the key -- during a throw already
+    in progress too (bThrowingGrenade set), and with an empty pouch -- so both are gated out.
+    Covers the basic grenade (no WillowGrenadeMod involved) and modded ones alike."""
+    try:
+        if not _ours(obj):
+            return
+        if bool(obj.bThrowingGrenade):
+            return                                   # spam during the throw animation: the engine ignores it too
+        pdef = args.ProjectileDefinition
+        try:
+            affordable = bool(obj.CanAffordGrenadeCost(ProjectileDefinition=pdef))
+        except Exception:
+            affordable = False
+        if affordable:
+            _laser_surplus_fire(obj, "grenade throw")
+        else:
+            _log_once("ls:nopouch", "Laser Surplus: ThrowGrenade with nothing to throw -> no cone")
+    except Exception:
+        _log_once("ls:throwhook", "Laser Surplus throw hook failed: " + traceback.format_exc().splitlines()[-1])
+
+
+@hook("WillowGame.WillowGrenadeMod:SpawnProjectile", Type.POST, hook_identifier="doppel_ls_spawn")
+def _on_grenade_mod_spawn(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """The grenade mod spawning its projectile: the player's throw, or ours (On My Mark)."""
+    _grenade_probe_log("WillowGrenadeMod.SpawnProjectile" + (" [ours]" if _omm_spawning else ""), obj, args)
+    try:
+        proj = ret
+        if proj is not None and _grenade_probe.get("spawn-detail", 0) < 3:
+            _grenade_probe["spawn-detail"] = _grenade_probe.get("spawn-detail", 0) + 1
+            unrealsdk.logging.info(f"{TAG} grenade probe: spawned {proj.Class.Name} {proj.Name} Definition={getattr(proj, 'Definition', '?')} vel {_v(proj.Velocity)} Owner={proj.Owner.Name if proj.Owner is not None else None} Instigator={proj.Instigator.Name if proj.Instigator is not None else None}")
+    except Exception:
+        pass
+    if _omm_spawning:
+        return
+    try:
+        if ret is not None:
+            _track_projectile(ret, "player grenade")
+    except Exception:
+        pass
+
+
+# --- On My Mark --------------------------------------------------------------------------------
+# TPS: pressing the action-skill key during Expendable Assets makes the Digi-Jacks throw a copy of
+# the player's grenade at the enemy under the crosshair, once per activation. Both of its graphs
+# are empty: TPS's native action skill raised ThrowGrenade on the clones' AI graph, whose branch
+# ends in OzBehavior_GiveEquipmentToAI (TPS-only). Here: the key press while the skill runs spawns
+# the grenade mod's projectile from each live clone, aimed at the crosshair target.
+ON_MY_MARK_AK = {"lock": "Ake_Quince_FX_Player_Jack.Skills.Ak_Play_Dlc_Quince_FX_Jack_OnMyMark_Lock",
+                 "trace": "Ake_Quince_FX_Player_Jack.Skills.Ak_Play_Dlc_Quince_FX_Jack_OnMyMark_Trace",
+                 "trace_stop": "Ake_Quince_FX_Player_Jack.Skills.Ak_Stop_Dlc_Quince_FX_Jack_OnMyMark_Trace"}
+# TPS's summon graph marks the target: PS_LaserGuided_Target (BL2's explosion flash + Zer0's dash flash, v68)
+# on the marked enemy with the trace sound, destroyed after the throw (Behavior_Delay_459 -> Destroy_13 -> stop)
+ON_MY_MARK_MARKER = "Quince_FX.Particles.PS_LaserGuided_Target"
+ON_MY_MARK_MARKER_SECONDS = 1.5
+_omm_marker_path: str | None = None
+_omm_marker_until = 0.0
+
+
+def _omm_show_marker(pc: UObject, target, aim) -> None:
+    """The target marker on the marked enemy (or at the aim point), plus the trace sound."""
+    global _omm_marker_path, _omm_marker_until
+    try:
+        ps = unrealsdk.find_object("ParticleSystem", ON_MY_MARK_MARKER)
+        pool = pc.WorldInfo.MyEmitterPool
+        loc = unrealsdk.make_struct("Vector", X=aim[0], Y=aim[1], Z=aim[2])
+        rot = unrealsdk.make_struct("Rotator", Pitch=0, Yaw=0, Roll=0)
+        comp = pool.SpawnEmitter(EmitterTemplate=ps, SpawnLocation=loc, SpawnRotation=rot, AttachToActor=target)
+        _omm_marker_path = comp._path_name() if comp is not None else None
+        _omm_marker_until = time.monotonic() + ON_MY_MARK_MARKER_SECONDS
+        _play_ak(pc.Pawn, ON_MY_MARK_AK["trace"])
+    except Exception:
+        _log_once("omm:marker", "On My Mark marker failed: " + traceback.format_exc().splitlines()[-1])
+
+
+BFF_ARROW = "Quince_FX.Particles.Part_BestFootForward_Up"
+BFF_ARROW_ENABLED = False                # TPS never shows it either (checked in TPS 2026-09-15: the graph's node lands nowhere there too)
+
+
+def bff_arrow(pc: UObject) -> None:
+    """Best Foot Forward's kill arrow (v68): TPS's graph spawns it attached to the skill's context;
+    the native node here sees the controller as context and puts it nowhere, so it is spawned on
+    the pawn when the extension is detected (digijack's StartTime watch)."""
+    try:
+        if not BFF_ARROW_ENABLED or pc is None or pc.Pawn is None:
+            return
+        ps = unrealsdk.find_object("ParticleSystem", BFF_ARROW)
+        loc = pc.Pawn.Location
+        spawn = unrealsdk.make_struct("Vector", X=loc.X, Y=loc.Y, Z=loc.Z - float(pc.Pawn.CylinderComponent.CollisionHeight))
+        rot = unrealsdk.make_struct("Rotator", Pitch=0, Yaw=0, Roll=0)
+        pc.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=ps, SpawnLocation=spawn, SpawnRotation=rot, AttachToActor=pc.Pawn)
+        n = _fired.get("bff:arrow", 0) + 1
+        _fired["bff:arrow"] = n
+        if n <= 3:
+            unrealsdk.logging.info(f"{TAG} Best Foot Forward: kill arrow spawned on {pc.Pawn.Name}")
+    except Exception:
+        _log_once("bff:arrow", "Best Foot Forward arrow failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def _omm_marker_tick(pc: UObject) -> None:
+    global _omm_marker_path, _omm_marker_until
+    if not _omm_marker_until or time.monotonic() < _omm_marker_until:
+        return
+    _omm_marker_until = 0.0
+    path, _omm_marker_path = _omm_marker_path, None
+    try:
+        if path:
+            comp = unrealsdk.find_object("ParticleSystemComponent", path)
+            comp.DeactivateSystem()
+    except Exception:
+        pass
+    try:
+        if pc.Pawn is not None:
+            _play_ak(pc.Pawn, ON_MY_MARK_AK["trace_stop"])
+    except Exception:
+        pass
+_omm_used = False                 # thrown this activation
+_tracked_projectiles: dict[str, list] = {}   # path -> [label, spawn time, checkpoints left]
+
+
+def _track_projectile(proj: UObject, label: str, fuse: float = 0.0) -> None:
+    try:
+        _tracked_projectiles[proj._path_name()] = [label, time.monotonic(), [0.15, 0.6, 1.5, 3.0], fuse]
+    except Exception:
+        pass
+
+
+def _projectile_tracker_tick() -> None:
+    now = time.monotonic()
+    for path, rec in list(_tracked_projectiles.items()):
+        label, t0, marks, fuse = rec
+        if fuse and now - t0 >= fuse:
+            rec[3] = 0.0
+            try:                                     # our fuse: the mod's graph did not run one for the clones' copies
+                pr = unrealsdk.find_object("WillowProjectile", path)
+                if not pr.bDeleteMe and not pr.bExploded:
+                    loc = pr.Location
+                    pr.Explode(HitLocation=unrealsdk.make_struct("Vector", X=loc.X, Y=loc.Y, Z=loc.Z), HitNormal=unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=1.0))
+                    unrealsdk.logging.info(f"{TAG} projectile {label}: exploded by our fallback fuse at +{now - t0:.2f}s (the mod's graph had not)")
+            except Exception as e:
+                unrealsdk.logging.info(f"{TAG} projectile {label}: fuse detonate failed: {str(e)[:100]}")
+        if not marks:
+            if not rec[3]:
+                _tracked_projectiles.pop(path, None)
+            continue
+        if now - t0 < marks[0]:
+            continue
+        mark = marks.pop(0)
+        try:
+            pr = unrealsdk.find_object("WillowProjectile", path)
+            d = pr.Definition
+            unrealsdk.logging.info(f"{TAG} projectile {label} +{mark:.2f}s: {pr.Name} def={d.Name if d is not None else None} phys={pr.Physics} loc {_v(pr.Location)} vel {_v(pr.Velocity)} deleteme={pr.bDeleteMe} hidden={pr.bHidden} owner={pr.Owner.Name if pr.Owner is not None else None} instigator={pr.Instigator.Name if pr.Instigator is not None else None}")
+            if mark < 0.2:
+                try:
+                    d = pr.Definition
+                    prov = d.BehaviorProviderDefinition if d is not None else None
+                    handle = pr.GetBehaviorConsumerHandle()
+                    seqs = {}
+                    for seq_name in ("Delivery_Lob", "Delivery_Standard", "Payload_Standard", "Payload_BonusPackage", "Payload_Mirv", "Default"):
+                        try:
+                            seqs[seq_name] = bool(_kernel().IsBehaviorSequenceEnabled(ConsumerHandle=handle, ProviderDefinition=prov, SequenceName=seq_name))
+                        except Exception as e:
+                            seqs[seq_name] = str(e)[:30]
+                    unrealsdk.logging.info(f"{TAG} projectile {label} sequences: {seqs} bExploded={pr.bExploded}")
+                except Exception as e:
+                    unrealsdk.logging.info(f"{TAG} projectile {label} sequences: <{str(e)[:80]}>")
+                fields = []
+                for n in dir(pr):
+                    if n.startswith("_") or not any(k in n for k in ("Explos", "Fuse", "Deton", "LifeSpan", "Lifespan", "Damage", "Sticky", "Bounce", "ExpLevel", "Firing", "Grenade", "bCanBeDamaged", "bTearOff", "Role")):
+                        continue
+                    try:
+                        val = getattr(pr, n)
+                        if callable(val):
+                            continue
+                        fields.append(f"{n}={val}")
+                    except Exception:
+                        continue
+                unrealsdk.logging.info(f"{TAG} projectile {label} fields: {'; '.join(fields)[:1500]}")
+        except Exception as e:
+            unrealsdk.logging.info(f"{TAG} projectile {label} +{mark:.2f}s: gone ({str(e)[:60]})")
+            _tracked_projectiles.pop(path, None)
+_omm_prev_active = False
+_omm_logged = 0
+
+
+def _omm_new_activation(pc: UObject) -> None:
+    """Skill just started: the throw is available again; show the tracked HUD icon."""
+    global _omm_used
+    _omm_used = False
+    if grade("OnMyMark", pc) <= 0:
+        return
+    try:
+        d = skill_def("OnMyMark_Feedback")
+        if d is not None and active_skill("OnMyMark_Feedback", pc) is None:
+            pc.GetSkillManager().ActivateSkill(Definition=d, SkillInstigator=pc, SkillGrade=1)
+    except Exception:
+        _log_once("omm:feedback", "On My Mark feedback skill failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def _omm_tick(pc: UObject) -> None:
+    global _omm_prev_active
+    from . import digijack
+    active = bool(digijack._active)
+    if active and not _omm_prev_active:
+        _omm_new_activation(pc)
+    _omm_prev_active = active
+    _omm_marker_tick(pc)
+
+
+def _crosshair_target(pc: UObject):
+    """The enemy under the crosshair: the auto-aim target, else the HUD's current targetable."""
+    try:
+        t = pc.GetPawnAutoAimTarget()
+        if isinstance(t, tuple):
+            t = next((x for x in t if hasattr(x, "Location")), None)
+        if t is not None and hasattr(t, "Location"):
+            return t
+    except Exception:
+        pass
+    try:
+        t = pc.myHUD.GetHUDMovie().CurrentTargetable
+        if t is not None and hasattr(t, "Location"):
+            return t
+    except Exception:
+        pass
+    return None
+
+
+def _norm(v):
+    m = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) or 1.0
+    return (v[0] / m, v[1] / m, v[2] / m)
+
+
+def _on_my_mark(pc: UObject, force: bool = False) -> str:
+    global _omm_used, _omm_logged
+    from . import digijack
+    if not force and (_omm_used or not digijack._active):
+        return "not available"
+    mod = pc.GetCurrentGrenadeMod()
+    if mod is None:
+        return "no grenade mod equipped"
+    pdef = mod.GetProjectileDefinition()
+    if pdef is None:
+        return "grenade mod has no projectile definition"
+    target = _crosshair_target(pc)
+    if target is not None:
+        tl = target.Location
+        aim = (tl.X, tl.Y, tl.Z + 30.0)
+    else:
+        cam = pc.Pawn.GetPawnViewLocation()
+        rot = pc.Rotation
+        pitch, yaw = rot.Pitch * math.pi / 32768.0, rot.Yaw * math.pi / 32768.0
+        aim = (cam.X + math.cos(pitch) * math.cos(yaw) * 1200.0, cam.Y + math.cos(pitch) * math.sin(yaw) * 1200.0, cam.Z + math.sin(pitch) * 1200.0)
+    thrown, notes = 0, []
+    for entry in list(digijack._clones):
+        clone = digijack._resolve_pawn(entry["path"])
+        if clone is None:
+            continue
+        try:
+            if clone.GetHealth() <= 0:
+                continue
+            cl = clone.Location
+            d = (aim[0] - cl.X, aim[1] - cl.Y, aim[2] - (cl.Z + 60.0))
+            dist = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+            f = _norm(d)
+            loft = max(0.15, min(0.55, dist / 2000.0))          # arc it like a thrown grenade
+            direction = _norm((f[0], f[1], f[2] + loft))
+            spawn = unrealsdk.make_struct("Vector", X=cl.X + direction[0] * 70.0, Y=cl.Y + direction[1] * 70.0, Z=cl.Z + 60.0 + direction[2] * 70.0)
+            global _omm_spawning
+            _omm_spawning = True
+            try:
+                proj = mod.SpawnProjectile(ProjectileDef=pdef, SpawnLocation=spawn, bSpawnWithNoCollisionFail=True)
+            finally:
+                _omm_spawning = False
+            if isinstance(proj, tuple):
+                proj = next((x for x in proj if hasattr(x, "Location")), None)
+            if proj is None:
+                notes.append(f"{clone.Name}: SpawnProjectile returned None")
+                continue
+            try:                                     # a bare spawn is an inert lob: give it its definition and the mod's parts
+                if getattr(proj, "Definition", None) is None:
+                    level = int(pc.PlayerReplicationInfo.ExpLevel)
+                    proj.InitializeFromDefinition(InDefinition=pdef, InExpLevel=level, bSkipOnSpawn=True)
+                    notes.append("InitializeFromDefinition(skip spawn event)")
+            except Exception as e:
+                notes.append(f"InitializeFromDefinition: {str(e)[:90]}")
+            copied = []
+            for src, dst in (("GrenadeDamage", "Damage"), ("BlastRadius", "DamageRadius"), ("FuseTime", "FuseTime"),
+                             ("StatusEffectDamage", "StatusEffectDamage"), ("NumberOfChildProjectiles", "NumberOfChildProjectiles")):
+                try:
+                    val = getattr(mod, src)
+                except Exception:
+                    continue
+                for field in (dst + "BaseValue", dst):
+                    try:
+                        setattr(proj, field, val)
+                        copied.append(f"{field}={val:.4g}" if isinstance(val, float) else f"{field}={val}")
+                    except Exception as e:
+                        copied.append(f"{field}!{str(e)[:40]}")
+            notes.append("mod values " + ", ".join(copied))
+            try:
+                mod.OnGrenadeSpawned(SpawnedProjectile=proj)
+                notes.append("OnGrenadeSpawned")
+            except Exception as e:
+                notes.append(f"OnGrenadeSpawned: {str(e)[:90]}")
+            # the mod's definition and parts hang their graphs (fuse, MIRV children, ...) on the
+            # projectile's behavior consumer; the item-level OnGrenadeSpawned above did not
+            # (no Behavior_Explode ever ran on our grenades, 2026-09-15)
+            try:
+                handle = proj.GetBehaviorConsumerHandle()
+                dd = mod.DefinitionData
+                providers = []
+                for attr in ("ItemDefinition", "AlphaItemPartDefinition", "BetaItemPartDefinition", "GammaItemPartDefinition", "DeltaItemPartDefinition",
+                             "EpsilonItemPartDefinition", "ZetaItemPartDefinition", "EtaItemPartDefinition", "ThetaItemPartDefinition", "MaterialItemPartDefinition"):
+                    try:
+                        part = getattr(dd, attr)
+                    except Exception:
+                        continue
+                    if part is None:
+                        continue
+                    try:
+                        part.OnGrenadeSpawned(SpawnedProjectile=proj, ConsumerHandle=handle)
+                        providers.append(part.Name)
+                    except Exception as e:
+                        providers.append(f"{part.Name}!{str(e)[:50]}")
+                notes.append("parts " + ", ".join(providers))
+            except Exception as e:
+                notes.append(f"parts: {str(e)[:90]}")
+            try:
+                proj.Instigator = clone
+            except Exception as e:
+                notes.append(f"instigator: {str(e)[:60]}")
+            try:
+                proj.Init(Direction=unrealsdk.make_struct("Vector", X=direction[0], Y=direction[1], Z=direction[2]))
+            except Exception as e:
+                notes.append(f"Init: {str(e)[:80]}")
+            try:                                     # the projectile graph's sequences the mod's parts ask for (fuse, payload)
+                handle = proj.GetBehaviorConsumerHandle()
+                provider = pdef.BehaviorProviderDefinition
+                wanted = []
+                dd = mod.DefinitionData
+                for attr in ("ItemDefinition", "AlphaItemPartDefinition", "BetaItemPartDefinition", "GammaItemPartDefinition", "DeltaItemPartDefinition",
+                             "EpsilonItemPartDefinition", "ZetaItemPartDefinition", "EtaItemPartDefinition", "ThetaItemPartDefinition", "MaterialItemPartDefinition"):
+                    try:
+                        part = getattr(dd, attr)
+                        for st in (part.SetProjectileSequenceState if part is not None else []):
+                            wanted.append((str(st.SequenceName), int(st.Action)))
+                    except Exception:
+                        continue
+                    try:                             # the delivery part names the projectile: its sequence carries the fuse
+                        if part is not None and part.CustomProjectileDefinition is not None and part.CustomProjectileDefinition.Name == pdef.Name:
+                            wanted.append(("Delivery_" + part.Name.split("_", 1)[1], CHANGE_ENABLE))
+                    except Exception:
+                        pass
+                seq_notes = []
+                for seq_name, action in wanted:
+                    try:
+                        _kernel().ChangeBehaviorSequenceActivationStatus(ConsumerHandle=handle, ProviderDefinition=provider, SequenceName=seq_name, ActivationStatusChanage=action)
+                        seq_notes.append(f"{seq_name}:{'on' if action == CHANGE_ENABLE else 'off'}")
+                    except Exception as e:
+                        seq_notes.append(f"{seq_name}!{str(e)[:50]}")
+                notes.append("sequences " + ", ".join(seq_notes))
+            except Exception as e:
+                notes.append(f"sequences: {str(e)[:90]}")
+            try:                                     # now that every provider is registered: the spawn event (fuse, payload, MIRV ...)
+                proj.DoOnSpawn()
+                notes.append("DoOnSpawn")
+            except Exception as e:
+                notes.append(f"DoOnSpawn: {str(e)[:80]}")
+            try:
+                fuse = float(mod.FuseTime) or 1.2
+            except Exception:
+                fuse = 1.2
+            _track_projectile(proj, f"On My Mark ({clone.Name})", fuse=fuse + 0.4)   # fallback only: a no-op once the graph has exploded it
+            thrown += 1
+            if _omm_logged < 2:
+                try:
+                    keys = [n for n in dir(proj) if any(k in n for k in ("Definition", "Speed", "Velocity", "Owner", "Instigator", "Grenade"))]
+                    notes.append(f"proj {proj.Class.Name} {proj.Name} vel {_v(proj.Velocity)} fields {keys[:14]}")
+                except Exception:
+                    pass
+        except Exception:
+            notes.append(f"{entry.get('path')}: " + traceback.format_exc().splitlines()[-1][:120])
+    if thrown:
+        _omm_used = True
+        _play_ak(pc.Pawn, ON_MY_MARK_AK["lock"])
+        _omm_show_marker(pc, target, aim)
+        try:
+            sk = active_skill("OnMyMark_Feedback", pc)
+            if sk is not None:
+                sk.Deactivate()
+        except Exception as e:
+            notes.append(f"feedback off: {str(e)[:60]}")
+    how = f"On My Mark: {thrown} grenade(s) ({pdef.Name}) at {'enemy ' + target.Name if target is not None else 'the crosshair'}; {notes}"
+    if _omm_logged < 6:
+        _omm_logged += 1
+        unrealsdk.logging.info(f"{TAG} {how}")
+    return how
+
+
+# --- Inspire diagnostic --------------------------------------------------------------------------
+_inspire_logged = 0
+_dialog_probe: dict = {}
+
+
+def _dialog_probe_log(name: str, obj, args, extra: str = "") -> None:
+    n = _dialog_probe.get(name, 0)
+    if n >= 10:
+        return
+    _dialog_probe[name] = n + 1
+    unrealsdk.logging.info(f"{TAG} dialog probe: {name} on {_path_of(obj)} {extra}")
+
+
+def _path_of(obj) -> str:
+    try:
+        return obj._path_name()
+    except Exception:
+        return repr(obj)
+
+
+@hook("GearboxFramework.GearboxDialogComponent:TriggerEvent", Type.PRE, hook_identifier="doppel_dlg_trigger")
+def _on_dialog_trigger(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        tag = getattr(args, "EventTag", None) or getattr(args, "Tag", None)
+        _dialog_probe_log("TriggerEvent", obj, args, f"tag={tag.Name if tag is not None else None} args={[n for n in dir(args) if not n.startswith('_')][:8]}")
+    except Exception:
+        pass
+
+
+@hook("GearboxFramework.GearboxDialogComponent:Talk", Type.PRE, hook_identifier="doppel_dlg_talk")
+def _on_dialog_talk(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        _dialog_probe_log("Talk", obj, args, f"args={[(n, getattr(args, n)) for n in dir(args) if not n.startswith('_')][:6]}")
+    except Exception:
+        pass
+
+
+@hook("GearboxFramework.GearboxDialogAct_Chance:Activate", Type.PRE, hook_identifier="doppel_dlg_chance")
+def _on_dialog_chance(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        if "Doppel" in _path_of(obj):
+            _dialog_probe_log("Chance.Activate", obj, args, f"chance={getattr(obj, 'Chance', '?')}")
+    except Exception:
+        pass
+
+
+@hook("WillowGame.WillowDialogAct_Talk:Activate", Type.PRE, hook_identifier="doppel_dlg_talkact")
+def _on_dialog_talk_act(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        if "Doppel" in _path_of(obj):
+            td = list(obj.TalkData)
+            _dialog_probe_log("TalkAct.Activate", obj, args, f"lines={[(t.NameTag.Name if t.NameTag is not None else None, t.TalkAkEvent.Name if t.TalkAkEvent is not None else None) for t in td][:3]}")
+    except Exception:
+        pass
+
+
+INSPIRE_SCREEN_NODES = {"inspired": "Quince_Doppel_Hero.Skills.Inspire.BehaviorProviderDefinition_0.Behavior_ScreenParticle_6",
+                        "disillusioned": "Quince_Doppel_Hero.Skills.Inspire.BehaviorProviderDefinition_0.Behavior_ScreenParticle_7"}
+
+
+SCREEN_FX_SECONDS = 4.0
+_bar_hidden_for_fx_until = 0.0
+_bar_fx_hidden = False
+
+
+def _set_bar_clip_visible(pc: UObject, visible: bool) -> bool:
+    try:
+        movie = _hud_movie(pc)
+        clip = movie.GetVariableObject(BAR_CLIP) if movie is not None else None
+        if clip is None:
+            return False
+        clip.SetVisible(Visible=visible)
+        return True
+    except Exception:
+        _log_once("fx:barclip", "action-skill bar clip visibility failed: " + traceback.format_exc().splitlines()[-1])
+        return False
+
+
+def _screen_fx_bar_tick(pc: UObject) -> None:
+    """Keep the action-skill bar hidden while an Inspire screen effect plays, then show it again."""
+    global _bar_fx_hidden
+    now = time.monotonic()
+    if now < _bar_hidden_for_fx_until:
+        if not _bar_fx_hidden:
+            _bar_fx_hidden = _set_bar_clip_visible(pc, False)
+    elif _bar_fx_hidden:
+        _bar_fx_hidden = False
+        _set_bar_clip_visible(pc, True)
+
+
+def _inspire_screen(pc: UObject, which: str) -> None:
+    """The graph's own ScreenParticle nodes sit on branches BL2 never reaches (the "inspired" one
+    behind a TPS-only ArrayAt, the "disillusioned" one behind the graph's own 1-in-50 gate), so show
+    them here with the node's own init parameters (v60 wired their templates)."""
+    try:
+        if not _fx_applied:
+            _fx_apply_materials()
+        node = unrealsdk.find_object("Behavior_ScreenParticle", INSPIRE_SCREEN_NODES[which])
+        params = node.Parameters
+        if params.Template is None:
+            _log_once("inspire:screen:" + which, f"Inspire screen effect '{which}': node has no template")
+            return
+        pc.ShowScreenParticle(InitParams=params)
+        global _bar_hidden_for_fx_until
+        _bar_hidden_for_fx_until = time.monotonic() + SCREEN_FX_SECONDS   # the HUD (bar included) always draws over screen particles
+        n = _fired.get("inspire:screen:" + which, 0) + 1
+        _fired["inspire:screen:" + which] = n
+        if n <= 3:
+            unrealsdk.logging.info(f"{TAG} Inspire screen effect '{which}' shown ({params.Template.Name})")
+    except Exception:
+        _log_once("inspire:screen:" + which + ":err", f"Inspire screen effect '{which}' failed: " + traceback.format_exc().splitlines()[-1])
+
+
+INSPIRE_AK = {"rainbow": "Ake_Quince_FX_Player_Jack.Skills.Ak_Play_Dlc_Quince_FX_Jack_Inspire_Rainbow",
+              "disillusioned": "Ake_Quince_FX_Player_Jack.Skills.Ak_Play_Dlc_Quince_FX_Jack_Disillusioned_ShittyFix"}
+DISILLUSION_TAG = "GD_Quince_Dialog_Player.VOBD_Player_Doppel.VOBD_Gen_React_Disappointment"
+DISILLUSION_CHANCE = 0.5                 # user's call (2026-09-15): TPS's own gate (inspired within 15 s of bleeding out) fired ~once in 50 deaths
+_disillusion_was_injured = False
+_disillusion_logged = 0
+
+
+def _play_ak(pawn: UObject, path: str) -> bool:
+    try:
+        ev = unrealsdk.find_object("AkEvent", path)
+        pawn.PlayAkEvent(InSoundCue=ev, bNotReplicated=False, bStopWhenOwnerDestroyed=True)
+        return True
+    except Exception:
+        _log_once("ak:" + path, f"PlayAkEvent({path.split('.')[-1]}) failed: " + traceback.format_exc().splitlines()[-1])
+        return False
+
+
+@hook("GearboxFramework.Behavior_TriggerDialogEvent:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_inspire_dialog")
+def _on_dialog_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """Inspire's graph reaches its dialog lines in BL2, but the "inspired" sound/screen effect sat
+    on the CE_InspireOthers_Iterate branch behind OzBehavior_ArrayAt (TPS-only, neutralised): play
+    the sound for the local player here. (The screen particle needs its TPS materials re-shadered.)"""
+    global _inspire_logged
+    try:
+        outer = obj.Outer._path_name()
+        if "Inspire" not in outer:
+            return
+        tag = obj.EventTag
+        name = tag.Name if tag is not None else ""
+        if _inspire_logged < 8:
+            _inspire_logged += 1
+            unrealsdk.logging.info(f"{TAG} Inspire dialog event: {name} (node {obj.Name})")
+        pc = _pc()
+        if pc is not None and pc.Pawn is not None:
+            if name == "VOBD_Gen_Start_Inspiration":
+                _play_ak(pc.Pawn, INSPIRE_AK["rainbow"])
+                _inspire_screen(pc, "inspired")
+            elif name == "VOBD_Gen_React_Disappointment":
+                _play_ak(pc.Pawn, INSPIRE_AK["disillusioned"])
+    except Exception:
+        pass
+
+
+def _disillusion_tick(pc: UObject) -> None:
+    """Going down with Inspire: a coin flip on the disappointment line + sound."""
+    global _disillusion_was_injured, _disillusion_logged
+    pawn = pc.Pawn
+    if pawn is None:
+        return
+    injured = bool(pawn.bIsInjured)
+    if injured and not _disillusion_was_injured and grade("Inspire", pc) > 0:
+        roll = random.random()
+        if roll < DISILLUSION_CHANCE:
+            from . import digijack
+            digijack._trigger_dialog(pawn, DISILLUSION_TAG, "disillusion")
+            _play_ak(pawn, INSPIRE_AK["disillusioned"])
+            _inspire_screen(pc, "disillusioned")
+        if _disillusion_logged < 6:
+            _disillusion_logged += 1
+            unrealsdk.logging.info(f"{TAG} Inspire: went down, disillusion roll {roll:.2f} -> {'line' if roll < DISILLUSION_CHANCE else 'nothing'}")
+    _disillusion_was_injured = injured
 
 
 def _action_skill_key_names(pc: UObject) -> set:
@@ -1444,24 +3556,63 @@ def _action_skill_key_names(pc: UObject) -> set:
     return keys or {"F", "XboxTypeS_LeftShoulder"}      # BL2's defaults when the bindings cannot be read
 
 
+# TPS: while Expendable Assets runs, a TAP of the action-skill key is On My Mark and a HOLD retracts
+# the Digi-Jacks early (Skill_EndActionSkillEarly). Press starts a timer; release before the threshold
+# is the tap; the tick fires the retract once the threshold passes (release after that does nothing).
+HOLD_TO_END_SECONDS = 0.75
+_skill_key_down_since = 0.0
+_skill_key_hold_done = False
+
+
+def _skill_key_hold_tick(pc: UObject) -> None:
+    global _skill_key_down_since, _skill_key_hold_done
+    if not _skill_key_down_since or _skill_key_hold_done:
+        return
+    if time.monotonic() - _skill_key_down_since < HOLD_TO_END_SECONDS:
+        return
+    _skill_key_hold_done = True
+    from . import digijack
+    if digijack._active and pc.Pawn is not None and not pc.Pawn.bIsInjured:
+        if digijack.end_action_skill_early("action-skill key held"):
+            n = _fired.get("endearly", 0) + 1
+            _fired["endearly"] = n
+            if n <= 3:
+                unrealsdk.logging.info(f"{TAG} hold-to-retract: skill key held {HOLD_TO_END_SECONDS}s -> Digi-Jacks retracted")
+
+
 @hook("WillowGame.WillowUIInteraction:InputKey", Type.PRE)
 def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     """Potential: 'you can use your Action Skill while in Fight For Your Life'. TPS did that
     natively; BL2's downed input mode never lets the action-skill key reach StartActionSkill (the
     press leaves no trace at all), so the raw key is caught here -- the same hook the SDK's own
     keybinds use, which fires in every pawn state -- and the exec is called directly (confirmed
-    working 2026-09-14)."""
-    global _action_skill_keys, _ffyl_casts_logged
+    working 2026-09-14). The same key while the skill runs: tap = On My Mark, hold = retract."""
+    global _action_skill_keys, _ffyl_casts_logged, _skill_key_down_since, _skill_key_hold_done
     try:
-        if int(args.Event) != IE_PRESSED:
+        event = int(args.Event)
+        if event not in (IE_PRESSED, IE_RELEASED):
             return
         pc = _pc()
-        if pc is None or pc.Pawn is None or not pc.Pawn.bIsInjured or not _ours(pc):
+        if pc is None or pc.Pawn is None or not _ours(pc):
             return
         if _action_skill_keys is None:
             _action_skill_keys = _action_skill_key_names(pc)
             unrealsdk.logging.info(f"{TAG} action skill key(s): {sorted(_action_skill_keys)}")
-        if str(args.Key) not in _action_skill_keys or grade("Potential", pc) <= 0:
+        if str(args.Key) not in _action_skill_keys:
+            return
+        from . import digijack
+        if event == IE_RELEASED:
+            was_down, was_done = _skill_key_down_since, _skill_key_hold_done
+            _skill_key_down_since, _skill_key_hold_done = 0.0, False
+            if was_down and not was_done and digijack._active and not pc.Pawn.bIsInjured:
+                if not _omm_used and grade("OnMyMark", pc) > 0:      # the tap: On My Mark
+                    _on_my_mark(pc)
+            return
+        if not pc.Pawn.bIsInjured:
+            if digijack._active:
+                _skill_key_down_since, _skill_key_hold_done = time.monotonic(), False
+            return
+        if grade("Potential", pc) <= 0:
             return
         if _ffyl_casts_logged < 6:
             _ffyl_casts_logged += 1
@@ -1471,11 +3622,12 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
         _log_once("ffyl:cast", "Potential FFYL cast failed: " + traceback.format_exc().splitlines()[-1])
 
 
-ALL_HOOKS = (_on_tick, _on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy)
+ALL_HOOKS = (_on_tick, _on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act)
 
 
 # --- console -----------------------------------------------------------------------------------------------------------------
 def _command(line: str, cmd_len: int) -> None:
+    global FX_MATERIAL_MODE, MERGER_BEAM_SCALE, MERGER_FP_SCALE, MERGER_LEAD, MERGER_ORIGIN_MODE, TTF_BRIDGE, _fx_applied, BADASS_FX_MODE, _badass_fixed
     parts = line[cmd_len:].split()
     pc = _pc()
     out = unrealsdk.logging.info
@@ -1564,6 +3716,99 @@ def _command(line: str, cmd_len: int) -> None:
                 break
             else:
                 out(f"{TAG} no live clone")
+        elif parts[0] == "beamorigin":
+            if len(parts) >= 4:
+                MERGER_ORIGIN[:] = [float(parts[1]), float(parts[2]), float(parts[3])]
+                MERGER_ORIGIN_MODE = "camera"
+            elif len(parts) == 2 and parts[1] in ("camera", "socket", "tps"):
+                MERGER_ORIGIN_MODE = parts[1]
+            out(f"{TAG} Merger beam origin: mode {MERGER_ORIGIN_MODE}, camera offsets forward/side/up {MERGER_ORIGIN}, shift {MERGER_SHIFT}, fp scale {MERGER_FP_SCALE}")
+        elif parts[0] == "onmymark":
+            pc = _pc()
+            out(f"{TAG} {_on_my_mark(pc, force=True) if pc is not None else 'no player'}")
+        elif parts[0] == "lasercone":
+            if len(parts) >= 4:
+                LS_CONE_OFFSET[:] = [float(parts[1]), float(parts[2]), float(parts[3])]
+                try:
+                    node = unrealsdk.find_object("Behavior_SpawnProjectile", LS_SPAWN_NODE)
+                    node.bSpawnFromContextViewLocation = True
+                    node.RelativeLocation = unrealsdk.make_struct("Vector", X=LS_CONE_OFFSET[0], Y=LS_CONE_OFFSET[1], Z=LS_CONE_OFFSET[2])
+                except Exception as e:
+                    out(f"{TAG} cone node: {str(e)[:80]}")
+            out(f"{TAG} Laser Surplus cone offset forward/right/up {LS_CONE_OFFSET}")
+        elif parts[0] == "barragefx":
+            if len(parts) >= 2 and parts[1] in ("psc", "inflight", "both"):
+                BADASS_FX_MODE = parts[1]
+                _badass_fixed = False
+                _badass_fixups()
+            out(f"{TAG} barrage comet mode {BADASS_FX_MODE} (psc = the projectiles' own component, inflight = BL2's InFlightEffects slot, both)")
+        elif parts[0] == "fxboost":
+            if len(parts) >= 3 and parts[1] in FX_RUNTIME_MATERIALS:
+                FX_COLOR_BOOST[parts[1]] = float(parts[2])
+                _fx_materials.pop(parts[1], None)
+                _fx_applied = False
+                out(f"{TAG} {parts[1]} boost {FX_COLOR_BOOST[parts[1]]}; {_fx_apply_materials()}")
+            else:
+                out(f"{TAG} boosts {FX_COLOR_BOOST}; fxboost <{'|'.join(FX_RUNTIME_MATERIALS)}> <x>")
+        elif parts[0] == "comet":
+            out(f"{TAG} comet emitters: {_comet_enable(parts[1:] or ['all'])} (ribbon flare embers burst bolts all)")
+        elif parts[0] == "fxdump":
+            out(f"{TAG} {_fx_dump(parts[1] if len(parts) > 1 else 'Part_BadassShot_Fire')}")
+        elif parts[0] == "fxmaster":
+            if len(parts) >= 3 and parts[1] in FX_RUNTIME_MATERIALS and parts[2] in FX_MASTERS:
+                master, params = FX_RUNTIME_MATERIALS[parts[1]]
+                FX_RUNTIME_MATERIALS[parts[1]] = (FX_MASTERS[parts[2]], params)
+                _fx_materials.pop(parts[1], None)
+                _fx_applied = False
+                out(f"{TAG} {parts[1]} master -> {parts[2]}; {_fx_apply_materials()}")
+            else:
+                out(f"{TAG} fxmaster <{'|'.join(FX_RUNTIME_MATERIALS)}> <{'|'.join(FX_MASTERS)}>")
+        elif parts[0] == "laserboost":
+            if len(parts) >= 2:
+                if parts[1] == "off":                # do not touch p_color at all
+                    FX_COLOR_BOOST.clear()
+                else:
+                    FX_COLOR_BOOST["LaserTracer"] = float(parts[1])
+                    if len(parts) >= 3:
+                        FX_COLOR_BOOST["LaserImpact"] = float(parts[2])
+                _fx_materials.clear()
+                _fx_applied = False
+            out(f"{TAG} laser colour boost {FX_COLOR_BOOST}; {_fx_apply_materials()}")
+        elif parts[0] == "fxmat":
+            if len(parts) >= 2 and parts[1] in ("runtime", "package"):
+                FX_MATERIAL_MODE = parts[1]
+            _fx_applied = False
+            out(f"{TAG} {_fx_apply_materials()}")
+        elif parts[0] == "inspirefx":
+            pc = _pc()
+            if pc is not None:
+                _inspire_screen(pc, parts[1] if len(parts) >= 2 else "inspired")
+                out(f"{TAG} screen effect requested")
+        elif parts[0] == "beamk":
+            if len(parts) >= 2:
+                MERGER_FP_SCALE = float(parts[1])
+            out(f"{TAG} Merger first-person socket lateral scale {MERGER_FP_SCALE} (TPS measured 3.45)")
+        elif parts[0] == "beamshift":
+            if len(parts) >= 4:
+                MERGER_SHIFT[:] = [float(parts[1]), float(parts[2]), float(parts[3])]
+            out(f"{TAG} Merger beam shift forward/side/up {MERGER_SHIFT}")
+        elif parts[0] == "beamscale":
+            if len(parts) >= 2:
+                MERGER_BEAM_SCALE = float(parts[1])
+            out(f"{TAG} Merger beam particle scale {MERGER_BEAM_SCALE}")
+        elif parts[0] == "beamlead":
+            if len(parts) >= 2:
+                MERGER_LEAD = float(parts[1])
+            out(f"{TAG} Merger beam origin lead {MERGER_LEAD} frames (last frame {_last_dt * 1000:.1f} ms)")
+        elif parts[0] == "clonehp":
+            from . import digijack
+            for entry in list(digijack._clones):
+                pawn = digijack._resolve_pawn(entry["path"])
+                if pawn is None:
+                    continue
+                vals = {a.split(".")[-1]: attr_value(a, pawn) for a in ("D_Attributes.HealthResourcePool.HealthMaxValue", "D_Attributes.HealthResourcePool.HealthCurrentValue",
+                                                                        "GD_Quince_JackClone.Misc.Att_DigiJack_HealthScale", "GD_Quince_JackClone.Misc.Att_Bolster_TotalHealthBonus")}
+                out(f"{TAG} {pawn.Name}: GetMaxHealth {pawn.GetMaxHealth():.0f} GetHealth {pawn.GetHealth():.0f} shield {pawn.GetShieldStrength() if hasattr(pawn, 'GetShieldStrength') else '-'} attrs {vals}")
         elif parts[0] == "seq":
             # sequence enabled states on the first live clone's death + AI graphs
             from . import digijack
@@ -1605,7 +3850,6 @@ def _command(line: str, cmd_len: int) -> None:
             else:
                 out(f"{TAG} no live clone")
         elif parts[0] == "ttfbridge":
-            global TTF_BRIDGE
             TTF_BRIDGE = parts[1].lower() in ("on", "1", "true")
             out(f"{TAG} Take Their Freedom clone-kill bridge {'on' if TTF_BRIDGE else 'off'}")
         elif parts[0] == "loadpkg":

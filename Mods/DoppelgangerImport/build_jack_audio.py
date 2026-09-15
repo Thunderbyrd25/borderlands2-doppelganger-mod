@@ -56,6 +56,12 @@ BUS_REMAP_VOICE = {794613923: 167515084, 195658101: 466400613}
 # Tulip SFX events worth keeping (Wwise event names): the shared explosion the
 # Quince package's own AkEvents point at.
 TULIP_SFX_KEEP = ("Play_Explosive_Blast_Large",)
+# TPS main-game Startup_SFX events the Quince package only imports (2026-09-14: Merger's wrist
+# beams post the Maliwan laser loop): their subtrees (32 objects, 7 embedded media, no
+# TPS-only bus or switch refs) ride along in our SFX bank.
+TPS_MAIN_BANKS = r"D:\Steam\steamapps\common\BorderlandsPreSequel\WillowGame\CookedPCConsole\Audio\Audio_Banks.pck"
+TPS_STARTUP_SFX = 4086602428
+TPS_MAIN_SFX_KEEP = ("Play_Cork_Wep_Laser_Maliwan_Start", "Play_Cork_Wep_Laser_Maliwan_End")
 
 
 def load(path):
@@ -95,6 +101,11 @@ def main(deploy=False):
 
     print("banks:")
     sfx = merge_bank(tulip_sfx, TULIP_SFX, quince_sfx, QUINCE_SFX, BUS_REMAP_SFX, bl2_init_ids, tps_init_ids, TULIP_SFX_KEEP)
+    tps_startup = Bank(load(TPS_MAIN_BANKS).bank(TPS_STARTUP_SFX))
+    stats = sfx.merge_subtree(tps_startup, [fnv1_32(n) for n in TPS_MAIN_SFX_KEEP])
+    dangling = (sfx.referenced_ids() & tps_init_ids) - bl2_init_ids
+    print(f"  + TPS Startup_SFX {TPS_MAIN_SFX_KEEP}: +{stats['objects']} objects, +{stats['media']} media, {stats['skipped']} skipped; dangling {sorted(dangling)}; problems {sfx.validate()[:5]}")
+    assert not dangling and not sfx.validate()
     voice = merge_bank(tulip_voice, TULIP_VOICE, quince_voice, QUINCE_VOICE, BUS_REMAP_VOICE, bl2_init_ids, tps_init_ids)
     for merged, pck, lang, suffix in ((sfx, tulip_sfx, LANG_SFX, "_SFX"), (voice, tulip_voice, LANG_EN, "_Voice")):
         merged.rename(OUR_FILE + suffix)

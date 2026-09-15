@@ -100,6 +100,7 @@ from . import skills          # TPS-only skill events / attributes bridged from 
 from . import skilltrace      # cast-time breadcrumbs for native hangs (skill system script calls)
 from . import dlcbundle
 from . import jackbanks
+from . import rooting        # keeps the streaming package's content resident (RF_RootSet ObjectReferencer)
 
 TICK_INTERVAL = 0.1  # seconds between lifecycle checks (was 0.5; the spawn stagger needs the resolution)
 
@@ -661,6 +662,7 @@ def _find_material_instance(path: str):
         if package is not None:
             try:
                 dlcbundle.load_package(package)
+                rooting.after_fallback_load(path.split(".")[-1])
             except Exception:
                 pass
         try:
@@ -719,6 +721,7 @@ def _find_object_any(path: str, cls: str = "Object"):
             if path not in _fallback_loads_logged:
                 _fallback_loads_logged.add(path)
                 unrealsdk.logging.info(f"[DoppelgangerImport] {path}: not found directly, fallback load_package took {1000 * (time.perf_counter() - _tl):.0f} ms")
+            rooting.after_fallback_load(path.split(".")[-1])
         try:
             found = unrealsdk.find_object(cls, path)
         except Exception:
@@ -1298,6 +1301,23 @@ _dumped_name_state = False
 _active = False
 _pc: UObject | None = None
 _action_skill: UObject | None = None
+_bar_hidden_until = 0.0
+
+
+def hide_duration_bar(seconds: float) -> None:
+    """Take the action-skill duration bar off the HUD for a moment (Leadership's revive message
+    draws in the same spot and the bar covered it); the tick re-enables it afterwards."""
+    global _hud_bar_enabled, _bar_hidden_until
+    _bar_hidden_until = _game_now() + seconds
+    if _action_skill is None:
+        return
+    try:
+        # whatever the mod's flag says (the HUD re-shows the bar on its own after FFYL: the
+        # flag read "off" while the bar was up, 2026-09-14), disable and let the tick re-enable
+        _pc.Pawn.NotifyHUDOfEnableActionSkill(Skill=_action_skill, bEnable=False)
+        _hud_bar_enabled = False
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] hide_duration_bar failed: " + traceback.format_exc().splitlines()[-1])
 # Wall-clock timestamp (time.monotonic()) of the last lifecycle tick, not an
 # accumulated DeltaTime sum -- confirmed in-game that decay was running
 # roughly twice as fast as the intended rate. BL2 runs as a listen-server
@@ -1356,7 +1376,7 @@ _archetype_lookup_failed = False
 _cached_mesh_component: UObject | None = None
 _cached_max_health: float | None = None
 _cached_pool_manager: UObject | None = None
-_cached_ai_class: UObject | None = None
+_cached_ai_class: str | None = None       # path of the reference AIClassDefinition
 _cached_collision_values: dict | None = None
 _cached_actor_class: UObject | None = None
 
@@ -1623,11 +1643,46 @@ def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction)
     _cached_pool_manager = None
 
 
+def _rooting_command(args: str) -> None:
+    """doppelroot [status|refresh|reload|release|missing|gc]: the streaming package's residency."""
+    parts = args.split()
+    cmd = parts[0].lower() if parts else "status"
+    try:
+        if cmd == "refresh":
+            unrealsdk.logging.info(f"[DoppelgangerImport] {rooting.refresh('console')}")
+        elif cmd == "reload":
+            unrealsdk.logging.info(f"[DoppelgangerImport] {rooting.refresh('console reload', load=True)}")
+        elif cmd == "release":
+            rooting.release("console")
+        elif cmd == "missing":
+            unrealsdk.logging.info(f"[DoppelgangerImport] rooting: {rooting.missing_report()}")
+            return
+        elif cmd == "gc":
+            # UE3's own 'obj garbage' console command: a full collection right now, so the
+            # rooting can be verified in one session instead of waiting for the periodic purge.
+            before = rooting.status()
+            if _pc is not None:
+                _pc.ConsoleCommand("obj garbage")
+            unrealsdk.logging.info(f"[DoppelgangerImport] rooting before GC: {before}")
+            unrealsdk.logging.info(f"[DoppelgangerImport] rooting after GC:  {rooting.status()}")
+            return
+        unrealsdk.logging.info(f"[DoppelgangerImport] rooting: {rooting.status()}")
+    except Exception:
+        unrealsdk.logging.error(f"[DoppelgangerImport] doppelroot failed:\n{traceback.format_exc()}")
+
+
+try:
+    from unrealsdk.commands import add_command as _add_command
+    _add_command("doppelroot", lambda line, cmd_len: _rooting_command(line[cmd_len:]))
+except Exception:
+    unrealsdk.logging.error(f"[DoppelgangerImport] doppelroot command not registered:\n{traceback.format_exc()}")
+
+
 @hook("WillowGame.WillowPlayerController:PlayerTick")
 def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     global _last_tick_time, _heartbeat_accum, _active, _pc, _action_skill
     global _cached_mesh_component, _cached_max_health, _cached_pool_manager, _cached_ai_class, _cached_actor_class
-    global _cached_collision_values, _cached_archetype, _cached_badass_archetype, _cached_balance_fields
+    global _cached_collision_values, _cached_archetype, _cached_badass_archetype, _cached_balance_fields, _early_end_refund
     global _saved_aiclass_values, _saved_display_name, _deathtrap_sounds_done, _deathtrap_ai_retargeted
     global _dialog_bound, _summon_wiring_checked, _clone_body_death_silenced
     global _dumped_reference_turret, _dumped_health_pool
@@ -1652,6 +1707,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # Jack's voice from the first line, not the first cast (cheap: returns at once when bound / throttled).
     _step("deferred end")
     _finish_deferred_end()      # runs even when nothing was queued, so the deferred deactivation cannot get stuck
+    _apply_cooldown_refund_tick()
     _step("reap")
     _reap_zombies()
     _step("dialog bind")
@@ -1671,6 +1727,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
             _clones.clear()
             _duration_expired = False
             _skill_duration = None
+            _early_end_refund = 0.0
             _cached_mesh_component = None
             _cached_max_health = None
             _cached_pool_manager = None
@@ -2862,7 +2919,7 @@ def _cache_reference_values_if_needed(skill: UObject) -> None:
         unrealsdk.logging.info(f"[DoppelgangerImport] cached reference mesh component: {_cached_mesh_component}")
 
     if _cached_ai_class is None and c.AIClass is not None:
-        _cached_ai_class = c.AIClass
+        _cached_ai_class = c.AIClass._path_name()      # a path: the definition is re-found at each spawn (never a wrapper across GCs)
         unrealsdk.logging.info(f"[DoppelgangerImport] cached reference AIClass: {_cached_ai_class}")
 
     if _cached_pool_manager is None:
@@ -3004,7 +3061,12 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # simply bailed in that state, which is why leashing both clones ended in
     # a permanently empty world for the rest of the skill).
     archetype = _get_pawn_archetype(badass)
-    ai_class = _cached_ai_class
+    ai_class = None
+    if _cached_ai_class is not None:
+        try:
+            ai_class = unrealsdk.find_object("AIClassDefinition", _cached_ai_class)
+        except Exception:
+            ai_class = None
     turret_class = _cached_actor_class
     if archetype is not None:
         if ai_class is None or badass:
@@ -4829,8 +4891,17 @@ def _apply_balance_state(pawn: UObject, reference_pawn: UObject | None, badass: 
     # replacement after it had to rebuild and couldn't.
     if _cached_balance_fields:
         try:
+            fields = dict(_cached_balance_fields)
+            # the cached BalanceDefinition is a wrapper captured at some earlier spawn: swap in a
+            # fresh lookup so a purge-and-reload of the package in between cannot hand Spawn() a
+            # dead pointer (the 2026-09-15 crash pattern)
+            balance = _resolve_first("AIPawnBalanceDefinition", PAWN_BALANCE_PATHS, "DeathTrap balance")
+            if balance is not None:
+                for key in fields:
+                    if "BalanceDefinition" in key and not isinstance(fields[key], (int, float)):
+                        fields[key] = balance
             pawn.BalanceDefinitionState = unrealsdk.make_struct(
-                "BalanceDefSpawnedActorState", **_cached_balance_fields
+                "BalanceDefSpawnedActorState", **fields
             )
             unrealsdk.logging.info(
                 f"[DoppelgangerImport] rebuilt BalanceDefinitionState -> {pawn.BalanceDefinitionState}"
@@ -4884,9 +4955,17 @@ def _resolve_first(class_name: str, paths, label: str):
     really holds.
     """
     if label in _resolved_paths:
-        found, _ = _resolved_paths[label]
-        if found is not None:
-            return found
+        _, cached_path = _resolved_paths[label]
+        if cached_path is not None:
+            # The wrapper itself is never reused across calls: a GC purge between two calls
+            # left the 2026-09-15 badass archetype pointing at freed (then reused) memory.
+            try:
+                found = unrealsdk.find_object(class_name, cached_path)
+            except Exception:
+                found = None
+            if found is not None:
+                return found
+            unrealsdk.logging.info(f"[DoppelgangerImport] {label}: {cached_path} was purged since it was resolved; resolving again")
     # A miss is never cached. Package content loads on demand, so "not found"
     # means "not loaded yet" at least as often as it means "does not exist" --
     # caching that would permanently pin us to the fallback name after one
@@ -4900,9 +4979,29 @@ def _resolve_first(class_name: str, paths, label: str):
         except Exception:
             found = None
         if found is not None:
-            _resolved_paths[label] = (found, path)
+            _resolved_paths[label] = (None, path)
             unrealsdk.logging.info(f"[DoppelgangerImport] resolved {label}: {path}")
             return found
+    # After a save-quit the streaming package is back on disk and ensure_our_packages_loaded()
+    # is a once-per-process no-op: the badass archetype came back NONE at cast time while the
+    # balance was fetched by _find_object_any's fallback load a moment later, and the spawn that
+    # followed crashed the game (2026-09-15). Load the streaming package here, the same fallback.
+    try:
+        _tl = time.perf_counter()
+        dlcbundle.load_package(_OUR_STREAMING_PACKAGE)
+        unrealsdk.logging.info(f"[DoppelgangerImport] {label}: not resident, fallback load_package took {1000 * (time.perf_counter() - _tl):.0f} ms")
+        rooting.after_fallback_load(label)
+        for path in paths:
+            try:
+                found = unrealsdk.find_object(class_name, path)
+            except Exception:
+                found = None
+            if found is not None:
+                _resolved_paths[label] = (None, path)
+                unrealsdk.logging.info(f"[DoppelgangerImport] resolved {label}: {path} (after the fallback load)")
+                return found
+    except Exception:
+        unrealsdk.logging.info(f"[DoppelgangerImport] {label}: fallback load_package failed: " + traceback.format_exc().splitlines()[-1])
     if label not in _resolved_paths:
         unrealsdk.logging.info(f"[DoppelgangerImport] resolved {label}: NONE of {list(paths)}")
         _resolved_paths[label] = (None, None)
@@ -4946,15 +5045,13 @@ def _digijack_asset(key: str):
     global _logged_asset_report
     # Hits are cached, misses are not -- same reasoning as _resolve_first: an
     # asset that is not resident yet would otherwise stay "missing" forever.
-    if _asset_cache.get(key) is not None:
-        return _asset_cache[key]
     class_name, path = DIGIJACK_ASSETS[key]
     try:
-        found = unrealsdk.find_object(class_name, path)
+        found = unrealsdk.find_object(class_name, path)   # by path every time: never a wrapper across GCs
     except Exception:
         found = None
     if found is not None:
-        _asset_cache[key] = found
+        _asset_cache[key] = path
     return found
 
 
@@ -5169,14 +5266,17 @@ def _get_pawn_archetype(badass: bool = False) -> UObject | None:
     Pawn_DigiJack_Badass (Promote the Ranks), falling back to the plain one.
     """
     global _cached_archetype, _archetype_lookup_failed, _cached_badass_archetype
+    # Resolved by path on every call (find_object is a hash lookup): the wrappers cached here
+    # until 2026-09-15 outlived the objects when the package went unrooted between casts.
     if badass:
-        if _cached_badass_archetype is None:
-            _cached_badass_archetype = _resolve_first("WillowAIPawn", BADASS_PAWN_ARCHETYPE_PATHS, "badass pawn archetype")
-        if _cached_badass_archetype is not None:
-            return _cached_badass_archetype
-    if _cached_archetype is not None or _archetype_lookup_failed:
-        return _cached_archetype
+        found = _resolve_first("WillowAIPawn", BADASS_PAWN_ARCHETYPE_PATHS, "badass pawn archetype")
+        if found is not None:
+            return found
+    if _archetype_lookup_failed:
+        return None
     found = _resolve_first("WillowAIPawn", NATIVE_PAWN_ARCHETYPE_PATHS, "pawn archetype")
+    if found is not None and _cached_archetype is not None:
+        return found                                   # the one-time report below already ran
     if found is None:
         _archetype_lookup_failed = True
         unrealsdk.logging.info(
@@ -5462,6 +5562,8 @@ def _drive_duration() -> None:
             unrealsdk.logging.info(f"[DoppelgangerImport] skill StartTime={live_start:.2f} vs hook time {_started_time:.2f} (now {_game_now():.2f})")
         elif abs(live_start - _last_live_start) > 0.05:
             unrealsdk.logging.info(f"[DoppelgangerImport] Best Foot Forward: StartTime {_last_live_start:.2f} -> {live_start:.2f} (+{live_start - _last_live_start:.2f}s)")
+            if live_start > _last_live_start:
+                skills.bff_arrow(_pc)          # TPS's kill arrow on Jack
             _last_live_start = live_start
     except Exception:
         if not _start_time_logged:
@@ -5516,7 +5618,7 @@ def _drive_duration() -> None:
 
     global _hud_bar_enabled, _hud_tick_failed
     skill = _action_skill
-    if skill is not None and not _hud_bar_enabled and not _hud_tick_failed:
+    if skill is not None and not _hud_bar_enabled and not _hud_tick_failed and _game_now() >= _bar_hidden_until:
         _hud_bar_enabled = True
         try:
             pawn = _pc.Pawn
@@ -5646,6 +5748,115 @@ def _bar_pending_disable() -> None:
 
 
 _end_deadline: float | None = None      # set at duration expiry: deactivate once the de-rezzed clones are destroyed
+# TPS: holding the action-skill key retracts the Digi-Jacks early; Skill_EndActionSkillEarly ("Retract
+# Drones", 3 s) then adds Att_ExpendableAssets_EndEarly_CooldownRefundRate x 0.4 to the cooldown's
+# consumption rate, the rate being (remaining seconds x 0.68) -- 3 x 0.4 x 0.68 = 82% of the unused
+# duration comes off the cooldown. Applied here as a lump sum when the cooldown starts.
+END_EARLY_REFUND_FRACTION = 0.82
+_early_end_refund = 0.0
+
+
+def remaining_duration() -> float:
+    """Seconds of the activation left, counted from the live StartTime like the bar."""
+    if _pc is None or _started_time is None or not _active:
+        return 0.0
+    duration = (_skill_duration if _skill_duration is not None else ACTION_SKILL_DURATION_FALLBACK) - SKILL_END_MARGIN
+    start = _started_time
+    try:
+        live_start = skills.action_skill_start_time(_pc)
+        if live_start > 0.0 and abs(live_start - _started_time) < duration:
+            start = live_start
+    except Exception:
+        pass
+    return max(0.0, duration - (_game_now() - start))
+
+
+def end_action_skill_early(reason: str) -> bool:
+    """The hold-to-retract: de-rez the clones now (what the empty bar does) and remember the unused
+    time for the cooldown refund. False when nothing is running or the end is already under way."""
+    global _duration_expired, _bar_ended_early, _end_deadline, _early_end_refund, _refund_rate_value, _refund_last_time
+    if not _active or _duration_expired or _pc is None:
+        return False
+    remaining = remaining_duration()
+    _early_end_refund = remaining * END_EARLY_REFUND_FRACTION
+    _refund_rate_value = _early_end_refund / END_EARLY_REFUND_SECONDS      # seconds of cooldown per second, TPS's 3 s window
+    _refund_last_time = None
+    _duration_expired = True
+    _bar_ended_early = True
+    unrealsdk.logging.info(f"[DoppelgangerImport] ending the action skill early ({reason}): {remaining:.1f}s unused -> {_early_end_refund:.1f}s of cooldown to refund")
+    try:
+        _bar_finish(_action_skill)
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] early end: bar finish failed: " + traceback.format_exc())
+    _queue_cleanup_all("skill ended early")
+    _end_deadline = time.monotonic() + DEREZ_SECONDS + 2.0
+    return True
+
+
+END_EARLY_REFUND_SECONDS = 3.0           # TPS's Retract Drones lasts 3 s: the refund drains the cooldown fast over that window, then it cools normally
+_refund_last_time: float | None = None
+_refund_direction = 0                    # +1: the pool counts down (subtract), -1: counts up (add); 0: not measured yet
+
+
+def _apply_cooldown_refund_tick() -> None:
+    """After an early end: once the engine has the cooldown running, drain the refund off the pool
+    over END_EARLY_REFUND_SECONDS (TPS boosts the consumption rate for 3 s rather than refunding at
+    once). BL2 fills the pool at CAST (StartActiveSkillCooldown fired with the next activation, not
+    at the end, 2026-09-15), so the pool is edited here from the tick. The pool's direction is
+    measured on the first slice rather than assumed."""
+    global _early_end_refund, _refund_last_time, _refund_direction
+    if _early_end_refund <= 0.0 or _active or _pc is None:
+        _refund_last_time = None
+        return
+    try:
+        if not _pc.IsActionSkillOnCooldown():
+            _refund_last_time = None
+            return
+        pool = _pc.SkillCooldownPool.Data
+        if pool is None:
+            return
+        now = _game_now()
+        if _refund_last_time is None:
+            _refund_last_time = now
+            unrealsdk.logging.info(f"[DoppelgangerImport] cooldown refund: {_early_end_refund:.1f}s over {END_EARLY_REFUND_SECONDS:.0f}s "
+                                   f"(remaining {float(_pc.GetSkillCooldownTimeRemaining()):.1f}s, pool {float(pool.GetCurrentValue()):.1f} of {float(pool.GetMaxValue()):.1f})")
+            return
+        dt = max(0.0, min(0.5, now - _refund_last_time))
+        _refund_last_time = now
+        if dt <= 0.0:
+            return
+        slice_ = min(_early_end_refund, _early_end_refund_rate() * dt)
+        current = float(pool.GetCurrentValue())
+        before = float(_pc.GetSkillCooldownTimeRemaining())
+        if _refund_direction == 0:
+            pool.SetCurrentValue(Value=max(0.0, current - slice_))
+            after = float(_pc.GetSkillCooldownTimeRemaining())
+            if after > before + 0.01:                    # the pool counts up: refund by adding
+                _refund_direction = -1
+                pool.SetCurrentValue(Value=min(float(pool.GetMaxValue()), current + slice_))
+            else:
+                _refund_direction = 1
+            unrealsdk.logging.info(f"[DoppelgangerImport] cooldown pool counts {'down' if _refund_direction > 0 else 'up'}")
+        elif _refund_direction > 0:
+            pool.SetCurrentValue(Value=max(0.0, current - slice_))
+        else:
+            pool.SetCurrentValue(Value=min(float(pool.GetMaxValue()), current + slice_))
+        _early_end_refund -= slice_
+        if _early_end_refund <= 0.001:
+            _early_end_refund = 0.0
+            _refund_last_time = None
+            unrealsdk.logging.info(f"[DoppelgangerImport] cooldown refund done: remaining {float(_pc.GetSkillCooldownTimeRemaining()):.1f}s")
+    except Exception:
+        _early_end_refund = 0.0
+        _refund_last_time = None
+        unrealsdk.logging.error("[DoppelgangerImport] cooldown refund failed: " + traceback.format_exc())
+
+
+_refund_rate_value = 0.0
+
+
+def _early_end_refund_rate() -> float:
+    return _refund_rate_value
 
 
 def _finish_deferred_end() -> None:

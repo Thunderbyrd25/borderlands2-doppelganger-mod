@@ -15,6 +15,7 @@ the source entries (outer chain included). Requires the tables-at-EOF layout
 export data moves.
 """
 import os
+import re
 import struct
 import sys
 
@@ -23,6 +24,18 @@ from upk_dump_props import Pkg  # noqa: E402
 
 NAME_FLAGS = bytes.fromhex("0000000010000700")
 DEFAULT_ROOTS = ("GD_Quince_JackClone", "GD_AI_Targeting", "GD_AI_Resources", "GD_Attributes_AI", "GD_Balance_HealthAndDamage.AIParameters")
+
+
+def split_fname(leaf: str):
+    """UE3's FName rule for a display string: a trailing _<digits> (no leading zero, or a bare 0)
+    is the name NUMBER, not part of the name -- 'ParticleModuleSpawn_14' is ('ParticleModuleSpawn', 15)
+    in the tables, and FName('ParticleModuleSpawn_14') built from a path at runtime is the same pair.
+    Writing the whole string as the name (what these tools did until 2026-09-15) makes an object
+    whose display name matches but whose FName never does: find_object by path fails for it."""
+    m = re.match(r"^(.+)_(0|[1-9]\d*)$", leaf)
+    if m and int(m.group(2)) < 2 ** 31 - 1:
+        return m.group(1), int(m.group(2)) + 1
+    return leaf, 0
 
 
 class Table:

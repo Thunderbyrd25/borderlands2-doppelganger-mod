@@ -18,7 +18,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from upk_dump_props import Pkg, is_component_class  # noqa: E402
-from upk_fix_archetypes import Table  # noqa: E402
+from upk_fix_archetypes import Table, split_fname  # noqa: E402
 
 
 def entry_span(t, p):
@@ -31,7 +31,7 @@ def main(src, dst, specs):
     tb = Table(pkg.t)
     parsed = [spec.split("|") for spec in specs]
     for _, _, _, leaf in parsed:
-        tb.ensure_name(leaf)          # inserts into the name table, shifting the tables after it: do this before locating entries
+        tb.ensure_name(split_fname(leaf)[0])   # inserts into the name table, shifting the tables after it: do this before locating entries
     p = tb.eo
     entries = []
     for k in range(tb.ec):
@@ -53,7 +53,8 @@ def main(src, dst, specs):
         cls, sup, outer, name, size, off = pkg.exports[tidx - 1]
         e = bytearray(entry)
         struct.pack_into("<i", e, 8, outer_idx)                      # OuterIndex
-        struct.pack_into("<ii", e, 12, tb.name_index[leaf], 0)       # ObjectName (index, number)
+        base, number = split_fname(leaf)
+        struct.pack_into("<ii", e, 12, tb.name_index[base], number)   # ObjectName (index, number): 'Foo_3' is ('Foo', 4)
         struct.pack_into("<ii", e, 32, size, base + len(data_blobs))  # SerialSize, SerialOffset
         new_entries += bytes(e)
         blob = bytearray(pkg.t[off:off + size])

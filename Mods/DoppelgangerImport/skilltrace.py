@@ -165,12 +165,50 @@ def _b_deactivate(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
 
 @hook("WillowGame.Behavior_CompareFloat:ApplyBehaviorToContext", Type.PRE)
 def _b_compare(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
-    _node_line(obj, args)
+    try:
+        extra = f"A={obj.ValueA:g} B={obj.ValueB:g}"
+    except Exception as e:
+        extra = f"({e})"
+    _node_line_extra(obj, args, extra)
+
+
+@hook("WillowGame.Behavior_CompareInt:ApplyBehaviorToContext", Type.PRE)
+def _b_compare_int(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        extra = f"A={obj.ValueA} B={obj.ValueB}"
+    except Exception as e:
+        extra = f"({e})"
+    _node_line_extra(obj, args, extra)
+
+
+@hook("WillowGame.Behavior_SimpleMath:ApplyBehaviorToContext", Type.PRE)
+def _b_simple_math(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        extra = f"A={obj.A:g} B={obj.B:g} op={obj.Operation}"
+    except Exception as e:
+        extra = f"({e})"
+    _node_line_extra(obj, args, extra)
+
+
+@hook("WillowGame.Behavior_IntMath:ApplyBehaviorToContext", Type.PRE)
+def _b_int_math(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        extra = f"A={obj.A} B={obj.B} op={obj.Operation}"
+    except Exception as e:
+        extra = f"({e})"
+    _node_line_extra(obj, args, extra)
 
 
 @hook("WillowGame.Behavior_Conditional:ApplyBehaviorToContext", Type.PRE)
 def _b_conditional(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
-    _node_line(obj, args)
+    extra = ""
+    try:
+        ctx = args.ContextObject
+        if ctx is not None and hasattr(ctx, "GetHealth"):
+            extra = f"ctx health {ctx.GetHealth():.0f}/{ctx.GetMaxHealth():.0f}"
+    except Exception as e:
+        extra = f"({e})"
+    _node_line_extra(obj, args, extra)
 
 
 @hook("WillowGame.Behavior_SkillCustomEvent:ApplyBehaviorToContext", Type.PRE)
@@ -375,7 +413,7 @@ _call_hooks = tuple(h for fn in TRACED_CALLS for h in _make_call_hooks(fn))
 
 # _call_hooks are deliberately NOT in here: they go live at the first arm() (see there).
 ALL_HOOKS = (_skill_activate, _skill_deactivate, _skill_pause, _skill_resume, _skill_responses,
-             _b_activate, _b_deactivate, _b_compare, _b_conditional, _b_custom, _b_remote, _b_damage, _b_switch,
+             _b_activate, _b_deactivate, _b_compare, _b_compare_int, _b_simple_math, _b_int_math, _b_conditional, _b_custom, _b_remote, _b_damage, _b_switch,
              _b_compare_obj, _b_assign_obj, _b_add_inst, _b_spawn_proj, _b_is_seq, _b_seq_state,
              _hud_toggle, _hud_add, _hud_init, _hud_clear, _enemy_damage, _frame_in, _frame_out)
 

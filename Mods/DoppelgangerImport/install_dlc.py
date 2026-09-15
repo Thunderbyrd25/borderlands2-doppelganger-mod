@@ -38,7 +38,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wwise_bank_tool import Bank, Pck  # noqa: E402
 from build_jack_audio import (BUS_REMAP_SFX, BUS_REMAP_VOICE, INIT_BANK, QUINCE, QUINCE_SFX, QUINCE_VOICE, LANG_SFX, LANG_EN,  # noqa: E402
-                              OUR_FILE, VANILLA, load)
+                              OUR_FILE, VANILLA, TPS_MAIN_BANKS, TPS_STARTUP_SFX, TPS_MAIN_SFX_KEEP, load)
+from wwise_bank_tool import fnv1_32  # noqa: E402
 
 GAME = r"D:\Steam\steamapps\common\Borderlands 2"
 TULIP = os.path.join(GAME, "DLC", "Tulip", "Compat")
@@ -107,10 +108,18 @@ def build_audio(out_dir: str) -> None:
     tulip_stream_sfx = load(os.path.join(VANILLA, "Audio_Streaming_tulip.pck"))
     tulip_stream_en = load(os.path.join(VANILLA, "English(US)", "Audio_Streaming_tulip.pck"))
 
+    tps_startup = Bank(load(TPS_MAIN_BANKS).bank(TPS_STARTUP_SFX))
+    bl2_init_ids = {oid for _, oid, _ in Bank(tulip_sfx.bank(INIT_BANK)).objects}
+    tps_init_ids = {oid for _, oid, _ in Bank(quince_sfx.bank(INIT_BANK)).objects}
     sfx_banks, voice_banks = [], []
     for base in BANK_NAMES:
         sfx = Bank(quince_sfx.bank(QUINCE_SFX))
         sfx.remap_u32(BUS_REMAP_SFX, expect={k: 1 for k in BUS_REMAP_SFX})
+        # main-game TPS events the Quince package only imports (Merger's laser loop)
+        stats = sfx.merge_subtree(tps_startup, [fnv1_32(n) for n in TPS_MAIN_SFX_KEEP])
+        dangling = (sfx.referenced_ids() & tps_init_ids) - bl2_init_ids
+        assert not dangling, f"TPS-only Init refs after the Startup_SFX merge: {sorted(dangling)}"
+        print(f"  + TPS Startup_SFX {TPS_MAIN_SFX_KEEP}: +{stats['objects']} objects, +{stats['media']} media")
         sfx.rename(base + "_SFX")
         voice = Bank(quince_voice.bank(QUINCE_VOICE))
         voice.remap_u32(BUS_REMAP_VOICE, expect={k: 1 for k in BUS_REMAP_VOICE})

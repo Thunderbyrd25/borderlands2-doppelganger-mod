@@ -13,7 +13,8 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from upk_dump_props import Pkg  # noqa: E402
+from upk_dump_props import Pkg
+from upk_fix_archetypes import split_fname  # noqa: E402
 
 
 def entry_positions(t):
@@ -41,9 +42,10 @@ def main(src, dst, specs):
         if outer_path not in ("", "-"):
             struct.pack_into("<i", data, p + 8, pkg.find(outer_path))
         if leaf not in ("", "-"):
-            if leaf not in names:
-                raise SystemExit(f"name {leaf!r} is not in the name table (upk_add_names.py first)")
-            struct.pack_into("<ii", data, p + 12, names[leaf], 0)
+            base, number = split_fname(leaf)          # 'Foo_3' is FName('Foo', 4)
+            if base not in names:
+                raise SystemExit(f"name {base!r} is not in the name table (upk_add_names.py first)")
+            struct.pack_into("<ii", data, p + 12, names[base], number)
         print(f"  {path} [{pkg.class_of(idx).split('.')[-1]}] -> outer {outer_path}, name {leaf}")
     open(dst, "wb").write(bytes(data))
     print("wrote", dst)

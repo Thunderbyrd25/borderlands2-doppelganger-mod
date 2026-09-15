@@ -35,6 +35,7 @@ from unrealsdk.hooks import Block, Type
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 from mods_base import hook
 from . import dlcbundle
+from . import rooting
 
 _PACKAGE_NAME = "GD_Doppelganger_Package"
 _PACKAGE_DEF_NAME = "PackageDef_Doppelganger"
@@ -789,7 +790,12 @@ def _apply_doppelganger_mesh(
         return
     pri = pawn.PlayerReplicationInfo
     if pri is None or pri.CharacterNameIdDef is None or pri.CharacterNameIdDef.CharacterName != _CHARACTER_NAME:
+        if pri is not None and pri.CharacterNameIdDef is not None:
+            rooting.release(f"playing {pri.CharacterNameIdDef.CharacterName}")
         return
+    # Jack is in play: keep the streaming package's content rooted for the whole session
+    # (probes every few seconds; reloads + re-roots if the engine purged it).
+    rooting.tick(True)
 
     jack_pawn = _safe_find_object("WillowPlayerPawn", f"{_STREAMING_PACKAGE_NAME}.Pawn_Mechromancer")
     if jack_pawn is None:
@@ -1114,6 +1120,24 @@ def _reregister_before_character_select_switch(
 # MeshBone structs, so the name-to-index lookup function is used instead of parsing it).
 _MERGER_SKILL_ACTIVE = False
 _wrist_laser_applied_pawns: set[str] = set()
+_wrist_laser_fp_state: dict[str, bool] = {}       # pawn name -> first-person lasers currently shown
+_merger_grade_cache: tuple[float, bool] = (0.0, False)
+
+
+def _merger_skilled(pc: UObject) -> bool:
+    """Merger has points: the wrist lasers show on Jack (TPS showed them with the skill).
+    Read once a second -- GetSkillGrade every tick is pointless."""
+    global _merger_grade_cache
+    import time as _time
+    now = _time.monotonic()
+    if now - _merger_grade_cache[0] > 1.0:
+        try:
+            from . import skills
+            val = skills.grade("Merger", pc) > 0
+        except Exception:
+            val = _MERGER_SKILL_ACTIVE
+        _merger_grade_cache = (now, val)
+    return _merger_grade_cache[1]
 
 
 def _find_hands_component(pawn: UObject) -> UObject | None:
@@ -1269,7 +1293,7 @@ def _update_third_person_wrist_laser_visibility(obj: UObject, pawn: UObject, tp_
     except Exception as e:  # noqa: BLE001
         unrealsdk.logging.error(f"[DoppelgangerImport] couldn't read bBehindView: {e!r}, assuming first-person")
         is_behind_view = False
-    feature_active = _wrist_laser_test_override.get(pawn.Name, _MERGER_SKILL_ACTIVE)
+    feature_active = _wrist_laser_test_override.get(pawn.Name, _merger_skilled(obj))
     _set_third_person_wrist_lasers_hidden(tp_comps, not (feature_active and is_behind_view))
 
 
@@ -1286,11 +1310,13 @@ def _apply_wrist_laser_default_state(
     pri = pawn.PlayerReplicationInfo
     if pri is None or pri.CharacterNameIdDef is None or pri.CharacterNameIdDef.CharacterName != _CHARACTER_NAME:
         return
-    if pawn.Name not in _wrist_laser_applied_pawns:
+    want = _wrist_laser_test_override.get(pawn.Name, _merger_skilled(obj))
+    if _wrist_laser_fp_state.get(pawn.Name) != want:
         comp = _find_hands_component(pawn)
         if comp is not None:
+            _wrist_laser_fp_state[pawn.Name] = want
             _wrist_laser_applied_pawns.add(pawn.Name)
-            _set_wrist_laser_hidden(comp, not _MERGER_SKILL_ACTIVE)
+            _set_wrist_laser_hidden(comp, not want)
 
     tp_comps = _attach_third_person_wrist_lasers(pawn)
     if tp_comps:
