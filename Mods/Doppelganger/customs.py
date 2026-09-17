@@ -249,6 +249,26 @@ def _default_defs():
             _find("CustomizationDefinition", f"{DEFAULTS_PACKAGE}.{DEF_GROUP}.Skin_Default"))
 
 
+def _missing_defaults(save: UObject, head: UObject, skin: UObject) -> list:
+    """Which of the two defaults a save's applied slots lack."""
+    slots = save.AppliedCustomizations
+    out = []
+    if slots[HEAD_SLOT] is None or slots[HEAD_SLOT].Name != head.Name:
+        out.append(head)
+    if slots[SKIN_SLOT] is None or slots[SKIN_SLOT].Name != skin.Name:
+        out.append(skin)
+    return out
+
+
+def _set_applied_defaults(save: UObject, head: UObject, skin: UObject) -> None:
+    """AppliedCustomizations is a fixed array: the SDK reads it as a tuple and only takes a whole
+    sequence back (writing one slot raised TypeError, 2026-09-17)."""
+    slots = list(save.AppliedCustomizations)
+    slots[HEAD_SLOT] = head
+    slots[SKIN_SLOT] = skin
+    save.AppliedCustomizations = tuple(slots)
+
+
 def seed_default_profile() -> str:
     """A new character is built from Profile_Doppelganger, a copy of Gaige's profile: its applied
     customizations are empty, and the engine's fallback found her defaults through the twins the
@@ -261,15 +281,46 @@ def seed_default_profile() -> str:
     if head is None or skin is None:
         return "profile: default definitions not resident"
     try:
-        slots = save.AppliedCustomizations
-        cur_h, cur_s = slots[HEAD_SLOT], slots[SKIN_SLOT]
-        if cur_h is not None and cur_s is not None and cur_h.Name == head.Name and cur_s.Name == skin.Name:
+        if not _missing_defaults(save, head, skin):
             return "profile: defaults already set"
-        slots[HEAD_SLOT] = head
-        slots[SKIN_SLOT] = skin
+        _set_applied_defaults(save, head, skin)
         return "profile: default head and skin set"
     except Exception:
         return "profile: " + traceback.format_exc().splitlines()[-1][:120]
+
+
+_standin_defaults_done: set = set()
+
+
+def ensure_standin_customized(standin: UObject) -> None:
+    """The character-select / cliff stand-in stays hidden until a head and a skin have applied. Its
+    save is the class-select screen's "default Jack" copy of the profile; when that copy has empty
+    slots (built before the seed took), put the defaults in it and request them through its PRI,
+    which is what picking a head on that screen does (2026-09-17)."""
+    if standin is None or standin.Name in _standin_defaults_done:
+        return
+    try:
+        save, pri = standin.SaveGame, standin.OwningPRI
+        if save is None or pri is None:
+            return
+        head, skin = _default_defs()
+        if head is None or skin is None:
+            return
+        need = _missing_defaults(save, head, skin)
+        _standin_defaults_done.add(standin.Name)
+        if not need:
+            return
+        _set_applied_defaults(save, head, skin)
+        for d in need:
+            pri.InitiateCustomizationRequest(NewCustomization=d)
+        _log(f"{standin.Name} had no {'/'.join(d.Name for d in need)}: defaults set and requested")
+    except Exception:
+        _standin_defaults_done.add(standin.Name)
+        _log("stand-in defaults: " + traceback.format_exc().splitlines()[-1][:120])
+
+
+def forget_standin(name: str) -> None:
+    _standin_defaults_done.discard(name)
 
 
 _pawn_defaults_done: set = set()

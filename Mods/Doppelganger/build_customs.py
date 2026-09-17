@@ -3,7 +3,9 @@ Build Jack's head / skin customization packages for BL2 from TPS's (2026-09-16).
 
     python build_customs.py heads [Jack001 ...]      -> CD_Doppelganger_Head_<X>_SF.upk
     python build_customs.py skins [BanditA ...]      -> CD_Doppelganger_Skin_<X>_SF.upk
-    python build_customs.py table                    -> customs_table.json (what customs.py registers)
+    python build_customs.py defs                     -> Doppelganger_Customs.upk (the definitions customs.py registers)
+    python build_customs.py defaults                 -> CD_Doppelganger_Head/Skin_Default_SF.upk re-tagged (build_defaults)
+    python build_customs.py check                    -> walk every built package for misaligned exports
 
 Each package is a BL2 template (Gaige's CD_Mechro_* file of the same kind, decompressed with
 upk_decompress.py) with:
@@ -52,6 +54,7 @@ def tps_source(kind, x):
 BL2_TULIP = r"D:\Steam\steamapps\common\Borderlands 2\DLC\Tulip\Compat\Content"
 WORK = os.path.join(os.environ.get("DOPPEL_SCRATCH", os.path.join(os.environ.get("TEMP", "."), "doppel_customs")), "work")
 OUT = os.path.join(os.path.dirname(HERE), "upk backups", "customs")
+DEFAULTS_SRC = os.path.join(os.path.dirname(HERE), "upk backups", "DLC_Tulip_Content")   # <name>.original_decompressed.upk
 USAGE_IMPORT = "WillowGame.CustomizationUsage_ExtraPlayerC|Core|Class"
 TFC_NAME = "CharTextures_doppelganger"
 HEAD_TEMPLATE = "CD_Mechro_Head_Mechro001_SF"
@@ -68,23 +71,35 @@ def run(tool, *args, quiet=True):
 
 
 class Build:
-    """A chain of tool runs alternating between two work files."""
+    """A chain of tool runs alternating between two work files. With verify=True every step's output is
+    walked (tag_problems) and the first misaligned export stops the build naming the step."""
 
-    def __init__(self, start):
+    def __init__(self, start, verify=False):
         os.makedirs(WORK, exist_ok=True)
         self.a, self.b = os.path.join(WORK, "a.upk"), os.path.join(WORK, "b.upk")
         shutil.copyfile(start, self.a)
         self.cur = self.a
+        self.verify = verify
+        self.check("source")
+
+    def check(self, what):
+        if self.verify:
+            problems = tag_problems(Pkg(self.cur))
+            if problems:
+                raise SystemExit(f"after {what}: {len(problems)} export(s) off, first: {problems[0]}")
 
     def step(self, tool, *args, in_place=False):
         if in_place:                       # tools that patch a file in place take just the file
-            return run(tool, self.cur, *args)
+            r = run(tool, self.cur, *args)
+            self.check(tool)
+            return r
         out = self.b if self.cur == self.a else self.a
         if tool in ("upk_copy_exports.py", "upk_fix_bpd_tails.py", "upk_remap_mic_tail.py"):      # (ours, source, out, ...)
             r = run(tool, self.cur, args[0], out, *args[1:])
         else:
             r = run(tool, self.cur, out, *args)
         self.cur = out
+        self.check(f"{tool} {' '.join(str(a) for a in args)[:80]}")
         return r
 
     def tag(self, path, tagpath, value):
@@ -719,6 +734,66 @@ def build_defs(table):
     return dst
 
 
+def build_defaults():
+    """The default head ("Jack") and skin ("Jack's Regular Attire"): the two CD_Doppelganger_*_Default_SF
+    packages built on 2026-09-05 from Gaige's, whose definition copies still sat in GD_DefaultCustoms_Tulip.Mechro
+    with her usage flag and DLC set. They move to GD_DefaultCustoms_Doppelganger.Doppel with the same tags as
+    the definitions package's rows (usage _ExtraPlayerC, no DLC set, profile entry 300), so the copy the CD
+    file carries matches the object customs.py registers and the new-character screen shows Jack in them.
+    Source: the decompressed originals kept in DEFAULTS_SRC (their compressed form was lost to the first,
+    misaligned rebuild on 2026-09-17; upk_decompress.py's summary bug, fixed the same day)."""
+    for kind in ("Head", "Skin"):
+        name = f"CD_Doppelganger_{kind}_Default_SF"
+        src = os.path.join(DEFAULTS_SRC, name + ".original_decompressed.upk")
+        b = Build(src, verify=True)
+        b.step("upk_relayout.py")
+        b.names("GD_DefaultCustoms_Doppelganger", "Doppel", "CustomizationUsage_ExtraPlayerC")
+        b.step("upk_add_import.py", USAGE_IMPORT)
+        b.step("upk_relayout.py")
+        b.step("upk_rename_export.py", "GD_DefaultCustoms_Tulip|Package|-|GD_DefaultCustoms_Doppelganger", "GD_DefaultCustoms_Tulip.Mechro|Package|-|Doppel")
+        path = f"GD_DefaultCustoms_Doppelganger.Doppel.{kind}_Default"
+        b.tag(path, "UsageFlags[0]", "WillowGame.CustomizationUsage_ExtraPlayerC")
+        b.tag(path, "DlcCustomizationSetDef", "None")
+        b.tag(path, "ProfileEntryID", "300")
+        os.makedirs(OUT, exist_ok=True)
+        dst = os.path.join(OUT, name + ".upk")
+        b.finish(dst)
+        problems = tag_problems(Pkg(dst))
+        if problems:
+            raise SystemExit(f"{dst}: {problems[0]}")
+        print(f"wrote {dst} ({os.path.getsize(dst)} B)")
+        print("   " + dump(dst, path).replace(chr(10), chr(10) + "   ").strip())
+
+
+def tag_problems(pkg):
+    """Every export's tagged-property chain walked from its start: a name or type index out of range means
+    the export data no longer line up with the export table."""
+    import struct
+    t, nn = pkg.t, len(pkg.names)
+    problems = []
+    for i in range(1, len(pkg.exports) + 1):
+        _, _, _, _, size, off = pkg.exports[i - 1]
+        if off < 0 or size < 0 or off + size > len(t):
+            problems.append(f"{pkg.obj_path(i)}: export data {off}+{size} outside the {len(t)} B file")
+            continue
+        q = off + (8 if is_component_class(pkg.class_of(i)) else 4)
+        end = off + size
+        while q + 8 <= end:
+            ni = struct.unpack_from("<i", t, q)[0]
+            if not 0 <= ni < nn:
+                problems.append(f"{pkg.obj_path(i)}: name index {ni} at +{q - off}")
+                break
+            if pkg.names[ni] == "None":
+                break
+            ti = struct.unpack_from("<i", t, q + 8)[0]
+            if not 0 <= ti < nn:
+                problems.append(f"{pkg.obj_path(i)}: type index {ti} at +{q + 8 - off}")
+                break
+            typ, psize = pkg.names[ti], struct.unpack_from("<i", t, q + 16)[0]
+            q += 24 + (8 if typ in ("StructProperty", "ByteProperty") else 0) + (1 if typ == "BoolProperty" else psize)
+    return problems
+
+
 def check(files=None):
     """Offline sanity pass over the built packages: every tagged property name/type index in range, every
     MIC tail texture reference a real object, and no import-sized negative int past the texture list
@@ -731,28 +806,9 @@ def check(files=None):
     for f in files:
         fp = os.path.join(OUT, f)
         pkg, p = Pkg(fp), Package(fp)
-        t, nn = pkg.t, len(pkg.names)
-        problems = []
+        problems = tag_problems(pkg)
         for i in range(1, len(pkg.exports) + 1):
             cls = pkg.class_of(i).split(".")[-1]
-            _, _, _, _, size, off = pkg.exports[i - 1]
-            q = off + (8 if is_component_class(pkg.class_of(i)) else 4)
-            end = off + size
-            depth = 0
-            while q + 8 <= end:
-                ni = struct.unpack_from("<i", t, q)[0]
-                if not 0 <= ni < nn:
-                    problems.append(f"{pkg.obj_path(i)}: name index {ni} at +{q - off}")
-                    break
-                if pkg.names[ni] == "None":
-                    break
-                ti = struct.unpack_from("<i", t, q + 8)[0]
-                if not 0 <= ti < nn:
-                    problems.append(f"{pkg.obj_path(i)}: type index {ti} at +{q + 8 - off}")
-                    break
-                typ, psize = pkg.names[ti], struct.unpack_from("<i", t, q + 16)[0]
-                q += 24 + (8 if typ in ("StructProperty", "ByteProperty") else 0) + (1 if typ == "BoolProperty" else psize)
-                depth += 1
             if cls == "MaterialInstanceConstant":
                 _, _, tail = trailer(p, pkg.obj_path(i))
                 n = struct.unpack_from("<i", tail, 32)[0]
@@ -789,8 +845,10 @@ def main(argv):
         print(f"table: {table_path} ({len(table)} entries)")
     elif what == "defs":
         build_defs(table)
+    elif what == "defaults":
+        build_defaults()
     else:
-        raise SystemExit("heads | skins | defs | check")
+        raise SystemExit("heads | skins | defs | defaults | check")
 
 
 if __name__ == "__main__":

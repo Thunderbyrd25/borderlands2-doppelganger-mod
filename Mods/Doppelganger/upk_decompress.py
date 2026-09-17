@@ -6,11 +6,20 @@ Fully decompress a cooked, LZO-chunked package (BL2 / TPS) so the other upk_*.py
 Every chunk is inflated to its uncompressed offset (the summary's offsets already are
 decompressed-file offsets), CompressionFlags is cleared and the chunk table is REMOVED from the
 summary: the linker keys compressed reading off the chunk count, not the flag (a package with the
-flag cleared and the table kept crashed the game at load, 2026-09-16). The summary's tail
-(PackageSource, AdditionalPackagesToCook, TextureAllocations) moves up over the table and the freed
-bytes become padding before the name table, so no offset changes; PKG_StoreCompressed (0x02000000) is
-cleared from PackageFlags like UPK Explorer's decompressed saves. Written for the CD_*_Head/Skin
-customization packages, the only cooked files of ours still compressed on disk.
+flag cleared and the table kept crashed the game at load, 2026-09-16). PKG_StoreCompressed
+(0x02000000) is cleared from PackageFlags like UPK Explorer's decompressed saves.
+
+Summary layout: in the compressed file the tail (PackageSource, AdditionalPackagesToCook,
+TextureAllocations) follows the chunk table and the first chunk's compressed data follows the tail;
+the decompressed layout the offsets describe has the tail directly after CompressionFlags/ChunkCount
+and the name table right after it. So the decompressed summary is header + (0, 0) + tail, and its
+length must equal NameOffset. Taking the tail from the inflated bytes between the table and the name
+table instead only works while the table is shorter than the tail (the stock 4-chunk packages); with
+6 or 9 chunks the slice grew the file by 24/72 bytes and shifted every export ("Ran out of virtual
+memory" at the menu, 2026-09-17).
+
+Written for the CD_*_Head/Skin customization packages, the only cooked files of ours still
+compressed on disk.
 """
 import struct
 import sys
@@ -43,7 +52,7 @@ def decompress(src, dst):
     total = max(uo + us for uo, us, co, cs in chunks)
     out = bytearray(total)
     header_end = min(uo for uo, us, co, cs in chunks)
-    out[:header_end] = t[:header_end]
+    out[:header_end] = decompressed_summary(t, cflags_pos, nchunks, header_end)
     for uo, us, co, cs in chunks:
         c = t[co:co + cs]
         tag, bsz, csum, usum = struct.unpack_from("<IIII", c, 0)
@@ -59,19 +68,24 @@ def decompress(src, dst):
         if len(buf) != us:
             raise SystemExit(f"{src}: chunk at {uo} inflated to {len(buf)} B, expected {us}")
         out[uo:uo + us] = buf
-    # drop the chunk table: summary tail up by 16 * nchunks, zeros where it ended (before the name table)
-    p0 = fstring_len(t, 12)
-    name_off = struct.unpack_from("<i", t, p0 + 8)[0]
-    table_pos = cflags_pos + 8
-    table_len = 16 * nchunks
-    tail = bytes(out[table_pos + table_len:name_off])
-    out[cflags_pos:cflags_pos + 8] = struct.pack("<Ii", 0, 0)
-    flags = struct.unpack_from("<I", out, p0)[0]                  # PackageFlags: PKG_StoreCompressed off (the
-    struct.pack_into("<I", out, p0, flags & ~0x02000000)          # engine-decompressed streaming file has it off)
-    out[table_pos:table_pos + len(tail)] = tail
-    out[table_pos + len(tail):name_off] = bytes(table_len)
     open(dst, "wb").write(bytes(out))
     print(f"{src}: {len(chunks)} chunks -> {len(out)} B, chunk table removed; wrote {dst}")
+
+
+def decompressed_summary(t, cflags_pos, nchunks, name_off):
+    """The summary as the decompressed layout wants it: everything up to CompressionFlags, a cleared
+    flags/count pair, then the tail that sits after the chunk table in the compressed file. Its length
+    has to land exactly on the name table."""
+    table_end = cflags_pos + 8 + 16 * nchunks
+    first_co = min(struct.unpack_from("<iiii", t, cflags_pos + 8 + 16 * k)[2] for k in range(nchunks))
+    tail = t[table_end:first_co]
+    out = bytearray(t[:cflags_pos]) + struct.pack("<Ii", 0, 0) + tail
+    if len(out) != name_off:
+        raise SystemExit(f"summary is {len(out)} B but the name table starts at {name_off}")
+    p0 = fstring_len(t, 12)
+    flags = struct.unpack_from("<I", out, p0)[0]                  # PackageFlags: PKG_StoreCompressed off (the
+    struct.pack_into("<I", out, p0, flags & ~0x02000000)          # engine-decompressed streaming file has it off)
+    return bytes(out)
 
 
 if __name__ == "__main__":

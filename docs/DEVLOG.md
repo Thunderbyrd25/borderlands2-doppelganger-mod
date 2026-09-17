@@ -2529,3 +2529,32 @@ registration; customs.ensure_pawn_customized() asks for them through the PRI on 
 has no head/skin data (characters made before the fix); and the two default packages were
 rebuilt so their definitions are GD_DefaultCustoms_Doppelganger.Doppel.* with Jack's usage,
 which also removes the twin that shadowed Gaige's own defaults whenever Jack's were loaded.
+
+The first rebuild crashed the main menu with "Ran out of virtual memory". Two mistakes stacked:
+the rebuild started from upk_find_refs.inflate() output, which kept the compressed summary
+(6 and 9 chunk entries, CompressionFlags 2), so the linker tried to decompress plain data; and
+the in-place repair of that summary used upk_decompress.py's recipe, which took the summary
+tail (PackageSource, AdditionalPackagesToCook, TextureAllocations) from the inflated bytes
+between the chunk table and the name table. In the compressed file the tail follows the chunk
+table and precedes the first chunk; in the decompressed layout it follows CompressionFlags
+directly, ending at NameOffset. Reading it from the wrong place only works while the table is
+shorter than the tail (the stock 4-chunk packages, whose truncated tail happened to read as
+"no texture allocations"); with 6 or 9 chunks the slice assignment grew the file by 24 and 72
+bytes and every export's data shifted (garbage name indices from export 1 on). upk_decompress.py
+now builds the summary as header + cleared flags + the real tail and asserts it lands on the
+name table; upk_find_refs.inflate() shares it. The compressed originals were overwritten by the
+broken rebuild, so the decompressed originals were reassembled from the inflated data (verified
+export by export) plus the tails of the Sep 5 backups, and are kept as
+upk backups/DLC_Tulip_Content/CD_Doppelganger_*_Default_SF.original_decompressed.upk.
+`build_customs.py defaults` rebuilds both from them, walking every step's output (Build(verify=True)),
+and `check` now includes the export walk for all 132 packages.
+
+With the packages sound the class-select preview was still blank until a head was picked by hand.
+The registration note had the reason all along: `profile: TypeError: 'tuple' object does not
+support item assignment`. The SDK reads a fixed-size array property (AppliedCustomizations[5]) as
+a tuple and only accepts a whole sequence back, so the seed never wrote the defaults; the panel's
+labels came from the engine's fallback lookup, but a PlayerStandIn stays hidden until both a head
+and a skin have applied (bHasHead/bHasSkin), and the fallback path never got them there.
+seed_default_profile() now assigns the whole array, and ensure_standin_customized() (from the
+stand-in's PostInitBodyComposition) writes the defaults into a stand-in's save copy and requests
+them through its PRI, the path the head picker uses. Verified: preview, in game, save/reload.

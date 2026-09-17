@@ -17,7 +17,7 @@ import sys
 import lzo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from upk_decompress import TAG, fstring_len  # noqa: E402
+from upk_decompress import TAG, decompressed_summary, fstring_len  # noqa: E402
 
 CLASSES_SKIP = {"Package", "ObjectReferencer", "GuidCache", "ShaderCache", "Level", "World", "ObjectRedirector"}
 
@@ -42,6 +42,7 @@ def inflate(path):
     p += 48 + 16
     gens, = struct.unpack_from("<i", t, p); p += 4 + 12 * gens
     p += 8
+    cflags_pos = p
     cflags, nchunks = struct.unpack_from("<Ii", t, p); p += 8
     chunks = [struct.unpack_from("<iiii", t, p + 16 * k) for k in range(nchunks)]
     if not chunks or cflags == 0:
@@ -49,7 +50,7 @@ def inflate(path):
     total = max(uo + us for uo, us, co, cs in chunks)
     out = bytearray(total)
     header_end = min(uo for uo, us, co, cs in chunks)
-    out[:header_end] = t[:header_end]
+    out[:header_end] = decompressed_summary(t, cflags_pos, nchunks, header_end)
     for uo, us, co, cs in chunks:
         c = t[co:co + cs]
         tag, bsz, csum, usum = struct.unpack_from("<IIII", c, 0)

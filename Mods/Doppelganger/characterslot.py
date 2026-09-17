@@ -1407,6 +1407,9 @@ def _dress_standin(standin: UObject, why: str) -> None:
 @hook("WillowGame.PlayerStandIn:PostInitBodyComposition", Type.POST)
 def _on_standin_body_built(obj: UObject, args: WrappedStruct, ret: object, func: BoundFunction) -> None:
     try:
+        if _standin_is_jack(obj):
+            from . import customs
+            customs.ensure_standin_customized(obj)
         _dress_standin(obj, "body built")
     except Exception as e:  # noqa: BLE001
         unrealsdk.logging.error(f"[Doppelganger] stand-in wrist lasers: {e!r}")
@@ -1415,6 +1418,8 @@ def _on_standin_body_built(obj: UObject, args: WrappedStruct, ret: object, func:
 @hook("WillowGame.PlayerStandIn:Destroyed", Type.PRE)
 def _on_standin_destroyed(obj: UObject, args: WrappedStruct, ret: object, func: BoundFunction) -> None:
     _standin_wrist_components.pop(obj.Name, None)
+    from . import customs
+    customs.forget_standin(obj.Name)
 
 
 # The status menu (inventory / skills / map): if it shows the live pawn through a menu camera,
