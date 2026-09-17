@@ -132,5 +132,37 @@ def main(version):
     print(f"{len(manifest)} files, {total / 1e6:.1f} MB -> {out}\nzip: {zpath} ({os.path.getsize(zpath) / 1e6:.1f} MB)")
 
 
+LEFTOVERS = ("Binaries/Win32/Plugins/doppel_crumbs.log", "Binaries/Win32/Plugins/beamdump_bl2.log",
+             "DLC/Tulip/Compat/Config/WillowDlc.ini.backup_before_doppelganger", "DLC/Tulip/Compat/Content/AAIcon-HandsomeJackAA.swf",
+             "sdk_mods/settings/Doppelganger.json")
+
+
+def uninstall(manifest):
+    """Take the mod out of the live install: every path in a release MANIFEST.txt, the mod folder,
+    the settings file, the whole DLC/Doppelganger folder and known dev leftovers. Steam's file
+    verification never removes added files, so this is how a fresh-install test starts."""
+    paths = []
+    for line in open(manifest):
+        if line.startswith("#") or not line.strip():
+            continue
+        paths.append(line.split(None, 3)[3].strip().replace("\\", "/"))
+    paths += list(LEFTOVERS)
+    gone = 0
+    for rel in paths:
+        full = os.path.join(GAME, *rel.split("/"))
+        if os.path.isfile(full):
+            os.remove(full)
+            gone += 1
+    for folder in ("sdk_mods/Doppelganger", "sdk_mods/DoppelgangerImport", "DLC/Doppelganger"):
+        full = os.path.join(GAME, *folder.split("/"))
+        if os.path.isdir(full):
+            shutil.rmtree(full)
+            gone += 1
+    print(f"removed {gone} files/folders from {GAME}")
+
+
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else datetime.date.today().isoformat())
+    if len(sys.argv) > 1 and sys.argv[1] == "--uninstall":
+        uninstall(sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(HERE), "release", "Doppelganger_0.9.0", "MANIFEST.txt"))
+    else:
+        main(sys.argv[1] if len(sys.argv) > 1 else datetime.date.today().isoformat())
