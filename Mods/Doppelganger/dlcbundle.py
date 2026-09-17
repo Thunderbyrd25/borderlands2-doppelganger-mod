@@ -53,6 +53,7 @@ CONTENT_FILES = (
 _GAME_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 COMPAT_DIR = os.path.join(_GAME_ROOT, "DLC", DLC_FOLDER, "Compat")
 CONTENT_DIR = os.path.join(COMPAT_DIR, "Content")
+TULIP_CONTENT_DIR = os.path.join(_GAME_ROOT, "DLC", "Tulip", "Compat", "Content")   # where the packages actually live (install_dlc.py)
 
 # Our packages must not load before the bundle is installed: a seek-free
 # package fetches its Wwise banks (<file>_SFX / _Voice) as it loads, from the

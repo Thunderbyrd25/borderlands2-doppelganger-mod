@@ -31,6 +31,8 @@ from unrealsdk import construct_object
 from unrealsdk.commands import add_command
 from unrealsdk.unreal import UObject
 
+from .dlcbundle import TULIP_CONTENT_DIR as TULIP_CONTENT      # the packages' folder, derived from this file's location
+
 TAG = "[Doppelganger] customs:"
 USAGE_CLASS = "CustomizationUsage_ExtraPlayerC"
 USAGE_NAME = "Doppelganger"          # CustomizationUsageName: the item card's "<Name> Head Customization"
@@ -212,9 +214,6 @@ def register() -> str:
         except Exception:
             notes.append(f"{step.__name__} failed: " + traceback.format_exc().splitlines()[-1][:160])
     return "; ".join(notes)
-
-
-TULIP_CONTENT = r"D:\Steam\steamapps\common\Borderlands 2\DLC\Tulip\Compat\Content"
 
 
 def register_on_demand_names() -> str:
