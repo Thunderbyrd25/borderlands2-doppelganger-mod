@@ -206,7 +206,7 @@ def register() -> str:
     _registered_count = len(_made)
     ALLOW_APPLY = bool(_made)
     notes.append(f"{len(_load_table())} definitions ({added} added to the manager, {missing} missing)")
-    for step in (bind_unlocks, join_item_libraries, patch_slot_machine):
+    for step in (seed_default_profile, bind_unlocks, join_item_libraries, patch_slot_machine):
         try:
             notes.append(step())
         except Exception:
@@ -237,6 +237,67 @@ def register_on_demand_names() -> str:
         except Exception:
             _log("LoadedOnDemandPackageNames append failed: " + traceback.format_exc().splitlines()[-1])
     return f"{len(names)} package names on {len(managers)} pawn data manager(s) ({n} added)"
+
+
+# ---------------------------------------------------------------- defaults for a new character
+PROFILE_PATH = "GD_Doppelganger_Package.Profile_Doppelganger"      # characterslot's PlayerSaveGame template
+HEAD_SLOT, SKIN_SLOT = 0, 4        # PlayerSaveGame.AppliedCustomizations[5], indexed by CustomizationType.PRICustomizationIndex
+
+
+def _default_defs():
+    return (_find("CustomizationDefinition", f"{DEFAULTS_PACKAGE}.{DEF_GROUP}.Head_Default"),
+            _find("CustomizationDefinition", f"{DEFAULTS_PACKAGE}.{DEF_GROUP}.Skin_Default"))
+
+
+def seed_default_profile() -> str:
+    """A new character is built from Profile_Doppelganger, a copy of Gaige's profile: its applied
+    customizations are empty, and the engine's fallback found her defaults through the twins the
+    old default packages carried. Now that Jack's defaults are his own (usage ExtraPlayerC), write
+    them into the template so a new Jack starts with his head and skin (2026-09-17)."""
+    save = _find("PlayerSaveGame", PROFILE_PATH)
+    if save is None:
+        return "profile: not built yet"
+    head, skin = _default_defs()
+    if head is None or skin is None:
+        return "profile: default definitions not resident"
+    try:
+        slots = save.AppliedCustomizations
+        cur_h, cur_s = slots[HEAD_SLOT], slots[SKIN_SLOT]
+        if cur_h is not None and cur_s is not None and cur_h.Name == head.Name and cur_s.Name == skin.Name:
+            return "profile: defaults already set"
+        slots[HEAD_SLOT] = head
+        slots[SKIN_SLOT] = skin
+        return "profile: default head and skin set"
+    except Exception:
+        return "profile: " + traceback.format_exc().splitlines()[-1][:120]
+
+
+_pawn_defaults_done: set = set()
+
+
+def ensure_pawn_customized(pawn: UObject) -> None:
+    """A Jack pawn with no head or skin data (a character created before the profile carried the
+    defaults) asks for them through its PRI, which also records them in the save."""
+    if pawn is None or pawn.Name in _pawn_defaults_done:
+        return
+    try:
+        pri = pawn.PlayerReplicationInfo
+        if pri is None:
+            return
+        head, skin = _default_defs()
+        need = []
+        if pawn.HeadCustomizationData is None and head is not None:
+            need.append(head)
+        if pawn.SkinCustomizationData is None and skin is not None:
+            need.append(skin)
+        _pawn_defaults_done.add(pawn.Name)
+        for d in need:
+            pri.InitiateCustomizationRequest(NewCustomization=d)
+        if need:
+            _log(f"{pawn.Name} had no {'/'.join(d.Name for d in need)}: defaults requested")
+    except Exception:
+        _pawn_defaults_done.add(pawn.Name)
+        _log("pawn defaults: " + traceback.format_exc().splitlines()[-1][:120])
 
 
 def registered() -> bool:

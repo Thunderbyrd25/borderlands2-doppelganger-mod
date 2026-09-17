@@ -2514,3 +2514,18 @@ index, nothing else moves).
   unlockall | lockall | load <X> | headmesh <X> | apply <Leaf>`; `pools` lists every reward key
   resident in the session (main game + installed DLCs) with what Jack rolls for it, and
   `give pool:<leaf>` rolls any of them (`pool:Head2`, `pool:AlliumXmasHeads`, `pool:AsterSkin`).
+
+### New-character defaults (2026-09-17)
+
+A fresh Jack had no head or skin (headless in the inventory, blank in the character-select
+preview until a head was picked). A new character is built from Profile_Doppelganger, a copy of
+Gaige's Profile_Mechromancer whose AppliedCustomizations[5] (slot 0 head, slot 4 skin, from
+CustomizationType.PRICustomizationIndex) are empty; the engine's fallback used to find "Jack's"
+defaults only because the shipped default packages carried twins of Gaige's default definition
+paths (GD_DefaultCustoms_Tulip.Mechro.*, usage ExtraPlayerA). With Jack's defaults now his own
+(GD_DefaultCustoms_Doppelganger.Doppel.*, usage ExtraPlayerC) that fallback found nothing. Fixed
+three ways: customs.seed_default_profile() writes the two defaults into the template at
+registration; customs.ensure_pawn_customized() asks for them through the PRI on a Jack pawn that
+has no head/skin data (characters made before the fix); and the two default packages were
+rebuilt so their definitions are GD_DefaultCustoms_Doppelganger.Doppel.* with Jack's usage,
+which also removes the twin that shadowed Gaige's own defaults whenever Jack's were loaded.

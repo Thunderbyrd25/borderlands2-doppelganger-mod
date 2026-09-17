@@ -526,7 +526,10 @@ def tick() -> None:
         from . import customs
         try:
             from mods_base import get_pc
-            customs.ensure_defaults_unlocked(get_pc())
+            pc = get_pc()
+            customs.ensure_defaults_unlocked(pc)
+            from . import characterslot
+            customs.ensure_pawn_customized(characterslot.character_pawn(pc))
         except Exception:
             pass
         if reg and mats and _pools_bound() and customs.registered():
