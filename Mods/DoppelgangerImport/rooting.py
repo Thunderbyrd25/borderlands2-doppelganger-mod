@@ -211,6 +211,8 @@ def _register_fallback(ref) -> None:
 
 
 def refresh(reason: str, load: bool = False) -> str:
+    from . import crumbs
+    crumbs.crumb(f"rooting refresh ({reason}, load={load})")  # DIAGNOSTIC
     """(Re)build the referencer from whatever of ours is resident; `load` pulls the package in
     first (the ~250 ms fallback the cast path used to pay on every purge)."""
     global _exports, _rooted_count

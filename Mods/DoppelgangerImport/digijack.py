@@ -98,6 +98,7 @@ from .characterslot import is_doppelganger
 from . import characterslot
 from . import skills          # TPS-only skill events / attributes bridged from Python (Promote the Ranks, Leadership, ...)
 from . import skilltrace      # cast-time breadcrumbs for native hangs (skill system script calls)
+from . import perf
 from . import dlcbundle
 from . import jackbanks
 from . import rooting        # keeps the streaming package's content resident (RF_RootSet ObjectReferencer)
@@ -791,6 +792,7 @@ def _diag_died(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction
 
 
 _health_sample_at = 0.0
+LOG_HEALTH_SAMPLES = False      # a "diag ...s: clone+1=..." line every second while the skill runs (off: performance pass 2026-09-15)
 
 
 def _diag_sample_health(now: float) -> None:
@@ -1430,7 +1432,7 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     _active = True
     unrealsdk.logging.info("[DoppelgangerImport] cast: OnActionSkillStarted entered")
     try:
-        skilltrace.arm()
+        skilltrace.arm(on_cast=True)      # opens a window only once `doppeltrace` asked for tracing
         unrealsdk.logging.info("[DoppelgangerImport] cast: active skills: " + skilltrace.active_skills_report(args.TheController))
     except Exception:
         unrealsdk.logging.error("[DoppelgangerImport] skill trace arm failed: " + traceback.format_exc().splitlines()[-1])
@@ -1782,6 +1784,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # (see README). Singleplayer only has one real ticking player controller
     # anyway, so this isn't needed.
     now = time.monotonic()
+    _pt = time.perf_counter()
     _step("bar disable")
     if _bar_disable_at is not None:
         try:
@@ -1795,30 +1798,33 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         except Exception:
             unrealsdk.logging.error("[DoppelgangerImport] _drive_tracked_fx() crashed: " + traceback.format_exc())
     _step("health sample")
-    if _active:
+    gnow = _game_now() if (_active or _ending_derez) else 0.0      # one WorldInfo read per tick, not six
+    if _active and LOG_HEALTH_SAMPLES:
         try:
-            _diag_sample_health(_game_now())
+            _diag_sample_health(gnow)
         except Exception:
             pass
     if _active or _ending_derez:
         try:
             if _active:
                 _step("spawn in")
-                _drive_spawn_in(_game_now())
+                _drive_spawn_in(gnow)
                 _step("spawn lines")
-                _drive_spawn_lines(_game_now())
+                _drive_spawn_lines(gnow)
                 _step("idle chat")
-                _drive_idle_chat(_game_now())
+                _drive_idle_chat(gnow)
             _step("derez")
-            _drive_derez(_game_now() if _active else 0.0)
+            _drive_derez(gnow if _active else 0.0)
         except Exception:
             unrealsdk.logging.error(f"[DoppelgangerImport] _drive_spawn_in() crashed:\n{traceback.format_exc()}")
+    _pt = perf.section("digijack.tick fx+lines+derez", _pt)
     _step("holo")
     if _active and HOLO_ENABLED:
         try:
-            _drive_holo(_game_now())
+            _drive_holo(gnow)
         except Exception:
             unrealsdk.logging.error(f"[DoppelgangerImport] _drive_holo() crashed:\n{traceback.format_exc()}")
+    _pt = perf.section("digijack.tick holo", _pt)
     if _last_tick_time is not None and now - _last_tick_time < TICK_INTERVAL:
         return
     _last_tick_time = now
@@ -1829,6 +1835,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         # Hook callback exceptions appear to be swallowed silently by the
         # dispatcher with no console output -- surface them explicitly.
         unrealsdk.logging.error(f"[DoppelgangerImport] _tick_lifecycle() crashed:\n{traceback.format_exc()}")
+    perf.section("digijack.tick lifecycle", _pt)
 
 
 # ---------------------------------------------------------------------------
@@ -1964,6 +1971,8 @@ def _laser_materials(pawn: UObject) -> list[UObject]:
     try:
         for comp in pawn.AllComponents:
             try:
+                if comp.Class.Name != "StaticMeshComponent":      # an attribute miss raised for every other component
+                    continue
                 mesh = comp.StaticMesh
             except Exception:
                 continue
@@ -2448,7 +2457,7 @@ def _drive_derez(now: float) -> None:
             _drive_fx_schedule(entry, pawn, clock - start, DESUMMON_PARTICLES, "desummon_fx", "de-summon")
         frac = min(1.0, (clock - start) / ramp)
         amount = 5.0 - (5.0 - DEREZ_RAMP_END) * frac
-        for mat in _holo_materials(pawn, lasers_only=bool(entry.get("cfx")) and ramp == DEREZ_RAMP_SECONDS):
+        for mat in _entry_materials(entry, pawn, lasers_only=bool(entry.get("cfx")) and ramp == DEREZ_RAMP_SECONDS):
             try:
                 mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=1.0)
                 mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=amount)
@@ -2580,6 +2589,20 @@ def _effect_off(mats) -> None:
             pass
 
 
+def _entry_materials(entry: dict, pawn: UObject, lasers_only: bool) -> list[UObject]:
+    """_holo_materials for a clone, resolved once per entry and kept for the effect's life: the
+    component walk cost several ms a frame per clone during the summon and de-rez ramps (perf pass
+    2026-09-15). The caller has just re-resolved the pawn by path, so its instances (outer'd to its
+    mesh components) are alive too; the cache dies with the entry."""
+    key = "mats_lasers" if lasers_only else "mats_all"
+    mats = entry.get(key)
+    if mats is None:
+        mats = _holo_materials(pawn, lasers_only=lasers_only)
+        if mats:
+            entry[key] = mats
+    return mats
+
+
 def _drive_spawn_in(now: float) -> None:
     for entry in list(_clones):
         path = entry["path"]
@@ -2609,7 +2632,7 @@ def _drive_spawn_in(now: float) -> None:
         age = now - entry["fx_start"]
         cfx = bool(entry.get("cfx"))
         # with the TPS effect running, the hand ramp only covers the lasers
-        hand = _holo_materials(pawn, lasers_only=True) if cfx else _holo_materials(pawn)
+        hand = _entry_materials(entry, pawn, lasers_only=cfx)
         if path not in _spawn_in_started:
             _spawn_in_started.add(path)
             if not cfx:
@@ -5527,6 +5550,10 @@ def _cleanup_all_clones(reason: str) -> None:
     _clones.clear()
 
 
+DURATION_DRIVE_INTERVAL = 0.05      # the bar and the end check at 20 Hz (per frame it cost ~0.45 ms: a skill lookup + reads; perf pass 2026-09-15)
+_duration_next = 0.0
+
+
 def _drive_duration() -> None:
     """
     Run the action-skill duration ourselves and feed the HUD bar.
@@ -5539,9 +5566,13 @@ def _drive_duration() -> None:
     WillowPlayerController (it showed up in the live member dump), so push the
     remaining time into it every frame and deactivate at zero.
     """
-    global _duration_expired, _set_action_skill_time_failed, _end_deadline, _start_time_logged, _bar_ended_early
+    global _duration_expired, _set_action_skill_time_failed, _end_deadline, _start_time_logged, _bar_ended_early, _duration_next
     if _pc is None or _started_time is None:
         return
+    _now_mono = time.monotonic()
+    if _now_mono < _duration_next:
+        return
+    _duration_next = _now_mono + DURATION_DRIVE_INTERVAL
     duration = (_skill_duration if _skill_duration is not None else ACTION_SKILL_DURATION_FALLBACK) - SKILL_END_MARGIN
     # Best Foot Forward extends the skill the TPS way: its graph pushes the live
     # Skill's StartTime forward on every kill (Att_DigiJack_StartTime, an
@@ -6018,9 +6049,9 @@ def _on_skill_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunc
 
 # A native fault cannot be caught or logged after the fact, so the only way
 # to localise one is to leave a trail before it happens: the last breadcrumb
-# in the log names the phase we died in. Cheap to leave on while crashes are
-# still being chased.
-LOG_TICK_PHASES = True
+# in the log names the phase we died in. Four log lines per frame while the skill runs:
+# off since the performance pass (2026-09-15); flip it back on for the next crash hunt.
+LOG_TICK_PHASES = False
 
 
 def _phase(name: str) -> None:

@@ -20,6 +20,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from upk_dump_props import Pkg, is_component_class  # noqa: E402
+from upk_copy_exports import ARRAY_KINDS  # noqa: E402  -- the script-package catalogue of object arrays (object_arrays.json)
 
 ATOMIC = {"Vector", "Rotator", "Color", "LinearColor", "Vector2D", "Guid", "Quat", "Box", "Matrix", "Plane"}
 # plain 4-byte arrays that hold object references (everything else -- animation keys, node children indices -- is ints)
@@ -60,7 +61,7 @@ def object_slots(pkg, p, end, out):
                         handled = True
                 except Exception:
                     handled = False
-            if not handled and count and blen == 4 * count and pname in OBJECT_ARRAYS:
+            if not handled and count and blen == 4 * count and (pname in OBJECT_ARRAYS or ARRAY_KINDS.get(pname) == "object"):
                 for k in range(count):
                     out.append((f"{pname}[{k}]", body + 4 * k))
             q += psize

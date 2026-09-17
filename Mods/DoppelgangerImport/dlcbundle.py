@@ -22,6 +22,7 @@ import os
 import struct
 import traceback
 
+import time
 import unrealsdk
 from mods_base import hook
 from unrealsdk.commands import add_command
@@ -187,6 +188,12 @@ def make_bundle(template: WrappedStruct | None = None, with_packages: bool = Fal
                 setattr(bundle, field, getattr(template, field))
             except Exception:
                 pass
+    try:
+        unrealsdk.logging.info(f"{_LOG} bundle template LicenseMask={int(bundle.LicenseMask)} -> 1")
+    except Exception:
+        pass
+    bundle.LicenseMask = 1          # the licence bit our content definitions ask for (LicenseMask=1, ini LicSet=1);
+                                    # the native scan's entry carried whatever Steam said about an app it does not know
     bundle.bIsCorrupt = False
     bundle.FriendlyName = FRIENDLY_NAME
     bundle.Filename = ""
@@ -291,6 +298,8 @@ def ensure_installed(where: str) -> None:
 # hooks (listed in __init__'s build_mod -- hooks in submodules are not discovered on their own)
 @hook("Engine.DownloadableContentEnumerator:InstallAllDLC", Type.PRE)
 def _on_install_all(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    from . import crumbs
+    crumbs.crumb("hook InstallAllDLC PRE")  # DIAGNOSTIC
     register_with(obj)
 
 
@@ -299,10 +308,44 @@ def _on_install_all_dev(obj: UObject, args: WrappedStruct, ret: None, func: Boun
     register_with(obj)
 
 
+# DIAGNOSTIC (2026-09-15 main-menu freeze after the compat install): every unreal call from the
+# install until the deadline goes to Binaries/Win32/Plugins/unrealsdk.calls.tsv (see skilltrace).
+# unrealsdk.log is buffered and loses its tail on a hard kill; the tsv's tail survives.
+CALLS_TRACE_SECONDS = 0.0            # 0 = off
+_calls_trace_until = 0.0
+
+
+def _calls_trace_start() -> None:
+    global _calls_trace_until
+    if CALLS_TRACE_SECONDS <= 0:
+        return
+    try:
+        unrealsdk.hooks.log_all_calls(True)
+        _calls_trace_until = time.monotonic() + CALLS_TRACE_SECONDS
+        unrealsdk.logging.info(f"{_LOG} calls trace armed for {CALLS_TRACE_SECONDS:.0f}s (unrealsdk.calls.tsv)")
+    except Exception as e:
+        unrealsdk.logging.info(f"{_LOG} log_all_calls unavailable: {e}")
+
+
+def calls_trace_tick() -> None:
+    """From the player tick: switch the trace off at the deadline."""
+    global _calls_trace_until
+    if _calls_trace_until and time.monotonic() >= _calls_trace_until:
+        _calls_trace_until = 0.0
+        try:
+            unrealsdk.hooks.log_all_calls(False)
+        except Exception:
+            pass
+        unrealsdk.logging.info(f"{_LOG} calls trace stopped")
+
+
 @hook("Engine.DownloadableContentEnumerator:InstallAllDLC", Type.POST)
 def _after_install_all(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     if _registered_via is not None:
         _fire_installed("InstallAllDLC")
+    _calls_trace_start()
+    from . import crumbs
+    crumbs.crumb("hook InstallAllDLC POST done")  # DIAGNOSTIC
 
 
 @hook("WillowGame.DevelopmentDownloadableContentEnumerator:InstallAllDLC", Type.POST)
@@ -313,6 +356,8 @@ def _after_install_all_dev(obj: UObject, args: WrappedStruct, ret: None, func: B
 
 @hook("WillowGame.FrontendGFxMovie:Start", Type.PRE)
 def _on_frontend(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    from . import crumbs
+    crumbs.crumb("hook FrontendGFxMovie Start")  # DIAGNOSTIC
     ensure_installed("FrontendGFxMovie:Start")
 
 

@@ -48,6 +48,8 @@ OURS = os.path.join(GAME, "DLC", "Doppelganger", "Compat")
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BACKUPS = os.path.join(REPO, "Mods", "upk backups")
 MERGED_TULIP_AUDIO = os.path.join(BACKUPS, "DLC_Tulip_Audio")     # the interim build that lived in Tulip's folder
+CUSTOMS = os.path.join(BACKUPS, "customs")                         # build_customs.py: Doppelganger_Customs.upk + CD_Doppelganger_*_SF.upk
+TPS_CHAR_TFC = r"D:\Steam\steamapps\common\BorderlandsPreSequel\DLC\Quince\Compat\Textures\CharTextures_quince.tfc"
 
 DLC_NAME = "doppelganger"
 PACKAGE_ID = 26            # BL2 ships 1..20; another community port uses 25
@@ -241,6 +243,56 @@ def status() -> None:
         print(f"  Tulip {f:38} {'vanilla' if same else 'MODIFIED'}")
 
 
+LOCALIZATION = {          # our DLC's localization overlay, the way Krieg's Lilac ships WillowGame.int
+    "WillowGame.int": (
+        "[WillowGame.Default__CustomizationUsage_ExtraPlayerC CustomizationUsage_ExtraPlayerC]",
+        "CustomizationUsageName=Doppelganger",
+        "",
+        "[CustomizationUsage_ExtraPlayerC]",
+        "CustomizationUsageName=Doppelganger",
+        "",
+    ),
+}
+
+
+def install_localization() -> None:
+    """DLC/Doppelganger/Compat/Localization/INT/*.int (UTF-16 LE with BOM, CRLF, like the game's):
+    the usage class's display name, which the customization item card reads ("Universal Head
+    Customization" without it, 2026-09-16)."""
+    d = os.path.join(OURS, "Localization", "INT")
+    os.makedirs(d, exist_ok=True)
+    for name, lines in LOCALIZATION.items():
+        with open(os.path.join(d, name), "wb") as fh:
+            fh.write((chr(13) + chr(10)).join(lines).encode("utf-16"))       # codecs write the BOM first
+    print(f"localization: {len(LOCALIZATION)} file(s) -> {os.path.relpath(d, GAME)}")
+
+
+def install_customs() -> None:
+    """Jack's heads/skins (2026-09-16): the definitions package and every CD_Doppelganger_*_SF file
+    into Tulip's Content folder (resolved by name like the default head/skin), and TPS's
+    CharTextures_quince.tfc as our CharTextures_doppelganger.tfc (their textures keep their offsets
+    into it)."""
+    print("customizations:")
+    if not os.path.isdir(CUSTOMS):
+        print("  WARNING: no customs build (python build_customs.py heads/skins/defs)")
+        return
+    n = 0
+    for f in sorted(os.listdir(CUSTOMS)):
+        if f.endswith(".upk"):
+            shutil.copyfile(os.path.join(CUSTOMS, f), os.path.join(TULIP, "Content", f))
+            n += 1
+    print(f"  {n} package(s) -> DLC/Tulip/Compat/Content")
+    dst = os.path.join(OURS, "Textures", "CharTextures_doppelganger.tfc")
+    if os.path.isfile(TPS_CHAR_TFC):
+        if not os.path.isfile(dst) or os.path.getsize(dst) != os.path.getsize(TPS_CHAR_TFC):
+            shutil.copyfile(TPS_CHAR_TFC, dst)
+            print("  CharTextures_doppelganger.tfc <- TPS CharTextures_quince.tfc")
+        else:
+            print("  CharTextures_doppelganger.tfc already TPS's cache")
+    else:
+        print(f"  WARNING: {TPS_CHAR_TFC} not found -- head/skin textures will stay at their 64 px in-package mips")
+
+
 def install() -> None:
     for sub in ("Content", "Textures", "Config", "Audio", os.path.join("Audio", "English(US)")):
         os.makedirs(os.path.join(OURS, sub), exist_ok=True)
@@ -282,6 +334,8 @@ def install() -> None:
             print(f"  {f} (unreferenced) -> Mods/upk backups/DLC_Tulip_Content")
     open(os.path.join(OURS, "Config", "WillowDlc.ini"), "w", newline="\r\n").write(INI)
     open(os.path.join(OURS, "contver.bin"), "wb").write(contver(DLC_NAME))
+    install_localization()
+    install_customs()
     print("audio:")
     build_audio(os.path.join(OURS, "Audio"))
     remove_stale()

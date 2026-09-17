@@ -1,0 +1,795 @@
+{
+ "pools": {
+  "Skin_BanditA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.BanditCommon",
+   "key": 300,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.BanditCommon"
+  },
+  "Skin_DahlA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.DahlCommon",
+   "key": 314,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.DahlCommon"
+  },
+  "Skin_BL1": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Borderlands1Skin",
+   "key": 367,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Borderlands1Skin"
+  },
+  "Head_Jack002": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Head7",
+   "key": 372,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head7"
+  },
+  "Head_Jack003": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Head6",
+   "key": 371,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head6"
+  },
+  "Head_Jack005": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Head1",
+   "key": 373,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head1"
+  },
+  "Head_Jack006": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Head9",
+   "key": 374,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head9"
+  },
+  "Head_Jack007": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Head8",
+   "key": 377,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head8"
+  },
+  "Head_Jack008": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Head2",
+   "key": 375,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head2"
+  },
+  "Head_Jack009": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Handsome",
+   "key": 380,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Handsome"
+  },
+  "Head_Jack011": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Head3",
+   "key": 376,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head3"
+  },
+  "Head_Jack012": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Head5",
+   "key": 370,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head5"
+  },
+  "Skin_BanditB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.BanditUncommon",
+   "key": 301,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.BanditUncommon"
+  },
+  "Skin_BanditC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.BanditEpic",
+   "key": 302,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.BanditEpic"
+  },
+  "Skin_BlackA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Black",
+   "key": 303,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Black"
+  },
+  "Skin_BlueA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.BluePattern",
+   "key": 304,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.BluePattern"
+  },
+  "Skin_BlueB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.BlueBoldAccent",
+   "key": 305,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.BlueBoldAccent"
+  },
+  "Skin_BlueC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.BlueNinja",
+   "key": 306,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.BlueNinja"
+  },
+  "Skin_BlueD": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.BluePale",
+   "key": 307,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.BluePale"
+  },
+  "Skin_BlueE": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.BlueBold",
+   "key": 308,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.BlueBold"
+  },
+  "Skin_Cricket": {
+   "pool": "GD_CustomItemPools_Sage.Rewards.SageSkin",
+   "key": 801,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.SageSkin"
+  },
+  "Skin_CyanA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.CyanPattern",
+   "key": 309,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.CyanPattern"
+  },
+  "Skin_CyanB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.CyanBoldAccent",
+   "key": 310,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.CyanBoldAccent"
+  },
+  "Skin_CyanC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.CyanNinja",
+   "key": 311,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.CyanNinja"
+  },
+  "Skin_CyanD": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.CyanPale",
+   "key": 312,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.CyanPale"
+  },
+  "Skin_CyanE": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.CyanBold",
+   "key": 313,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.CyanBold"
+  },
+  "Skin_DahlB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.DahlUncommon",
+   "key": 315,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.DahlUncommon"
+  },
+  "Skin_DahlC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.DahlEpic",
+   "key": 316,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.DahlEpic"
+  },
+  "Skin_DigitalEd": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.MinecraftSkins",
+   "key": 366,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.MinecraftSkins"
+  },
+  "Skin_GrayA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Gray",
+   "key": 318,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Gray"
+  },
+  "Skin_GreenA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.GreenPattern",
+   "key": 319,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.GreenPattern"
+  },
+  "Skin_GreenB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.GreenBoldAccent",
+   "key": 320,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.GreenBoldAccent"
+  },
+  "Skin_GreenC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.GreenNinja",
+   "key": 321,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.GreenNinja"
+  },
+  "Skin_GreenD": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.GreenPale",
+   "key": 322,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.GreenPale"
+  },
+  "Skin_GreenE": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.GreenBold",
+   "key": 323,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.GreenBold"
+  },
+  "Skin_HyperionA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.HyperionCommon",
+   "key": 324,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.HyperionCommon"
+  },
+  "Skin_HyperionB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.HyperionUncommon",
+   "key": 325,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.HyperionUncommon"
+  },
+  "Skin_HyperionC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.HyperionEpic",
+   "key": 326,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.HyperionEpic"
+  },
+  "Skin_JakobsA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.JakobsCommon",
+   "key": 327,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.JakobsCommon"
+  },
+  "Skin_JakobsB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.JakobsUncommon",
+   "key": 328,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.JakobsUncommon"
+  },
+  "Skin_JakobsC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.JakobsEpic",
+   "key": 329,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.JakobsEpic"
+  },
+  "Skin_MaliwanA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.MaliwanCommon",
+   "key": 330,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.MaliwanCommon"
+  },
+  "Skin_MaliwanB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.MaliwanUncommon",
+   "key": 331,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.MaliwanUncommon"
+  },
+  "Skin_MaliwanC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.MaliwanEpic",
+   "key": 332,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.MaliwanEpic"
+  },
+  "Skin_OrangeA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.OrangePattern",
+   "key": 333,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.OrangePattern"
+  },
+  "Skin_OrangeB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.OrangeBoldAccent",
+   "key": 334,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.OrangeBoldAccent"
+  },
+  "Skin_OrangeC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.OrangeNinja",
+   "key": 335,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.OrangeNinja"
+  },
+  "Skin_OrangeD": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.OrangePale",
+   "key": 336,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.OrangePale"
+  },
+  "Skin_OrangeE": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.OrangeBold",
+   "key": 337,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.OrangeBold"
+  },
+  "Skin_PinkA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.PinkPandoracorn",
+   "key": 338,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.PinkPandoracorn"
+  },
+  "Skin_PinkB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.PinkPale",
+   "key": 339,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.PinkPale"
+  },
+  "Skin_PinkC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.PinkNinja",
+   "key": 340,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.PinkNinja"
+  },
+  "Skin_PinkD": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.PinkBold",
+   "key": 341,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.PinkBold"
+  },
+  "Skin_PurpleA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.PurplePale",
+   "key": 342,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.PurplePale"
+  },
+  "Skin_PurpleB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.PurpleBold",
+   "key": 343,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.PurpleBold"
+  },
+  "Skin_PurpleC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.PurpleNinja",
+   "key": 344,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.PurpleNinja"
+  },
+  "Skin_PurpleD": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.PurpleDark",
+   "key": 345,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.PurpleDark"
+  },
+  "Skin_RedA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.RedPattern",
+   "key": 346,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.RedPattern"
+  },
+  "Skin_RedB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.RedBoldAccent",
+   "key": 347,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.RedBoldAccent"
+  },
+  "Skin_RedC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.RedNinja",
+   "key": 348,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.RedNinja"
+  },
+  "Skin_RedD": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.RedPale",
+   "key": 349,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.RedPale"
+  },
+  "Skin_RedE": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.RedBold",
+   "key": 350,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.RedBold"
+  },
+  "Skin_TedioreA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.TedioreCommon",
+   "key": 351,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.TedioreCommon"
+  },
+  "Skin_TedioreB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.TedioreUncommon",
+   "key": 352,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.TedioreUncommon"
+  },
+  "Skin_TedioreC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.TedioreEpic",
+   "key": 353,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.TedioreEpic"
+  },
+  "Skin_TorgueA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.TorgueCommon",
+   "key": 354,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.TorgueCommon"
+  },
+  "Skin_TorgueB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.TorgueUncommon",
+   "key": 355,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.TorgueUncommon"
+  },
+  "Skin_TorgueC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.TorgueEpic",
+   "key": 356,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.TorgueEpic"
+  },
+  "Skin_VladofA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.VladofCommon",
+   "key": 357,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.VladofCommon"
+  },
+  "Skin_VladofB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.VladofUncommon",
+   "key": 358,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.VladofUncommon"
+  },
+  "Skin_VladofC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.VladofEpic",
+   "key": 359,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.VladofEpic"
+  },
+  "Skin_WhiteA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.White",
+   "key": 360,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.White"
+  },
+  "Skin_YellowA": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.YellowPattern",
+   "key": 361,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.YellowPattern"
+  },
+  "Skin_YellowB": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.YellowBoldAccent",
+   "key": 362,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.YellowBoldAccent"
+  },
+  "Skin_YellowC": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.YellowNinja",
+   "key": 363,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.YellowNinja"
+  },
+  "Skin_YellowD": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.YellowPale",
+   "key": 364,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.YellowPale"
+  },
+  "Skin_YellowE": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.YellowBold",
+   "key": 365,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.YellowBold"
+  },
+  "Head_JackPet": {
+   "pool": "GD_CustomItemPools_Lobelia.Rewards.LobeliaHead",
+   "key": 1400,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.LobeliaHead"
+  },
+  "Head_Ma_Jack01": {
+   "pool": "GD_CustomItemPools_Orchid.Rewards.OrchidHeads",
+   "key": 600,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.OrchidHeads"
+  },
+  "Head_Ma_Jack02": {
+   "pool": "GD_CustomItemPools_Aster.Rewards.AsterHead",
+   "key": 1200,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AsterHead"
+  },
+  "Head_Ma_Jack03": {
+   "pool": "GD_CustomItemPools_Iris.Rewards.IrisHeads",
+   "key": 700,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.IrisHeads"
+  },
+  "Head_Ma_Jack04": {
+   "pool": "GD_CustomItemPools_Sage.Rewards.SageHead",
+   "key": 800,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.SageHead"
+  },
+  "Head_Ma_Jack07": {
+   "pool": "GD_CustomItemPools_Allium.Rewards.AlliumTGHeads",
+   "key": 1701,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AlliumTGHeads"
+  },
+  "Head_Ma_Jack08": {
+   "pool": "GD_CustomItemPools_Allium.Rewards.AlliumXmasHeads",
+   "key": 1703,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AlliumXmasHeads"
+  },
+  "Skin_JackPet": {
+   "pool": "GD_CustomItemPools_Lobelia.Rewards.LobeliaSkin",
+   "key": 1401,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.LobeliaSkin"
+  },
+  "Skin_BHarvest": {
+   "pool": "GD_CustomItemPools_Flax.Rewards.FlaxSkins",
+   "key": 1600,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.FlaxSkins"
+  },
+  "Skin_MercDay": {
+   "pool": "GD_CustomItemPools_Allium.Rewards.AlliumXmasSkins",
+   "key": 1702,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AlliumXmasSkins"
+  },
+  "Skin_MfrUnity": {
+   "pool": "GD_CustomItemPools_Aster.Rewards.AsterSkin",
+   "key": 1201,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AsterSkin"
+  },
+  "Skin_Pcorn": {
+   "pool": "GD_CustomItemPools_Nasturtium.Rewards.NasturtiumVdaySkins",
+   "key": 1801,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumVdaySkins"
+  },
+  "Skin_Ma_Jack04": {
+   "pool": "GD_CustomItemPools_Aster.Rewards.AsterSkin",
+   "key": 1201,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AsterSkin"
+  },
+  "Skin_Ma_Jack05": {
+   "pool": "GD_CustomItemPools_Nasturtium.Rewards.NasturtiumEasterSkins",
+   "key": 1800,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumEasterSkins"
+  },
+  "Skin_Ma_Jack06": {
+   "pool": "GD_CustomItemPools_Allium.Rewards.AlliumTGSkins",
+   "key": 1700,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AlliumTGSkins"
+  },
+  "Skin_Ma_Jack07": {
+   "pool": "GD_CustomItemPools_Allium.Rewards.AlliumTGSkins",
+   "key": 1700,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AlliumTGSkins"
+  },
+  "Skin_Ma_Jack08": {
+   "pool": "GD_CustomItemPools_Aster.Rewards.AsterSkin",
+   "key": 1201,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AsterSkin"
+  },
+  "Skin_Ma_Jack09": {
+   "pool": "GD_CustomItemPools_Nasturtium.Rewards.NasturtiumEasterSkins",
+   "key": 1800,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumEasterSkins"
+  },
+  "Skin_Ma_Jack10": {
+   "pool": "GD_CustomItemPools_Aster.Rewards.AsterSkin",
+   "key": 1201,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AsterSkin"
+  },
+  "Skin_Ma_Jack11": {
+   "pool": "GD_CustomItemPools_Nasturtium.Rewards.NasturtiumVdaySkins",
+   "key": 1801,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumVdaySkins"
+  },
+  "Skin_Ma_Jack12": {
+   "pool": "GD_CustomItemPools_Aster.Rewards.AsterSkin",
+   "key": 1201,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AsterSkin"
+  },
+  "Skin_Ma_Jack13": {
+   "pool": "GD_CustomItemPools_Allium.Rewards.AlliumXmasSkins",
+   "key": 1702,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AlliumXmasSkins"
+  },
+  "Skin_Ma_Jack15": {
+   "pool": "GD_CustomItemPools_Nasturtium.Rewards.NasturtiumVdaySkins",
+   "key": 1801,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumVdaySkins"
+  },
+  "Skin_Ma_Jack16": {
+   "pool": "GD_CustomItemPools_Nasturtium.Rewards.NasturtiumEasterSkins",
+   "key": 1800,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumEasterSkins"
+  },
+  "Skin_Ma_Jack17": {
+   "pool": "GD_CustomItemPools_Nasturtium.Rewards.NasturtiumEasterSkins",
+   "key": 1800,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumEasterSkins"
+  },
+  "Skin_Ma_Jack18": {
+   "pool": "GD_CustomItemPools_Allium.Rewards.AlliumTGSkins",
+   "key": 1700,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AlliumTGSkins"
+  },
+  "Skin_Ma_Jack19": {
+   "pool": "GD_CustomItemPools_Allium.Rewards.AlliumXmasSkins",
+   "key": 1702,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.AlliumXmasSkins"
+  },
+  "Skin_Ma_Jack20": {
+   "pool": "GD_CustomItemPools_Flax.Rewards.FlaxSkins",
+   "key": 1600,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.FlaxSkins"
+  },
+  "Head_Pumpkin": {
+   "pool": "GD_CustomItemPools_Flax.Rewards.FlaxPumpkinHeads",
+   "key": 1601,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.FlaxPumpkinHeads"
+  },
+  "Head_Crustacean": {
+   "pool": "GD_CustomItemPools_Nasturtium.Rewards.NasturtiumEasterHeads",
+   "key": 1802,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumEasterHeads"
+  },
+  "Head_HeadOfHyperion": {
+   "pool": "GD_CustomItemPools_Nasturtium.Rewards.NasturtiumVdayHeads",
+   "key": 1803,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumVdayHeads"
+  }
+ },
+ "items": {
+  "Skin_BanditA": "GD_Doppelganger_Items.Doppel.Skin_BanditA",
+  "Skin_DahlA": "GD_Doppelganger_Items.Doppel.Skin_DahlA",
+  "Skin_BL1": "GD_Doppelganger_Items.Doppel.Skin_BL1",
+  "Head_Jack002": "GD_Doppelganger_Items.Doppel.Head_Jack002",
+  "Head_Jack003": "GD_Doppelganger_Items.Doppel.Head_Jack003",
+  "Head_Jack005": "GD_Doppelganger_Items.Doppel.Head_Jack005",
+  "Head_Jack006": "GD_Doppelganger_Items.Doppel.Head_Jack006",
+  "Head_Jack007": "GD_Doppelganger_Items.Doppel.Head_Jack007",
+  "Head_Jack008": "GD_Doppelganger_Items.Doppel.Head_Jack008",
+  "Head_Jack009": "GD_Doppelganger_Items.Doppel.Head_Jack009",
+  "Head_Jack011": "GD_Doppelganger_Items.Doppel.Head_Jack011",
+  "Head_Jack012": "GD_Doppelganger_Items.Doppel.Head_Jack012",
+  "Skin_BanditB": "GD_Doppelganger_Items.Doppel.Skin_BanditB",
+  "Skin_BanditC": "GD_Doppelganger_Items.Doppel.Skin_BanditC",
+  "Skin_BlackA": "GD_Doppelganger_Items.Doppel.Skin_BlackA",
+  "Skin_BlueA": "GD_Doppelganger_Items.Doppel.Skin_BlueA",
+  "Skin_BlueB": "GD_Doppelganger_Items.Doppel.Skin_BlueB",
+  "Skin_BlueC": "GD_Doppelganger_Items.Doppel.Skin_BlueC",
+  "Skin_BlueD": "GD_Doppelganger_Items.Doppel.Skin_BlueD",
+  "Skin_BlueE": "GD_Doppelganger_Items.Doppel.Skin_BlueE",
+  "Skin_Cricket": "GD_Doppelganger_Items.Doppel.Skin_Cricket",
+  "Skin_CyanA": "GD_Doppelganger_Items.Doppel.Skin_CyanA",
+  "Skin_CyanB": "GD_Doppelganger_Items.Doppel.Skin_CyanB",
+  "Skin_CyanC": "GD_Doppelganger_Items.Doppel.Skin_CyanC",
+  "Skin_CyanD": "GD_Doppelganger_Items.Doppel.Skin_CyanD",
+  "Skin_CyanE": "GD_Doppelganger_Items.Doppel.Skin_CyanE",
+  "Skin_DahlB": "GD_Doppelganger_Items.Doppel.Skin_DahlB",
+  "Skin_DahlC": "GD_Doppelganger_Items.Doppel.Skin_DahlC",
+  "Skin_DigitalEd": "GD_Doppelganger_Items.Doppel.Skin_DigitalEd",
+  "Skin_GrayA": "GD_Doppelganger_Items.Doppel.Skin_GrayA",
+  "Skin_GreenA": "GD_Doppelganger_Items.Doppel.Skin_GreenA",
+  "Skin_GreenB": "GD_Doppelganger_Items.Doppel.Skin_GreenB",
+  "Skin_GreenC": "GD_Doppelganger_Items.Doppel.Skin_GreenC",
+  "Skin_GreenD": "GD_Doppelganger_Items.Doppel.Skin_GreenD",
+  "Skin_GreenE": "GD_Doppelganger_Items.Doppel.Skin_GreenE",
+  "Skin_HyperionA": "GD_Doppelganger_Items.Doppel.Skin_HyperionA",
+  "Skin_HyperionB": "GD_Doppelganger_Items.Doppel.Skin_HyperionB",
+  "Skin_HyperionC": "GD_Doppelganger_Items.Doppel.Skin_HyperionC",
+  "Skin_JakobsA": "GD_Doppelganger_Items.Doppel.Skin_JakobsA",
+  "Skin_JakobsB": "GD_Doppelganger_Items.Doppel.Skin_JakobsB",
+  "Skin_JakobsC": "GD_Doppelganger_Items.Doppel.Skin_JakobsC",
+  "Skin_MaliwanA": "GD_Doppelganger_Items.Doppel.Skin_MaliwanA",
+  "Skin_MaliwanB": "GD_Doppelganger_Items.Doppel.Skin_MaliwanB",
+  "Skin_MaliwanC": "GD_Doppelganger_Items.Doppel.Skin_MaliwanC",
+  "Skin_OrangeA": "GD_Doppelganger_Items.Doppel.Skin_OrangeA",
+  "Skin_OrangeB": "GD_Doppelganger_Items.Doppel.Skin_OrangeB",
+  "Skin_OrangeC": "GD_Doppelganger_Items.Doppel.Skin_OrangeC",
+  "Skin_OrangeD": "GD_Doppelganger_Items.Doppel.Skin_OrangeD",
+  "Skin_OrangeE": "GD_Doppelganger_Items.Doppel.Skin_OrangeE",
+  "Skin_PinkA": "GD_Doppelganger_Items.Doppel.Skin_PinkA",
+  "Skin_PinkB": "GD_Doppelganger_Items.Doppel.Skin_PinkB",
+  "Skin_PinkC": "GD_Doppelganger_Items.Doppel.Skin_PinkC",
+  "Skin_PinkD": "GD_Doppelganger_Items.Doppel.Skin_PinkD",
+  "Skin_PurpleA": "GD_Doppelganger_Items.Doppel.Skin_PurpleA",
+  "Skin_PurpleB": "GD_Doppelganger_Items.Doppel.Skin_PurpleB",
+  "Skin_PurpleC": "GD_Doppelganger_Items.Doppel.Skin_PurpleC",
+  "Skin_PurpleD": "GD_Doppelganger_Items.Doppel.Skin_PurpleD",
+  "Skin_RedA": "GD_Doppelganger_Items.Doppel.Skin_RedA",
+  "Skin_RedB": "GD_Doppelganger_Items.Doppel.Skin_RedB",
+  "Skin_RedC": "GD_Doppelganger_Items.Doppel.Skin_RedC",
+  "Skin_RedD": "GD_Doppelganger_Items.Doppel.Skin_RedD",
+  "Skin_RedE": "GD_Doppelganger_Items.Doppel.Skin_RedE",
+  "Skin_TedioreA": "GD_Doppelganger_Items.Doppel.Skin_TedioreA",
+  "Skin_TedioreB": "GD_Doppelganger_Items.Doppel.Skin_TedioreB",
+  "Skin_TedioreC": "GD_Doppelganger_Items.Doppel.Skin_TedioreC",
+  "Skin_TorgueA": "GD_Doppelganger_Items.Doppel.Skin_TorgueA",
+  "Skin_TorgueB": "GD_Doppelganger_Items.Doppel.Skin_TorgueB",
+  "Skin_TorgueC": "GD_Doppelganger_Items.Doppel.Skin_TorgueC",
+  "Skin_VladofA": "GD_Doppelganger_Items.Doppel.Skin_VladofA",
+  "Skin_VladofB": "GD_Doppelganger_Items.Doppel.Skin_VladofB",
+  "Skin_VladofC": "GD_Doppelganger_Items.Doppel.Skin_VladofC",
+  "Skin_WhiteA": "GD_Doppelganger_Items.Doppel.Skin_WhiteA",
+  "Skin_YellowA": "GD_Doppelganger_Items.Doppel.Skin_YellowA",
+  "Skin_YellowB": "GD_Doppelganger_Items.Doppel.Skin_YellowB",
+  "Skin_YellowC": "GD_Doppelganger_Items.Doppel.Skin_YellowC",
+  "Skin_YellowD": "GD_Doppelganger_Items.Doppel.Skin_YellowD",
+  "Skin_YellowE": "GD_Doppelganger_Items.Doppel.Skin_YellowE",
+  "Head_JackPet": "GD_Doppelganger_Items.Doppel.Head_JackPet",
+  "Head_Ma_Jack01": "GD_Doppelganger_Items.Doppel.Head_Ma_Jack01",
+  "Head_Ma_Jack02": "GD_Doppelganger_Items.Doppel.Head_Ma_Jack02",
+  "Head_Ma_Jack03": "GD_Doppelganger_Items.Doppel.Head_Ma_Jack03",
+  "Head_Ma_Jack04": "GD_Doppelganger_Items.Doppel.Head_Ma_Jack04",
+  "Head_Ma_Jack07": "GD_Doppelganger_Items.Doppel.Head_Ma_Jack07",
+  "Head_Ma_Jack08": "GD_Doppelganger_Items.Doppel.Head_Ma_Jack08",
+  "Skin_JackPet": "GD_Doppelganger_Items.Doppel.Skin_JackPet",
+  "Skin_BHarvest": "GD_Doppelganger_Items.Doppel.Skin_BHarvest",
+  "Skin_MercDay": "GD_Doppelganger_Items.Doppel.Skin_MercDay",
+  "Skin_MfrUnity": "GD_Doppelganger_Items.Doppel.Skin_MfrUnity",
+  "Skin_Pcorn": "GD_Doppelganger_Items.Doppel.Skin_Pcorn",
+  "Skin_Ma_Jack04": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack04",
+  "Skin_Ma_Jack05": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack05",
+  "Skin_Ma_Jack06": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack06",
+  "Skin_Ma_Jack07": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack07",
+  "Skin_Ma_Jack08": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack08",
+  "Skin_Ma_Jack09": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack09",
+  "Skin_Ma_Jack10": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack10",
+  "Skin_Ma_Jack11": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack11",
+  "Skin_Ma_Jack12": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack12",
+  "Skin_Ma_Jack13": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack13",
+  "Skin_Ma_Jack15": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack15",
+  "Skin_Ma_Jack16": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack16",
+  "Skin_Ma_Jack17": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack17",
+  "Skin_Ma_Jack18": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack18",
+  "Skin_Ma_Jack19": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack19",
+  "Skin_Ma_Jack20": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack20",
+  "Head_Pumpkin": "GD_Doppelganger_Items.Doppel.Head_Pumpkin",
+  "Head_Crustacean": "GD_Doppelganger_Items.Doppel.Head_Crustacean",
+  "Head_HeadOfHyperion": "GD_Doppelganger_Items.Doppel.Head_HeadOfHyperion"
+ },
+ "balances": {
+  "Skin_BanditA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BanditA",
+  "Skin_DahlA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_DahlA",
+  "Skin_BL1": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BL1",
+  "Head_Jack002": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Jack002",
+  "Head_Jack003": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Jack003",
+  "Head_Jack005": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Jack005",
+  "Head_Jack006": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Jack006",
+  "Head_Jack007": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Jack007",
+  "Head_Jack008": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Jack008",
+  "Head_Jack009": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Jack009",
+  "Head_Jack011": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Jack011",
+  "Head_Jack012": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Jack012",
+  "Skin_BanditB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BanditB",
+  "Skin_BanditC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BanditC",
+  "Skin_BlackA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BlackA",
+  "Skin_BlueA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BlueA",
+  "Skin_BlueB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BlueB",
+  "Skin_BlueC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BlueC",
+  "Skin_BlueD": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BlueD",
+  "Skin_BlueE": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BlueE",
+  "Skin_Cricket": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Cricket",
+  "Skin_CyanA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_CyanA",
+  "Skin_CyanB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_CyanB",
+  "Skin_CyanC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_CyanC",
+  "Skin_CyanD": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_CyanD",
+  "Skin_CyanE": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_CyanE",
+  "Skin_DahlB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_DahlB",
+  "Skin_DahlC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_DahlC",
+  "Skin_DigitalEd": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_DigitalEd",
+  "Skin_GrayA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_GrayA",
+  "Skin_GreenA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_GreenA",
+  "Skin_GreenB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_GreenB",
+  "Skin_GreenC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_GreenC",
+  "Skin_GreenD": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_GreenD",
+  "Skin_GreenE": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_GreenE",
+  "Skin_HyperionA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_HyperionA",
+  "Skin_HyperionB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_HyperionB",
+  "Skin_HyperionC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_HyperionC",
+  "Skin_JakobsA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_JakobsA",
+  "Skin_JakobsB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_JakobsB",
+  "Skin_JakobsC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_JakobsC",
+  "Skin_MaliwanA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_MaliwanA",
+  "Skin_MaliwanB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_MaliwanB",
+  "Skin_MaliwanC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_MaliwanC",
+  "Skin_OrangeA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_OrangeA",
+  "Skin_OrangeB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_OrangeB",
+  "Skin_OrangeC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_OrangeC",
+  "Skin_OrangeD": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_OrangeD",
+  "Skin_OrangeE": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_OrangeE",
+  "Skin_PinkA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_PinkA",
+  "Skin_PinkB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_PinkB",
+  "Skin_PinkC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_PinkC",
+  "Skin_PinkD": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_PinkD",
+  "Skin_PurpleA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_PurpleA",
+  "Skin_PurpleB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_PurpleB",
+  "Skin_PurpleC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_PurpleC",
+  "Skin_PurpleD": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_PurpleD",
+  "Skin_RedA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_RedA",
+  "Skin_RedB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_RedB",
+  "Skin_RedC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_RedC",
+  "Skin_RedD": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_RedD",
+  "Skin_RedE": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_RedE",
+  "Skin_TedioreA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_TedioreA",
+  "Skin_TedioreB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_TedioreB",
+  "Skin_TedioreC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_TedioreC",
+  "Skin_TorgueA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_TorgueA",
+  "Skin_TorgueB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_TorgueB",
+  "Skin_TorgueC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_TorgueC",
+  "Skin_VladofA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_VladofA",
+  "Skin_VladofB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_VladofB",
+  "Skin_VladofC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_VladofC",
+  "Skin_WhiteA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_WhiteA",
+  "Skin_YellowA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_YellowA",
+  "Skin_YellowB": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_YellowB",
+  "Skin_YellowC": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_YellowC",
+  "Skin_YellowD": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_YellowD",
+  "Skin_YellowE": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_YellowE",
+  "Head_JackPet": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_JackPet",
+  "Head_Ma_Jack01": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Ma_Jack01",
+  "Head_Ma_Jack02": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Ma_Jack02",
+  "Head_Ma_Jack03": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Ma_Jack03",
+  "Head_Ma_Jack04": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Ma_Jack04",
+  "Head_Ma_Jack07": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Ma_Jack07",
+  "Head_Ma_Jack08": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Ma_Jack08",
+  "Skin_JackPet": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_JackPet",
+  "Skin_BHarvest": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BHarvest",
+  "Skin_MercDay": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_MercDay",
+  "Skin_MfrUnity": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_MfrUnity",
+  "Skin_Pcorn": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Pcorn",
+  "Skin_Ma_Jack04": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack04",
+  "Skin_Ma_Jack05": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack05",
+  "Skin_Ma_Jack06": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack06",
+  "Skin_Ma_Jack07": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack07",
+  "Skin_Ma_Jack08": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack08",
+  "Skin_Ma_Jack09": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack09",
+  "Skin_Ma_Jack10": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack10",
+  "Skin_Ma_Jack11": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack11",
+  "Skin_Ma_Jack12": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack12",
+  "Skin_Ma_Jack13": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack13",
+  "Skin_Ma_Jack15": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack15",
+  "Skin_Ma_Jack16": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack16",
+  "Skin_Ma_Jack17": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack17",
+  "Skin_Ma_Jack18": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack18",
+  "Skin_Ma_Jack19": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack19",
+  "Skin_Ma_Jack20": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack20",
+  "Head_Pumpkin": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Pumpkin",
+  "Head_Crustacean": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Crustacean",
+  "Head_HeadOfHyperion": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_HeadOfHyperion"
+ },
+ "slot_machine": [
+  "GD_CustomItemPools_Doppelganger.Doppel.CyanBoldAccent",
+  "GD_CustomItemPools_Doppelganger.Doppel.GreenNinja",
+  "GD_CustomItemPools_Doppelganger.Doppel.PinkPale",
+  "GD_CustomItemPools_Doppelganger.Doppel.DahlUncommon",
+  "GD_CustomItemPools_Doppelganger.Doppel.MaliwanUncommon"
+ ],
+ "default_unlocked": [
+  "Head_Jack001",
+  "Head_Jack004",
+  "Skin_Gearbox",
+  "Skin_BlueF",
+  "Skin_BlueG",
+  "Skin_BlueH",
+  "Skin_CyanF",
+  "Skin_CyanG",
+  "Skin_CyanH",
+  "Skin_GreenF",
+  "Skin_GreenG",
+  "Skin_GreenH",
+  "Skin_OrangeF",
+  "Skin_OrangeG",
+  "Skin_OrangeH",
+  "Skin_RedF",
+  "Skin_RedG",
+  "Skin_RedH",
+  "Skin_YellowF",
+  "Skin_YellowG",
+  "Skin_YellowH"
+ ],
+ "presentation": "GD_Doppelganger_Items.AttributePresentation_Doppel"
+}

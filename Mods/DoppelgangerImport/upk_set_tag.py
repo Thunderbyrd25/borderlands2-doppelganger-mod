@@ -49,6 +49,7 @@ def main(src, dst, export_path, tag_path, value):
     walk(pkg, off + hdr, off + size, "", hits)
     match = [h for h in hits if h[0] == tag_path]
     elem = None
+    match = [h for h in match if h[1] != "StructArray"]
     if not match and tag_path.endswith("]"):
         base, k = tag_path[:-1].rsplit("[", 1)
         arr = [h for h in hits if h[0] == base and h[1] == "ArrayProperty"]
@@ -95,6 +96,13 @@ def main(src, dst, export_path, tag_path, value):
         old = pkg.t[at]
         data[at] = int(value)
         print(f"{export_path}.{tag_path}: {old} -> {int(value)}")
+    elif ptype in ("Struct:Rotator", "Struct:Vector") and psize == 12:
+        fmt = "<iii" if ptype == "Struct:Rotator" else "<fff"
+        parts = [x.strip() for x in value.strip("()").split(",")]
+        vals = [int(x) for x in parts] if ptype == "Struct:Rotator" else [float(x) for x in parts]
+        old = struct.unpack_from(fmt, pkg.t, at)
+        struct.pack_into(fmt, data, at, *vals)
+        print(f"{export_path}.{tag_path}: {old} -> {tuple(vals)}")
     else:
         raise SystemExit(f"{tag_path}: unsupported type {ptype}")
     open(dst, "wb").write(bytes(data))

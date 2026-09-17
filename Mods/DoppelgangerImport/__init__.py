@@ -12,11 +12,33 @@ from . import digijack  # noqa: F401 -- registers the digi-jack decay/leash hook
 from . import skills  # noqa: F401 -- TPS-only skill events / attributes bridged from Python (doppelskill)
 from . import skilltrace  # noqa: F401 -- cast-time skill-system breadcrumbs (doppeltrace)
 from . import characterslot
+from . import classmods  # noqa: F401 -- Jack's class mods: class binding, drop pools, save asset libraries (doppelcom)
 from . import dumpinfo  # noqa: F401 -- registers the doppelclass/doppelfind/doppelspawn console commands
 from . import beamdump  # noqa: F401 -- DIAGNOSTIC: `beamdump` (same file as tps-research/beamdump.py); remove before release
+from . import perf  # noqa: F401 -- per-hook / per-tick cost of the mod's Python (doppelperf)
+from . import playertick  # the one POST PlayerTick hook (skills, mesh swap, wrist lasers)
+from . import customs  # noqa: F401 -- Jack's heads and skins (doppelcustom)
 
 __author__ = "Isaac"
 __version__ = "0.0.1"
+
+HOOKS = (
+    digijack._on_started,
+    digijack._on_ended,
+    digijack._on_tick,
+    digijack._on_skill_tick,
+    digijack._on_deferred_skill_time,
+    digijack._diag_take_damage,
+    digijack._diag_died,
+    digijack._suppress_retiring_projectiles,
+    *playertick.ALL_HOOKS,
+    *skills.ALL_HOOKS,
+    *skilltrace.ALL_HOOKS,
+    *characterslot.ALL_HOOKS,
+    *dlcbundle.ALL_HOOKS,
+    *classmods.ALL_HOOKS,
+)
+perf.instrument(HOOKS)      # wraps each callback with a timer before the mod enables them
 
 build_mod(
     name="Doppelganger Import",
@@ -31,20 +53,7 @@ build_mod(
     # `digijack` (a module object) in scope, not the HookType objects living
     # inside it, so digijack's hooks were silently never enabled. Must list
     # every hook explicitly once any of them live outside this file.
-    hooks=(
-        digijack._on_started,
-        digijack._on_ended,
-        digijack._on_tick,
-        digijack._on_skill_tick,
-        digijack._on_deferred_skill_time,
-        digijack._diag_take_damage,
-        digijack._diag_died,
-        digijack._suppress_retiring_projectiles,
-        *skills.ALL_HOOKS,
-        *skilltrace.ALL_HOOKS,
-        *characterslot.ALL_HOOKS,
-        *dlcbundle.ALL_HOOKS,
-    ),
+    hooks=HOOKS,
 )
 
 # Registers the 7th character slot (WillowGlobals/WillowDownloadableContentManager

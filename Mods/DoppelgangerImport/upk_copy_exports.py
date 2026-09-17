@@ -5,6 +5,7 @@ script, for objects made of tagged properties (attributes, initialization
 definitions, special moves, behaviors ...).
 
     python upk_copy_exports.py <ours.upk> <source.upk> <out.upk> <path> [<path> ...] [--children] [--rename=old=new,...]
+                               [--remap-imports=GD_Cork_ClassMods=GD_ClassMods,...]
 
 Requires the tables-at-EOF layout (digijack_shadercache.py). For every path
 (and, with --children, everything under it) the export entry and its data
@@ -12,6 +13,8 @@ are appended: class / outer / archetype re-pointed to our objects (imports
 copied from the source with their outer chain when we lack them), every
 FName in the tagged block re-indexed, every object reference mapped by path
 (copied objects, then our exports, then our imports; else None with a note).
+--remap-imports rewrites the leading package of IMPORT paths before they are
+resolved (TPS's GD_Cork_* base packages are BL2's GD_*: same objects, other name).
 Bytes after the tagged block (native tails) are copied verbatim -- run
 upk_fix_bpd_tails.py afterwards for BehaviorProviderDefinitions. Missing
 outer packages (e.g. D_Attributes.Weapon) are copied too. Sizes never change
@@ -26,10 +29,31 @@ from upk_dump_props import Pkg, is_component_class  # noqa: E402
 from upk_fix_archetypes import Table, split_fname, tps_export_entry_pos  # noqa: E402
 
 ATOMIC = {"Vector", "Rotator", "Color", "LinearColor", "Vector2D", "Guid", "Quat", "Box", "Matrix", "Plane"}
+# names whose element type is ambiguous game-wide (object in one class, int/name in another) but that
+# hold objects in everything copied so far; every other 4-byte-per-element array is decided by the
+# catalogue upk_object_arrays.py builds from the script packages (object_arrays.json next to this file)
 OBJECT_ARRAYS = {"Skills", "Knowledge", "Prioritization", "ValueResolverChain", "ContextResolverChain", "Limits", "Materials",
                  "AnimSets", "DialogGroups", "ResourcePools", "Sockets", "Attachments", "SkillEffects", "ParticleEffects",
                  "Behaviors", "EvaluatorDefinitions", "References", "Children", "LODLevels", "Emitters", "Modules",
                  "SpawnModules", "UpdateModules", "TrackedActiveSkills", "SkillEffectPresentations", "Flags", "Conditions"}
+OBJECT_KINDS = {"ObjectProperty", "ClassProperty", "ComponentProperty", "InterfaceProperty"}
+
+
+def _array_catalogue():
+    """name -> "object" (every declaration holds objects; struct declarations cannot be 4 bytes per
+    element except atomic Color, which the index check below rejects) / "other" / "mixed"."""
+    import json
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "object_arrays.json")
+    if not os.path.exists(path):
+        return {}
+    out = {}
+    for name, kinds in json.load(open(path)).items():
+        obj = [k in OBJECT_KINDS for k in kinds if k != "StructProperty"]
+        out[name] = "object" if obj and all(obj) else "other" if not any(obj) else "mixed"
+    return out
+
+
+ARRAY_KINDS = _array_catalogue()
 
 
 class Copier:
@@ -45,6 +69,7 @@ class Copier:
         self.src_import_off = struct.unpack_from("<IiiiIiIIIiiI", self.src.t, 16 + n0)[6]
         self.new_index = {}        # source path -> our new export index
         self.renames = {}
+        self.import_remap = {}     # leading package -> replacement, for import paths
         self.notes = []
         self.added_imports = []
 
@@ -53,25 +78,52 @@ class Copier:
         cp, cpn, cn, cnn, pk, nm, ni = struct.unpack_from("<iiiiiii", self.src.t, self.src_import_off + 28 * i)
         return self.src.names[cp], self.src.names[cn], pk, self.src.names[nm] + (f"_{ni - 1}" if ni else "")
 
+    def remap(self, path):
+        """The path with its leading package renamed per --remap-imports (identity otherwise)."""
+        head, sep, rest = path.partition(".")
+        new_head = self.import_remap.get(head)
+        return (new_head + sep + rest) if new_head else path
+
     def resolve_path(self, path, want_import=False):
         """Our index for a source object path (copied, ours, our import, or an import copied from the source)."""
         if path in ("None", ""):
             return 0
         if path in self.new_index:
             return self.new_index[path]
-        if path in self.our_paths:
-            return self.our_paths[path]
-        if path in self.our_imports:
-            return self.our_imports[path]
+        mapped = self.remap(path)
+        if mapped in self.our_paths:
+            return self.our_paths[mapped]
+        if mapped in self.our_imports:
+            return self.our_imports[mapped]
         if path in self.src_import_by_path:
             cp, cn, outer_idx, name = self.src_import_entry(self.src_import_by_path[path])
             outer_path = self.src.full_path(outer_idx) if outer_idx else "None"
             outer = self.resolve_path(outer_path) if outer_idx else 0
+            if outer is None:
+                # the import's outer is a package the SOURCE holds as an export stub (DLC startup files
+                # carry GD_Soldier_Skills.SkillGradeModifiers etc. that way) -> import the chain
+                outer = self.import_package_chain(outer_path)
+            if not outer_idx:
+                name = mapped                     # a top-level package import: the renamed package itself
             idx = self.tab.add_import(cp, cn, outer, name)
-            self.our_imports[path] = idx
-            self.added_imports.append(f"{path} [{cn}]")
+            self.our_imports[mapped] = idx
+            self.added_imports.append(f"{mapped} [{cn}]" + (f" (was {path})" if mapped != path else ""))
             return idx
         return None
+
+    def import_package_chain(self, path):
+        """Core.Package imports for every level of `path` we lack (renamed per --remap-imports)."""
+        mapped = self.remap(path)
+        if mapped in self.our_paths:
+            return self.our_paths[mapped]
+        if mapped in self.our_imports:
+            return self.our_imports[mapped]
+        head, sep, leaf = mapped.rpartition(".")
+        outer = self.import_package_chain(head) if sep else 0
+        idx = self.tab.add_import("Core", "Package", outer, leaf)
+        self.our_imports[mapped] = idx
+        self.added_imports.append(f"{mapped} [Package] (outer chain)")
+        return idx
 
     def map_obj(self, v, where):
         if v == 0:
@@ -158,10 +210,15 @@ class Copier:
                     r = body
                     for k in range(count):
                         r = self.remap_block(data, r, body + blen, f"{where}.{pname}[{k}]")
-                elif count and blen == 4 * count and pname in OBJECT_ARRAYS:
-                    for k in range(count):
-                        v = struct.unpack_from("<i", data, body + 4 * k)[0]
-                        struct.pack_into("<i", data, body + 4 * k, self.map_obj(v, f"{where}.{pname}[{k}]"))
+                elif count and blen == 4 * count and (pname in OBJECT_ARRAYS or ARRAY_KINDS.get(pname) == "object"):
+                    vals = [struct.unpack_from("<i", data, body + 4 * k)[0] for k in range(count)]
+                    if all(-len(s.imports) <= v <= len(s.exports) for v in vals):
+                        for k, v in enumerate(vals):
+                            struct.pack_into("<i", data, body + 4 * k, self.map_obj(v, f"{where}.{pname}[{k}]"))
+                    else:
+                        self.notes.append(f"{where}.{pname}: {count}-element 4-byte array holds out-of-range indices, left raw")
+                elif count and blen == 4 * count and ARRAY_KINDS.get(pname) != "other":
+                    self.notes.append(f"{where}.{pname}: {count}-element 4-byte array of unknown kind ({ARRAY_KINDS.get(pname, 'not catalogued')}) left raw")
                 elif count and blen == 8 * count and count <= 64:
                     # a name array?  every element must be a valid (name index, small number) pair
                     ok = all(0 <= struct.unpack_from("<i", data, body + 8 * k)[0] < len(s.names) and 0 <= struct.unpack_from("<i", data, body + 8 * k + 4)[0] < 64 for k in range(count))
@@ -270,9 +327,10 @@ class Copier:
         return bytes(t)
 
 
-def main(ours, source, out, paths, children=False, renames=None):
+def main(ours, source, out, paths, children=False, renames=None, import_remap=None):
     c = Copier(ours, source)
     c.renames = dict(renames or {})
+    c.import_remap = dict(import_remap or {})
     data = c.copy(paths, children)
     open(out, "wb").write(data)
     print(f"exports now {c.tab.ec}, imports {c.tab.ic}, names {c.tab.nc}; wrote {out}")
@@ -281,9 +339,14 @@ def main(ours, source, out, paths, children=False, renames=None):
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     renames = {}
+    import_remap = {}
     for a in sys.argv[1:]:
+        if a.startswith("--remap-imports="):
+            for pair in a[len("--remap-imports="):].split(","):
+                old_, new_ = pair.split("=")
+                import_remap[old_] = new_
         if a.startswith("--rename="):
             for pair in a[len("--rename="):].split(","):
                 old, new = pair.split("=")
                 renames[old] = new
-    main(args[0], args[1], args[2], args[3:], "--children" in sys.argv, renames)
+    main(args[0], args[1], args[2], args[3:], "--children" in sys.argv, renames, import_remap)

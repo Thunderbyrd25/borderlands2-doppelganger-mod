@@ -26,6 +26,7 @@
 # PRE-hooks on the actual roster-building/save-load functions themselves, immediately
 # before each point that reads it, in addition to the one-time run at import.
 
+import time
 import traceback
 
 import unrealsdk
@@ -36,8 +37,18 @@ from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 from mods_base import hook
 from . import dlcbundle
 from . import rooting
+from . import classmods
+from . import crumbs  # DIAGNOSTIC
+from . import perf
 
 _PACKAGE_NAME = "GD_Doppelganger_Package"
+# The PackageDef's id: 26, the id our WillowDlc.ini declares and the runtime asset-library set
+# (classmods) uses. A Jack SAVE records this id (protobuf field 45: Gaige's saves say 2 = Tulip),
+# and the startup load of the last save hangs the game when no PackageDef with the saved id
+# exists (2026-09-15: three "searching for downloadable content" freezes were this -- the value
+# had changed between the save and the load). Never change it again; a save written with 9001
+# (the old placeholder) would need this switched back to load.
+PACKAGE_DEF_ID = 26
 _PACKAGE_DEF_NAME = "PackageDef_Doppelganger"
 _CHARACTER_DEF_NAME = "CharacterDef_Doppelganger"
 _CLASS_ID_NAME = "PlayerClassId_Doppelganger"
@@ -206,11 +217,14 @@ def _find_doppelganger_skill_tree():
 # Anything matching one of these object names is "ours" -- used by the licensing-check
 # hooks below to force a "yes, licensed/ownable" answer only for our own fake DLC content,
 # leaving every real DLC's actual licensing checks completely untouched.
-_OUR_OBJECT_NAMES = {_PACKAGE_DEF_NAME, _CHARACTER_DEF_NAME}
+_OUR_OBJECT_NAMES = {_PACKAGE_DEF_NAME, _CHARACTER_DEF_NAME, "CustomItemSetDef_Doppelganger"}   # the last: classmods' DLC item set
 
 
 def _is_ours(obj: UObject | None) -> bool:
-    return obj is not None and obj.Name in _OUR_OBJECT_NAMES
+    if obj is None or obj.Name not in _OUR_OBJECT_NAMES:
+        return False
+    from . import classmods
+    return not classmods._probing         # `doppelcom probe` wants the native answers
 
 
 def is_doppelganger(controller_or_pawn: UObject | None) -> bool:
@@ -246,6 +260,37 @@ def is_doppelganger(controller_or_pawn: UObject | None) -> bool:
         if name_def is not None and name_def.CharacterName == _CHARACTER_NAME:
             return True
     return False
+
+
+_ours_memo: dict = {}          # controller name -> (expires, pawn name, result)
+OURS_MEMO_SECONDS = 0.5
+_released_for_pawns: set = set()      # pawns of other characters the content was released for
+
+
+def is_doppelganger_fast(controller: UObject | None, pawn: UObject | None = None) -> bool:
+    """is_doppelganger for the per-frame ticks: the property reads behind it cost ~20 us each per
+    frame (perf pass 2026-09-15), so the answer is kept for half a second per (controller, pawn)
+    pair, keyed on the objects' addresses (no reads at all on a hit). Menus and loads run longer
+    than that, so a character switch never sees a stale answer; the event hooks keep calling the
+    exact check. Pass the pawn when the caller already read it."""
+    if controller is None:
+        return False
+    try:
+        key = controller._get_address()
+        if pawn is None:
+            pawn = controller.Pawn
+        paddr = pawn._get_address() if pawn is not None else 0
+    except Exception:
+        return False
+    now = time.monotonic()
+    m = _ours_memo.get(key)
+    if m is not None and now < m[0] and m[1] == paddr:
+        return m[2]
+    r = is_doppelganger(controller)
+    # a "no" is kept briefly only: at spawn the PRI has no name for a few frames, and the body swap
+    # should follow the first frame it does
+    _ours_memo[key] = (now + (OURS_MEMO_SECONDS if r else 0.1), paddr, r)
+    return r
 
 
 def _get_willow_globals() -> UObject | None:
@@ -320,10 +365,12 @@ def register_doppelganger_slot() -> None:
     pkg = construct_object("Package", None, _PACKAGE_NAME)
 
     package_def = construct_object("DownloadablePackageDefinition", pkg, _PACKAGE_DEF_NAME)
-    # PackageId is a placeholder (real licensing checks against it are bypassed entirely by
-    # the hooks below). PackageMask=1 matches Gaige's real PackageDef_Tulip (confirmed via
-    # UPK Explorer).
-    package_def.PackageId = 9001
+    # PackageId 26 = the id in DLC/Doppelganger/Compat/Config/WillowDlc.ini (official packages
+    # stop at 24). Licensing checks against it are bypassed by the hooks below; what needs the
+    # real value is the save file, which packs the owning package id of every item definition in
+    # 8 bits (AssetLibraryManager.SKU_ID_BITS) -- see classmods.py. PackageMask=1 matches
+    # Gaige's real PackageDef_Tulip (confirmed via UPK Explorer).
+    package_def.PackageId = PACKAGE_DEF_ID
     package_def.PackageMask = 1
     package_def.PackageDisplayName = "Doppelganger"
     package_def.DLCName = "Doppelganger"
@@ -593,7 +640,21 @@ def register_doppelganger_slot() -> None:
     dlc_manager.AllContent.append(character_def)
     dlc_manager.Characters.append(character_def)
 
+    # construct_object on the existing class id re-initialised it: put the class-mod drop pools
+    # back before the level's first chest is opened (2026-09-16: Jack's COMs stopped dropping
+    # after the first map change of a session, every other class's still dropped).
+    try:
+        unrealsdk.logging.info("[DoppelgangerImport] class mods: " + classmods.bind_class_id())
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] class mods: re-bind after registration failed: " + traceback.format_exc().splitlines()[-1])
+    try:
+        from . import customs
+        unrealsdk.logging.info("[DoppelgangerImport] customs: " + customs.register())
+    except Exception:
+        unrealsdk.logging.error("[DoppelgangerImport] customs: registration failed: " + traceback.format_exc().splitlines()[-1])
+
     unrealsdk.logging.info("[DoppelgangerImport] registered Doppelganger as a 7th character slot.")
+    crumbs.crumb("register_doppelganger_slot done")  # DIAGNOSTIC
 
 
 # --- Licensing-check overrides -----------------------------------------------------
@@ -730,6 +791,7 @@ def _force_default_save_game(
     ret: UObject,
     func: BoundFunction,
 ) -> tuple[type[Block], UObject] | None:
+    crumbs.crumb("hook GetDefaultPlayerSaveGame")  # DIAGNOSTIC
     if args.CharacterName == _CHARACTER_NAME:
         save_game = _safe_find_object("PlayerSaveGame", f"{_PACKAGE_NAME}.{_SAVE_GAME_NAME}")
         if save_game is not None:
@@ -753,6 +815,7 @@ def _force_licensed_to_save_game(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    crumbs.crumb("hook PlayerIsLicensedToSaveGame")  # DIAGNOSTIC
     if (
         args.SaveGame is not None
         and args.SaveGame.PlayerClassDefinition is not None
@@ -776,27 +839,35 @@ _logged_mesh_lookup_failure = False
 _swapped_pawn_names: set[str] = set()
 
 
-@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
-def _apply_doppelganger_mesh(
-    obj: UObject,
-    args: WrappedStruct,
-    ret: None,
-    func: BoundFunction,
-) -> None:
+def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
+    """From playertick (was its own POST PlayerTick hook): Jack's body/head swap once per pawn,
+    the rooting and class-mod probes while Jack is in play."""
     global _logged_mesh_lookup_failure
 
-    pawn = obj.Pawn
+    dlcbundle.calls_trace_tick()
+    crumbs.heartbeat("PlayerTick")  # DIAGNOSTIC
     if pawn is None:
         return
-    pri = pawn.PlayerReplicationInfo
-    if pri is None or pri.CharacterNameIdDef is None or pri.CharacterNameIdDef.CharacterName != _CHARACTER_NAME:
-        if pri is not None and pri.CharacterNameIdDef is not None:
-            rooting.release(f"playing {pri.CharacterNameIdDef.CharacterName}")
+    if not ours:
+        if pawn.Name not in _released_for_pawns:          # another character: let the content go (once per pawn)
+            try:
+                pri = pawn.PlayerReplicationInfo
+                name_def = pri.CharacterNameIdDef if pri is not None else None
+                if name_def is not None:                  # only once the PRI says who this is (it is empty for a few frames at spawn)
+                    _released_for_pawns.add(pawn.Name)
+                    rooting.release(f"playing {name_def.CharacterName}")
+            except Exception:
+                pass
         return
     # Jack is in play: keep the streaming package's content rooted for the whole session
     # (probes every few seconds; reloads + re-roots if the engine purged it).
+    _pt = time.perf_counter()
     rooting.tick(True)
+    classmods.tick()
+    perf.section("characterslot.tick rooting+classmods", _pt)
 
+    if pawn.Name in _swapped_pawn_names:      # the common frame: swapped already, nothing to look up
+        return
     jack_pawn = _safe_find_object("WillowPlayerPawn", f"{_STREAMING_PACKAGE_NAME}.Pawn_Mechromancer")
     if jack_pawn is None:
         if not _logged_mesh_lookup_failure:
@@ -879,11 +950,15 @@ def _block_customization_for_doppelganger(
     ret: None,
     func: BoundFunction,
 ) -> tuple[type[Block], None] | None:
+    crumbs.crumb("hook ApplyPlayerCustomizationData")  # DIAGNOSTIC
     pawn = obj.Pawn
     if pawn is None:
         return None
     pri = pawn.PlayerReplicationInfo
     if pri is None or pri.CharacterNameIdDef is None or pri.CharacterNameIdDef.CharacterName != _CHARACTER_NAME:
+        return None
+    from . import customs
+    if customs.ALLOW_APPLY:          # Jack's own heads/skins (customs.py): the engine may apply them
         return None
     return Block, None
 
@@ -978,6 +1053,7 @@ def _clear_unloaded_dlc_flag(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    crumbs.crumb("hook LoadSelectedCharacter")  # DIAGNOSTIC
     try:
         register_doppelganger_slot()
     except Exception as e:  # noqa: BLE001
@@ -1030,6 +1106,7 @@ def _fix_unloaded_dlc_load_result(
     ret: object,
     func: BoundFunction,
 ) -> tuple[type[Block], object] | None:
+    crumbs.crumb("hook FinishSaveGameLoad")  # DIAGNOSTIC
     _ensure_cooldown_pool()
     try:
         save_game = args.SaveGame
@@ -1063,6 +1140,7 @@ def _reregister_before_roster_read(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    crumbs.crumb("hook GetUISortedValidPlayerNameIdentifiers")  # DIAGNOSTIC
     register_doppelganger_slot()
 
 
@@ -1082,6 +1160,7 @@ def _reregister_on_level_start(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    crumbs.crumb("hook NotifyMatchStarted")  # DIAGNOSTIC
     _ensure_cooldown_pool()
     register_doppelganger_slot()
 
@@ -1097,6 +1176,7 @@ def _reregister_before_character_select_switch(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    crumbs.crumb("hook UpdatePlayerSaveGameFromSelectedCharacter")  # DIAGNOSTIC
     _ensure_cooldown_pool()
     register_doppelganger_slot()
 
@@ -1214,10 +1294,14 @@ def _attach_third_person_wrist_lasers(pawn: UObject) -> list[UObject]:
     # so it naturally retries on a later tick instead of giving up permanently.
     if pawn.Name not in _swapped_pawn_names or pawn.Mesh is None:
         return []
-    try:
-        dlcbundle.load_package(_STREAMING_PACKAGE_NAME)
-    except ValueError:
-        pass
+    if _safe_find_object("Object", _WRIST_LASER_TP_MESH_NAMES[0]) is None:
+        # not resident: rooting.tick brings the package back on its own probe; one fallback load
+        # here, not one per attempt (it stalled 1.6 s even with the package resident)
+        try:
+            dlcbundle.load_package(_STREAMING_PACKAGE_NAME)
+            rooting.after_fallback_load("third-person wrist lasers")
+        except ValueError:
+            return []
     comps = []
     for mesh_name, socket_name, bone_name in zip(
         _WRIST_LASER_TP_MESH_NAMES, _WRIST_LASER_TP_SOCKETS, _WRIST_LASER_TP_BONES
@@ -1277,6 +1361,9 @@ def _set_third_person_wrist_lasers_hidden(comps: list[UObject], hidden: bool) ->
 # back to _MERGER_SKILL_ACTIVE. Kept separate from the module-level flag so toggling it
 # in-game doesn't require a code change/redeploy each time.
 _wrist_laser_test_override: dict[str, bool] = {}
+_wrist_laser_tp_hidden: dict[str, bool] = {}          # pawn name -> the third-person props' last SetHidden state
+WRIST_TICK_INTERVAL = 0.05
+_wrist_next = 0.0
 
 
 def _update_third_person_wrist_laser_visibility(obj: UObject, pawn: UObject, tp_comps: list[UObject]) -> None:
@@ -1294,21 +1381,22 @@ def _update_third_person_wrist_laser_visibility(obj: UObject, pawn: UObject, tp_
         unrealsdk.logging.error(f"[DoppelgangerImport] couldn't read bBehindView: {e!r}, assuming first-person")
         is_behind_view = False
     feature_active = _wrist_laser_test_override.get(pawn.Name, _merger_skilled(obj))
-    _set_third_person_wrist_lasers_hidden(tp_comps, not (feature_active and is_behind_view))
-
-
-@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
-def _apply_wrist_laser_default_state(
-    obj: UObject,
-    args: WrappedStruct,
-    ret: None,
-    func: BoundFunction,
-) -> None:
-    pawn = obj.Pawn
-    if pawn is None:
+    hidden = not (feature_active and is_behind_view)
+    if _wrist_laser_tp_hidden.get(pawn.Name) == hidden:      # SetHidden every frame is a native call for nothing
         return
-    pri = pawn.PlayerReplicationInfo
-    if pri is None or pri.CharacterNameIdDef is None or pri.CharacterNameIdDef.CharacterName != _CHARACTER_NAME:
+    _wrist_laser_tp_hidden[pawn.Name] = hidden
+    _set_third_person_wrist_lasers_hidden(tp_comps, hidden)
+
+
+def wrist_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
+    """From playertick (was its own POST PlayerTick hook): the wrist lasers' first/third-person
+    visibility, 20 Hz."""
+    global _wrist_next
+    now = time.monotonic()
+    if now < _wrist_next:          # 20 Hz is plenty for a camera-mode check (perf pass 2026-09-15)
+        return
+    _wrist_next = now + WRIST_TICK_INTERVAL
+    if pawn is None or not ours:
         return
     want = _wrist_laser_test_override.get(pawn.Name, _merger_skilled(obj))
     if _wrist_laser_fp_state.get(pawn.Name) != want:
@@ -1452,16 +1540,19 @@ def _early_register(where: str) -> None:
 
 @hook("WillowGame.WillowGFxMenuHelperSaveGame:Init", Type.PRE)
 def _register_on_save_helper_init(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    crumbs.crumb("hook SaveGameHelper Init")  # DIAGNOSTIC
     _early_register("WillowGFxMenuHelperSaveGame:Init")
 
 
 @hook("WillowGame.WillowGFxMenuHelperSaveGame:BeginGetSaveList", Type.PRE)
 def _register_on_save_list(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    crumbs.crumb("hook BeginGetSaveList")  # DIAGNOSTIC
     _early_register("WillowGFxMenuHelperSaveGame:BeginGetSaveList")
 
 
 @hook("WillowGame.WillowGFxMovie:Start", Type.PRE)
 def _register_on_frontend_start(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    crumbs.crumb("hook WillowGFxMovie Start")  # DIAGNOSTIC
     try:
         cls = str(obj.Class.Name)
     except Exception:
@@ -1485,8 +1576,6 @@ ALL_HOOKS = (
     _force_has_purchase_info,
     _force_default_save_game,
     _force_licensed_to_save_game,
-    _apply_doppelganger_mesh,
-    _apply_wrist_laser_default_state,
     _block_customization_for_doppelganger,
     _clear_unloaded_dlc_flag,
     _fix_unloaded_dlc_load_result,

@@ -53,8 +53,8 @@ def main(src, dst, specs):
         cls, sup, outer, name, size, off = pkg.exports[tidx - 1]
         e = bytearray(entry)
         struct.pack_into("<i", e, 8, outer_idx)                      # OuterIndex
-        base, number = split_fname(leaf)
-        struct.pack_into("<ii", e, 12, tb.name_index[base], number)   # ObjectName (index, number): 'Foo_3' is ('Foo', 4)
+        base_name, number = split_fname(leaf)
+        struct.pack_into("<ii", e, 12, tb.name_index[base_name], number)   # ObjectName (index, number): 'Foo_3' is ('Foo', 4)
         struct.pack_into("<ii", e, 32, size, base + len(data_blobs))  # SerialSize, SerialOffset
         new_entries += bytes(e)
         blob = bytearray(pkg.t[off:off + size])

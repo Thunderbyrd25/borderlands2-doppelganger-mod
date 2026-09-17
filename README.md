@@ -2200,3 +2200,269 @@ index, nothing else moves).
   other materials are Startup residents reached through imports -- only `T_Liquid_Puddle_GP_02` is
   map-cooked too and stays an import). Copying a BL2 material keeps its shader-map Id and a BL2 texture
   its Textures.tfc offsets, so nothing needs re-shadering or inlining.
+
+### Class mods (2026-09-15, v70-v73, `classmods.py`)
+
+- **Data** (v70, `build_v70.py`; rebuilt as v72 with the fixed copier): from `Quince_Startup_SF`
+  the twelve ClassModDefinitions with graphs and 41 prefix parts, the seven balances + part lists,
+  the six rarity pools, the pocket-watch mesh/physics/13 material instances/3 textures (inlined),
+  the COM-only attributes (`D_Quince_Attributes`, `GD_Quince_ClassMods.Misc`) and skill-grade
+  modifiers, and `GD_Quince_AttributePres` (COM stats + 27 skill presentations, v73). TPS's
+  `GD_Cork_ClassMods`/`GD_Cork_ItemGrades` are BL2's `GD_ClassMods`/`GD_ItemGrades` (same objects;
+  only `Prefix_Eridian_Vanquisher` is missing) -> `upk_copy_exports.py --remap-imports=`. Eridian
+  Vanquisher became **Slayer Of Terramorphous** (BL2's own `Prefix_Z_SlayerOfTerramorphous` part,
+  def/balance/pool renamed `_Z_SlayerOfTerramorphous`) and Celestial Doppelganger **Legendary
+  Doppelganger** (prefix text + object names). The Legendary COM's "All Hyperion All the Time" reads
+  `WeaponTotalAutomaticFiringTime`, a TPS attribute over a property BL2's WillowWeapon also has --
+  copied from TPS Startup into `GD_Quince_ClassMods.Misc`; its max clamp through Salvador's
+  `Att_KeepFiring_TimeActive` never binds and is switched off rather than copying a second object onto
+  a BL2 path (`GD_Mercenary_Skills` is Salvador's package: same-path copies overwrite the real thing
+  in co-op).
+- **The copier bug** (v70/v71 shipped it): `upk_copy_exports.py` remapped a 4-byte-per-element
+  array as objects only when its name was on a hand list, so `TitleList`, `PrefixList`,
+  `ClassModDefinitions`, `CustomPresentations`, `Attributes`, `Bodies`, `BodySetup` kept TPS's raw
+  indices (a COM's title was `Engine.ParticleModuleSpawn`). Now `object_arrays.json` (every
+  ArrayProperty's element class from the script packages, `upk_object_arrays.py`) decides, unknown
+  arrays are noted, and `upk_verify_copy.py ours source --remap-imports=... --prefix=...` audits every
+  copy against its source (BAD = wrong path, NULL = dropped). `upk_relink_from_source.py` uses the
+  same catalogue. Also new: `upk_compact.py` (rewrites the package without dead bytes -- 135 -> 45 MB;
+  only inline bulk-data offsets are rebased, verified export by export; run the relayout after it).
+- **Runtime** (`classmods.setup`, at the menu's `NotifyDlcRefreshComplete` -- the startup last-save
+  load follows it -- and re-checked every 10 s from Jack's tick, since each map makes a new
+  `AssetLibraryManager`): `RequiredPlayerClass`/`PlayerClassId` -> our class id; the class id's
+  `CommonClassMods`..`LegendaryClassMods`/`SlayerOfTerramorphousClassMods` -> our pools (BL2's
+  generic `Pool_ClassMod_0x` are empty placeholders the game swaps for the present class's own);
+  `OverrideMaterial` -> a runtime instance of BL2's `Master_ClassMod_02` with the TPS instance's
+  parameters (TPS's instances carry a static permutation no BL2 cache holds -> flat colours); the
+  card's "+N Skill" lines from our presentations appended to BL2's global
+  `GD_AttributePresentation._AttributeList` lists.
+- **Saving** was the hard part. The save encodes every asset as (library type 4 bits, sublibrary,
+  asset) with a per-item SKU (8 bits, `AssetLibraryManager.SKU_ID_BITS`), resolved through
+  `RuntimeAssetLibraries` (one `SKURuntimeLibrarySet` per DLC package, built from
+  `[DlcAssetLibraries]` inis). A set of our own under id 26 encodes (`doppelcom encode` round-trips
+  through `AssetLibraryManager.Encode/Decode`) but the encoder picks an item's SKU from its
+  balance's `DlcItemSet` (`DownloadableItemSetDefinition.PackageDef`), and that item set makes the
+  COM DLC content: the native licence check (`DownloadableItemSetDefinition.CanUse` ->
+  `IsLicensed`, keyed on Steam-owned content -- a compat-installed folder is never licensed, no hook
+  reaches a native-to-native call) refuses it ("Requires Doppelganger") and drops it from the save.
+  `doppelcom probe` asks those natives directly. Final route: the COMs are **main-game items** --
+  three `PackageAssetSublibrary` objects (definitions, prefix parts, balances; `AssetPaths` relative
+  to the sublibrary's outer package, as Tulip's) appended to the base game's `PackageAssetLibrary`
+  of each type in the SKU 0 set (ItemTypes #103, ItemParts #6, Balance #141 at the time of writing --
+  the index shifts if another mod adds sublibraries before ours, which would re-point saved items).
+  The PackageDef's id is 26 (protobuf field 45 of a save = the class's DLC package id; changing it
+  between save and load hangs the startup last-save load -- three "searching for downloadable
+  content" freezes were that, not the install pass).
+- Diagnostics kept: `crumbs.py` (kill-proof breadcrumbs, `Plugins/doppel_crumbs.log`, ENABLED
+  flag), `dlcbundle.CALLS_TRACE_SECONDS` (all-calls trace from the install), scratchpad
+  `bl2save.py` / `bl2serial.py` (SHA1 + LZO + WSG + Huffman -> protobuf; saves are in the
+  OneDrive-redirected Documents). Console: `doppelcom status | setup | probe | encode <leaf> |
+  give <rarity|all> [level]` (spawn + `WillowItem.DropFrom` at the player's feet).
+
+### Class mods, second pass: new COMs, cards, makers, kill skills (2026-09-15, v74-v79)
+
+- **New definitions** (v74, `build_v74.py`, all under `GD_Quince_ClassMods.A_Item_Doppelganger`):
+  Slayer Of Terramorphous rebuilt on BL2's Gaige Slayer template (burn damage, burn chance, max
+  health -- the other classes' stats; the class id's `SlayerOfTerramorphousClassMods` pool); three
+  Tubby legendaries on the Lobelia template -- **Legendary Economist** (Supply and Demand, Incentives,
+  Marginal Benefit, Taxation of Trade Routes, Lean On Me; gun damage + swap speed), **Legendary
+  Antagonist** (Collaborate, Delegation, Winning, Best Foot Forward, Synergy; cooldown rate),
+  **Legendary Protagonist** (Bolster, Hero Pose, Take Their Freedom, Persistence, Supply and Demand;
+  max health + team shield capacity) -- via `LobeliaClassMods` -> `Pool_ClassMod_Doppelganger_07_Lobelia`
+  (level-62 gate) -> `_07_Lobelia_Rolls` (one balance per legendary); **Conjurer** + eight alignment
+  defs (Absolute Advantage, Taxation of Trade Routes, Just Compensation; the alignment prefixes decide
+  the stats) via `AsterClassMods` -> `_08_Aster`; **Projection** (Holodome: Hyperion gun damage +
+  accuracy instead of TPS's slam damage; Best Foot Forward, Absolute Advantage, Company Man; drop
+  source still undecided). Each legendary uses the material of the COM it is named after; Projection
+  got its own `Mati_ClassMod_PocketWatch_Projection`. Chronicler of Elpis parked (cryo stats).
+- **Cards** (v75, `build_v75.py`): the BL2 templates' tilted `UIMeshRotation` (0,20936,3644) -> the
+  pocket watch's (0,32768,0); the Economist's sniper-template `UIStatList` (sniper-constrained lines)
+  trimmed to gun damage + swap speed and the Antagonist's inherited "Increases Action Skill Cooldown
+  Rate" blurb dropped with the new `upk_truncate_array.py` (struct and object arrays; re-emits the
+  export at EOF, relayout after); the Protagonist's shield line marked team (`Att_TeamConstraint`).
+  CEO "-25% Team Accuracy -25%" / VIP health regen doubled numbers: TPS's ClassMods_Only presentation
+  overrides for `WeaponSpread`, `AccuracyMaxValue`, `HealthPassiveRegenerationRate` copied to
+  `GD_Quince_AttributePres.ClassMods_Only` and appended to BL2's `ClassModOverridePresentationList`.
+- **Makers and rarity** (v76-v78): the maker comes from `ClassModDefinition.ManufacturerOverride`,
+  not the balance's `Manufacturers` (Economist/Protagonist/Conjurer Hyperion, Antagonist Bandit).
+  Balances cloned from TPS's legendary balances ignore BL2 part lists (every roll came out
+  `Spec_Legendary`); the BL2-copied Lobelia/Aster balances with `BaseDefinition =
+  BalDef_ClassMod_AllParts` roll BL2's spec/stat/penalty parts properly, so a blue Conjurer carries two
+  skills like any BL2 blue. A balance's `InventoryDefinition` inherited through `BaseDefinition`
+  overrides its `ClassModDefinitions`.
+- **Skill grades** (`skills.py`): `effective_grade` reads `<Tree>.SkillGradeModifiers.<Skill>`, whose
+  chain resolves to the live `Skill.Grade` (tree + class mod) -- it is the grade itself, not an add-on
+  (adding it to the tree's points gave 21 Bolster decay ticks at 5/5 instead of 18). The Python-side
+  magnitudes (Bolster clone health, Promote the Ranks, Integrity, the clone-side grades) use it: 10/5
+  Bolster -> 21 ticks on a badass. Clones with a Protagonist on had an empty shield bar (the team
+  shield modifier gives them capacity, nothing filled it) -> `_fill_bonus_shield` at spawn.
+- **Kill skills and class mods** (v79): `doppelskill comsweep` starts the kill skills as a kill would,
+  reads the equipped mod's slots (`WillowClassMod.IsModifyingSkill`, `AttributeSlots`) and prints
+  tree + mod = expected vs the live instance's Grade for all 24 boostable skills (Commitment, Money
+  Is Power and Sponsored By have no grade attribute in TPS: not boostable). A +5 Absolute Advantage
+  Conjurer read Grade 5 / 0.4 free-ammo chance: its skill slots had `bRunEffectsAsSkill=False`, so
+  the modifier was applied once at equip time to whatever resolved then -- passives yes, a kill skill
+  whose instance is created at kill time never. BL2's own COMs and the TPS originals set it True on
+  every skill slot (the slot runs as a runtime skill that re-attaches as instances appear); the nine
+  Conjurers and the Protagonist's first three slots are now True. The offline audit
+  (scratchpad `audit_skill_effects.py`) shows every boostable magnitude derives from the live Grade
+  (PerGradeUpgrade constants, a formula scaled by the grade attribute -- `BASEVALUE_
+  InitializationDefScalesBaseValue` with the grade as the base -- or the attribute in a formula), so
+  the grade reaching the instance is the whole question. Absolute Advantage's dice roll is per
+  `SkillEffectUpdateIterval` (0.25 s), not per shot: free ammo comes in bursts. Accountability's fire
+  rate is `Att_Accountability_FireRatePerStack` x stacks with no grade term in TPS's own data.
+
+### Performance pass (2026-09-15/16, `perf.py`, `playertick.py`)
+
+- **Measured, not guessed**: `perf.instrument` wraps every hook the mod registers with a timer at
+  import; the ticks book their sub-steps with `perf.section`. `doppelperf` prints calls/s, ms/s,
+  mean and worst call per hook and section (`reset`, `on`, `off`). First window: 128 ms of Python
+  per second at 55 fps (2.3 ms a frame); the world-wide hooks (SpawnProjectile, TakeDamage,
+  Conditional, damage numbers) were all negligible -- the cost sat in the four per-frame ticks, and
+  an engine property read through the SDK costs ~20 us, so the per-frame budget is a read count.
+- **Cut**: the `HomingDiag` / `AITrace` diagnostic side mods left the game folder (archived under
+  `Mods/`); `skilltrace`'s 29 breadcrumb hooks (the busiest nodes of every AI graph) and its 46
+  weapon-path call hooks register only through `doppeltrace` now; the four dialog probes, the
+  per-frame phase log and the per-second kill-skill / health-sample lines are off. digijack caches
+  each clone's material instances for the effect's life (the component walk was a several-ms burst
+  per frame during summon and de-rez), reads the game clock once per tick, drives the bar at 20 Hz.
+  skills only reads skill grades when a refresh is due, polls going-down at 10 Hz. characterslot
+  memoises the identity check (addresses, half a second), runs the wrist-laser tick at 20 Hz, sets
+  `SetHidden` only on change, and no longer calls `load_package` per attach (a 1.6 s stall on the
+  first frame of a map even with the package resident). Second window: 48 ms/s (0.9 ms a frame).
+- **Merged**: the three POST PlayerTick hooks (skills, body swap, wrist lasers) are one hook in
+  `playertick.py` that reads the pawn and the identity once; digijack's PRE tick stays.
+- **Found on the way**: `construct_object` on an existing name re-initialises that object. The slot
+  registration runs its whole body on every map (the check looks in the map's new WillowGlobals),
+  so the class id lost its class-mod drop pools after the first map of a session -- Jack's COMs then
+  never dropped again while every other class's did. `classmods.bind_class_id` runs from the
+  registration and `_pools_bound` from the 10 s check. Also: the pocket-watch mesh stands on its
+  edge on a pickup (bounds 1.5 x 5 x 5.5); `SkeletalMesh.RotOrigin` lays it flat everywhere but the
+  inventory icon is framed from the stored bounds (huge icons), so `classmods._on_attach_mesh_to_pickup`
+  turns only the clone attached to a `WillowPickup` (`PICKUP_ROTATION_DEG`), card untouched.
+- Sponsored By's boost skills activate (`doppelskill active` at cast shows
+  `SponsoredBy_WeaponBoost_Vladof`); the Legendary Doppelganger's accuracy skill works
+  (`doppelskill comskills` sampler); `doppelskill tracked` dumps the PRI's tracked-skill slots.
+
+### Heads and skins (2026-09-16, `customs.py`, `build_customs.py`)
+
+- **BL2's system**: `CustomizationDefinition` objects (name, type Head/Skin, `UsageFlags` = a
+  `CustomizationUsage_*` class per character, `PackageName` = the `CD_*` file loaded on demand,
+  `CustomizationDataName`, `ProfileEntryID`/`Index` = the profile's unlock bit) collected in
+  `WillowCustomizationManager.AllCustomizations` (a new manager per map) and filtered by the
+  `PlayerClassDefinition.EligibleUsage` of the player. Gaige is `_ExtraPlayerA`, Krieg `_B`; Jack
+  takes `_ExtraPlayerC` (C..P are unused). The always-unlocked defaults are the ones in
+  `GD_DefaultCustoms_*` packages (index 0 itself means nothing: Krieg's heads are index 0 too).
+  Unlocks live in profile entry 300; BL2 uses indices up to 887, Jack's heads are 900.., skins
+  920.. -- written only when the game saves the profile, so a crashed session loses them. Saves
+  keep applied customizations as object paths. `WillowPlayerPawnDataManager.LoadedOnDemandPackageNames`
+  is what lets a late-added CD file resolve by name; the SDK loads such files only as `<name>_SF`.
+- **The packages** (`build_customs.py heads|skins|defs`, output `Mods/upk backups/customs/`, sources
+  the user's TPS install): each head/skin is Gaige's same-named `CD_Mechro_*` file (decompressed by
+  `upk_decompress.py`) with its data object and definition renamed to ours and TPS's content copied
+  in. Heads: mesh (`upk_fix_skelmesh_copy.py`, exact now: RefSkeleton records, NameIndexMap, the one
+  bulk header, the Materials slot -- BL2 and TPS serialise SkeletalMesh identically, parsed to the
+  end), material instance (TPS parameters, but the template MIC's BL2-compiled tail grafted on with
+  Jack's textures in its slots: `upk_graft_tail.py --map`), three textures streaming from
+  `CharTextures_doppelganger.tfc`, which the installer now copies from TPS's `CharTextures_quince.tfc`
+  (offsets unchanged; the old file under that name was an unused copy of Tulip's cache). Skins: the
+  two MICs with the base textures as imports of the streaming package's, decals/patterns from the
+  template when the design matches (103 of 114), Jack's own eleven inlined from TPS's caches
+  (`upk_inline_from_tfc.py`). 85 of TPS's 88 skins have a same-named Gaige template; BL1, Cricket,
+  DigitalEd use BlueA's. `Doppelganger_Customs.upk` carries every definition (cloned from Gaige's,
+  `upk_add_tag.py` for the missing index tags); `customs.py` loads it at slot registration, roots the
+  definitions, appends them to the manager and re-checks with the class mods' 10 s tick.
+- **Three load crashes, none the mesh** (found by bisecting with `doppelcustom load <X>` variants):
+  the decompressor left the chunk table and `PKG_StoreCompressed` in the summary (the linker keys
+  compressed reading off them); the mesh fixer's byte-wise scan for offsets/names rewrote bone
+  quaternions and section headers; and a runtime-constructed definition with the same path as the
+  package's export is fatal when that package loads -- hence the definitions package.
+- **A fourth, on hover** ("Bad name index -82/485"): `upk_graft_tail.py --map` had substituted the
+  donor's texture indices at every 4-aligned int of the grafted tail; Gaige's skin base textures are
+  low export numbers that also occur as FName indices in the tail's static-parameter set, so 23
+  skins (the ones on templates with that layout) carried an import index where a name goes. Only the
+  tail's texture list (count at +32, refs from +36) is rewritten now, and `build_customs.py check`
+  scans every built package for out-of-range name/type indices, bad texture lists and import-sized
+  ints past the list.
+- "I Cyan't Believe It" (Skin_CyanG) was showing its leaf name: the dumper double-quotes a string with an
+  apostrophe and the builder's regex only took single quotes; fixed, CyanG and the definitions rebuilt.
+- Unlock sources, mined from both games' cooked packages into `reference/customization-sources.md`:
+  every `GD_CustomItemPools_MainGame.Rewards.*` pool is a `KeyedItemPoolDefinition` whose `Key` the class
+  id's `CharacterCustomizations[].ItemPoolKey` must match (Gaige 300..380), and the engine rolls the
+  class's own pool in its place. BL2 sources: manufacturer Common = vending featured slot, Uncommon =
+  kill challenges/slot machines, Epic = weapon challenges; colour skins = named enemies, missions and
+  challenges; heads = BNK-3R, Warrior, Verm, Terra, Henry, three missions, one challenge. Jack's TPS set
+  shares 66 pools by name; his nine drop heads + BL1/DigitalEd/Snick-It skins need BL2 keys, and 20
+  items (F/G/H colours, Jacked Up, And Broke His Crown) were pack bonuses in TPS with no drop at all.
+- **Drop-based unlocks** (`build_customs.py defs` also builds them into `Doppelganger_Customs.upk`;
+  `customs_unlocks.json`; decisions in `reference/customization-sources.md` section 0): per droppable
+  customization one `UsableCustomizationItemDefinition` + `InventoryBalanceDefinition` + one-item
+  `ItemPoolDefinition`, cloned from Gaige's `GD_Mechro_Items_Tulip` / `GD_CustomItemPools_tulip`
+  objects (the templates renamed into the first entries -- Gaige's `Skin_BanditA`/`Head8` leaves
+  collided with Jack's same-named ones on the first build). At runtime `customs.bind_unlocks()` fills
+  the class id's `CharacterCustomizations` with (BL2 reward pool path, its `Key`, our pool) -- 77
+  entries, re-done whenever characterslot re-constructs the class id and checked by the 10 s tick;
+  `join_item_libraries()` appends the items and balances to the SKU 0 asset libraries the way the
+  COMs do; `patch_slot_machine()` adds the five keys BL2 never drops to this map's
+  `gd_slotmachine.ItemPools.SlotMachineSkins` for Jack; `ensure_defaults_unlocked()` unlocks the 21
+  pack bonuses with the default head/skin. `doppelcustom unlocks` reports, `doppelcustom give
+  <Leaf>` spawns an item, `doppelcustom give pool:<RewardLeaf>` rolls a BL2 reward pool through the
+  keys (what a boss does).
+- First in-game pass (2026-09-16): `bind_unlocks` threw `CustomizationItemData.__init__() got an
+  unexpected keyword argument 'ItemPoolDefPath'` -- `make_struct` by leaf name resolved a same-named
+  struct of another class; the entries are now built in place with the array's own
+  `emplace_struct`. Hovering "The Ripper" (and "Of All Trades") was an I/O failure on
+  `CharTextures_doppelganger.tfc`: the two masked heads' diffuse textures stream from TPS's
+  *Textures_quince.tfc*, not CharTextures, and the head builder had stamped every texture with our
+  cache name; textures from any other cache are inlined now (`upk_inline_from_tfc.py`, as the skins'
+  extras are). The default skin is "Jack's Regular Attire" (TPS's name; "Body Double" was mine).
+- **Second in-game pass**: the struct behind `CharacterCustomizations` is `(ItemPoolKey,
+  CustomizationItemPool)` only -- the `ItemPoolDefPath` the cooked class ids show is a stale tag the
+  loader skips, so the Key alone matches the keyed pool. Twelve manufacturer B/C skins rendered flat:
+  in TPS their body instances are parented to the A skin's instance (`Parent -> Mati_DahlA_Body`), not
+  the master; `upk_mic_merge_parent.py` folds the parent's parameters into the child (child wins),
+  the child is re-parented to the master, and the parent comes along as a role of its own with a BL2
+  tail so nothing in the file keeps a TPS resource. Default skin renamed "Jack's Regular Attire".
+- **DLC heads and skins** (Claptastic Voyage 6 + 16, Holodome 1 + 1, Lady Hammerlock pack 4 holiday
+  skins): the builder now reads every TPS DLC folder (`TPS_SOURCES`), inlines whatever streams from
+  a cache other than CharTextures_quince (the 500 MB `CharTextures_marigold.tfc` is not worth
+  shipping; the seven heads are 6-17 MB each, loaded on demand), and keeps profile indices stable
+  through `customs_table.json` (new entries take the next free index of their kind: heads 911-917,
+  skins 1007-1027; the unlock mask is a dynamic array per product, so nothing caps at 1024). They
+  sit on BL2's DLC keys -- `reference/customization-sources.md` section 0 -- with several skins per
+  farmable boss key (`upk_struct_array_dup.py` grows the pool's `BalancedItems`).
+- **Other Vault Hunters' heads on Jack** (`BL2_HEADS` in the builder): the Soldier's Bloody Harvest
+  pumpkin (`CD_Soldier_Head_Pumpkin_SF`) is rigged to exactly the head skeleton Jack's heads use
+  (Root/Hips/Spine1-3/Neck/Head, identical bind positions -- Jack is on BL2's male rig), so it copies
+  across like a TPS head; being BL2-compiled its material keeps its own tail and only the texture
+  list is re-pointed (`upk_remap_mic_tail.py`), textures inlined from `CharTextures_flax_ct.tfc`.
+  Renamed for Jack: O'-Lantern (the pumpkin), Crustacean (Axton's To The Max) and Head of Hyperion
+  (Axton's Ex-Axton from the Gardenia01 SHiFT pack, on the Wedding Day key), on Bloody Harvest, Son
+  of Crawmerax and Wedding Day Massacre; Troll Face moved to Tina's dice chests, and the user re-homed
+  Beardy Double (X Marks the Spot), Mask of the Trickster (Torgue vendor), Rhys's Rage (Nakayama).
+- **Necks**: Axton's body carries his neck and Jack's heads carry theirs, so the three Axton heads
+  stop 2-7 units above Jack's collar (lowest rim per 45-degree sector: skull 146.5-151.4, crab
+  139.8-151, pumpkin 142.9-147.6; the collar is at 144.3). First attempt: `upk_skelmesh_add_neck.py`
+  grafted the neck ring of Jack's default head onto each as a second section (vertices re-encoded
+  into the 40-byte three-UV format, own chunk with bones mapped by name, sections/bounds/LODInfo
+  arrays extended, material slot 1 an import of `Mati_BodyDouble_Head`) -- structurally sound, but
+  in game it broke head textures across the board, so it was reverted (tool kept; the cooked LOD
+  layout is in its docstring). Instead `upk_skelmesh_shift.py` lowers each ported mesh (every
+  vertex, both bounds' origins): skull -4, crab -3, pumpkin -2 units, per-head in `BL2_HEADS`.
+- The item card said "Universal Head Customization": the usage class's `CustomizationUsageName`
+  is localised per class in WillowGame.int and `_ExtraPlayerC` inherited the base value. The
+  installer now writes `DLC/Doppelganger/Compat/Localization/INT/WillowGame.int` the way Krieg's
+  Lilac ships his ("Psycho"), and `customs.set_eligible_usage()` sets the class default's name too.
+- **v82 -- quote colour**: TPS shows skill flavour quotes in orange two ways. Ten skills carry the
+  quote as a card line (an `AttributePresentationDefinition` with `Prefix '<font color="#c66613">'`,
+  `Suffix '</font>'`, `bDontDisplayNumber`, last in `SkillEffectPresentations`) -- BL2 renders those
+  fine. Optimism, Compound Interest and Supply and Demand had the quote inside `SkillDescription`,
+  where TPS's localisation file added the tag; in the package text a `<font>` there coloured the
+  per-rank stat lines below it (why `upk_set_str.py` stripped the tags on 2026-09-13), so they read
+  white. v82 (`build_v82.py`) moves the three into the card-line form: Merger's quote presentation
+  cloned under each skill as `AttributePresentationDefinition_9`, text set, appended to the list,
+  the `<br><br>quote` cut from the description.
+- Console: `doppelcustom status | unlocks | pools | bind | give <Leaf|pool:X> [level] | register |
+  unlockall | lockall | load <X> | headmesh <X> | apply <Leaf>`; `pools` lists every reward key
+  resident in the session (main game + installed DLCs) with what Jack rolls for it, and
+  `give pool:<leaf>` rolls any of them (`pool:Head2`, `pool:AlliumXmasHeads`, `pool:AsterSkin`).

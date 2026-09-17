@@ -35,7 +35,8 @@ from unrealsdk.commands import add_command
 from unrealsdk.hooks import Block, Type
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
-from .characterslot import is_doppelganger
+from .characterslot import is_doppelganger, is_doppelganger_fast
+from . import perf
 from . import rooting
 
 TAG = "[DoppelgangerImport]"
@@ -97,6 +98,14 @@ def _ours(pc: UObject | None) -> bool:
         return False
 
 
+def _ours_fast(pc: UObject | None) -> bool:
+    """The per-frame tick's identity check (memoised half a second, see characterslot)."""
+    try:
+        return pc is not None and is_doppelganger_fast(pc)
+    except Exception:
+        return False
+
+
 def skill_path(leaf: str) -> str:
     if "." in leaf:
         return leaf
@@ -117,11 +126,17 @@ def skill_def(leaf: str) -> UObject | None:
 
 
 def grade(leaf: str, pc: UObject | None = None) -> int:
-    """Points the player has in a skill (0 when none / not our character)."""
+    """Effective grade of a skill: the tree's points plus class-mod points (0 when none / not our
+    character). The live Skill's `Grade` attribute already carries the class-mod modifier stack;
+    `GetSkillGrade` is the tree's points only, so a "+4 Bolster" class mod did nothing to the clone
+    health the Python side computes (2026-09-15)."""
     pc = pc or _pc()
     d = skill_def(leaf)
     if pc is None or d is None:
         return 0
+    live = effective_grade(leaf, pc)
+    if live:
+        return live
     try:
         g = pc.GetSkillGrade(Definition=d)
         if isinstance(g, tuple):
@@ -130,6 +145,322 @@ def grade(leaf: str, pc: UObject | None = None) -> int:
     except Exception:
         _log_once("grade:" + leaf, f"GetSkillGrade({leaf}) failed: " + traceback.format_exc().splitlines()[-1])
         return 0
+
+
+def effective_grade(leaf: str, pc: UObject | None = None) -> int:
+    """The skill's grade with class-mod points: the SkillGradeModifiers attribute resolves to the live
+    Skill's `Grade` property (its value resolver reads it through the skill context), which is the
+    tree's points plus the class mod's -- it is NOT an add-on (adding it to the tree's points double
+    counted: a 5/5 Bolster read as 10 -> 21 decay ticks instead of 18, 2026-09-15). 0 when the skill
+    has no live instance."""
+    pc = pc or _pc()
+    tree = SKILLS.get(leaf)
+    if pc is None or tree is None:
+        return 0
+    v = attr_value(f"Quince_Doppel_{tree}.SkillGradeModifiers.{leaf}", pc)
+    return int(round(v)) if v else 0
+
+
+# the skills a class mod can carry points for: the ones TPS gave a SkillGradeModifiers attribute
+BOOSTABLE = ("BestFootForward", "Bolster", "HeroPose", "JustCompensation", "LeanOnMe", "Persistence", "Resolute", "TakeTheirFreedom",
+             "Accountability", "Believe", "Collaborate", "Delegation", "Integrity", "Synergy", "Teamwork", "Winning",
+             "AbsoluteAdvantage", "CompanyMan", "CompoundInterest", "HighFrequencyTrading", "Incentives", "MarginalBenefit",
+             "SupplyAndDemand", "TaxationofTradeRoutes")
+# one grade-derived attribute per skill worth printing next to the grade (the value the effect actually uses)
+SWEEP_PROBES = {"AbsoluteAdvantage": "Quince_Doppel_FreeEnterprise.Misc.Att_AbsoluteAdvantage_ChanceForFreeAmmoCalc"}
+_sweep_due = 0.0
+_sweep_only: str | None = None
+_sweep_note = ""
+
+
+def equipped_class_mod(pc: UObject):
+    """The WillowClassMod the player has on (None when none)."""
+    try:
+        mgr = pc.GetPawnInventoryManager()
+    except Exception:
+        mgr = None
+    if mgr is None:
+        return None
+    try:
+        r = mgr.GetCurrentClassMod(AllItems=[])
+        r = r[0] if isinstance(r, tuple) else r
+        if r is not None:
+            return r
+    except Exception:
+        pass
+    try:
+        item = mgr.ItemChain
+        while item is not None:
+            if item.Class.Name == "WillowClassMod":
+                return item
+            item = item.Inventory
+    except Exception:
+        pass
+    return None
+
+
+def class_mod_skill_slots(com) -> str:
+    """The class mod's skill slots as the engine holds them (AttributeSlots: attribute, grade, value)."""
+    if com is None:
+        return "-"
+    out = []
+    try:
+        for slot in com.AttributeSlots:
+            try:
+                a = slot.AttributeToModify
+                if a is None:
+                    continue
+                path = a._path_name()
+                if ".SkillGradeModifiers." not in path:
+                    continue
+                out.append(f"{path.split('.')[-1]} +{int(slot.EffectGrade)} (value {float(slot.ComputedModifierValue):g}{'' if slot.bActivated else ', not activated'})")
+            except Exception:
+                out.append("?")
+    except Exception:
+        return "AttributeSlots unreadable: " + traceback.format_exc().splitlines()[-1]
+    return ", ".join(out) if out else "no skill slots"
+
+
+def class_mod_amount(com, d: UObject) -> int:
+    """Points the equipped class mod gives one skill (WillowClassMod.IsModifyingSkill's out Amount)."""
+    if com is None or d is None:
+        return 0
+    try:
+        r = com.IsModifyingSkill(SkillDef=d, Amount=0)
+        if isinstance(r, tuple):
+            return int(r[1] or 0) if r[0] else 0
+        return 0
+    except Exception:
+        _log_once("ismodifying", "IsModifyingSkill failed: " + traceback.format_exc().splitlines()[-1])
+        return 0
+
+
+def com_sweep(pc: UObject, only: str | None = None) -> str:
+    """`doppelskill comsweep [Skill|all]`: one-shot check that class-mod points reach every boostable
+    skill. Starts the kill skills the way a kill does (their instances only exist inside the window),
+    then a few frames later compares, per skill, tree points + class-mod points (IsModifyingSkill)
+    with the live Skill instance's Grade -- the number every formula reads, directly (PerGradeUpgrade /
+    InitializationDefScalesBaseValue) or through the SkillGradeModifiers attribute. Prints OK /
+    MISMATCH / NO INSTANCE per skill; no need to equip a mod per skill."""
+    global _sweep_due, _sweep_only, _sweep_note
+    com = equipped_class_mod(pc)
+    _sweep_note = f"class mod: {com.DefinitionData.ItemDefinition.Name if com is not None and com.DefinitionData.ItemDefinition is not None else 'none'}"
+    _sweep_note += f" [slots: {class_mod_skill_slots(com)}]"
+    try:
+        _sweep_note += "; kill skills " + _trigger_kill_skills(pc)
+    except Exception:
+        _sweep_note += "; kill-skill start failed: " + traceback.format_exc().splitlines()[-1]
+    _sweep_only = only
+    _sweep_due = time.monotonic() + 0.4
+    return "sweep armed (" + _sweep_note + "); results in a moment"
+
+
+def _com_sweep_report(pc: UObject, only: str | None) -> str:
+    com = equipped_class_mod(pc)
+    lines = []
+    bad = 0
+    for leaf in BOOSTABLE:
+        if only and only.lower() not in ("all", leaf.lower()):
+            continue
+        d = skill_def(leaf)
+        if d is None:
+            lines.append(f"{leaf}: definition missing")
+            bad += 1
+            continue
+        try:
+            g = pc.GetSkillGrade(Definition=d)
+            tree = int((g[0] if isinstance(g, tuple) else g) or 0)
+        except Exception:
+            tree = -1
+        amount = class_mod_amount(com, d)
+        expected = tree + amount
+        if expected <= 0 and not only:
+            continue
+        live = active_skill(leaf, pc)
+        kill = leaf in KILL_SKILLS
+        probe = ""
+        if leaf in SWEEP_PROBES:
+            v = attr_value(SWEEP_PROBES[leaf], pc)
+            probe = f"; {SWEEP_PROBES[leaf].split('.')[-1]}={v if v is None else round(v, 3)}"
+        if live is None:
+            verdict = "NO INSTANCE" if expected > 0 else "unspecced"
+            if expected > 0:
+                bad += 1
+            lines.append(f"{leaf}{' [kill]' if kill else ''}: tree {tree} + mod {amount} = {expected}; {verdict}{probe}")
+            continue
+        try:
+            lg, lb = int(live.Grade), int(live.GradeBaseValue)
+            stack = []
+            for m in live.GradeModifierStack:
+                try:
+                    stack.append(round(float(m.Value), 2))
+                except Exception:
+                    stack.append("?")
+        except Exception:
+            lg, lb, stack = -1, -1, []
+        verdict = "OK" if lg == expected else "MISMATCH"
+        if lg != expected:
+            bad += 1
+        lines.append(f"{leaf}{' [kill]' if kill else ''}: tree {tree} + mod {amount} = {expected}; live Grade {lg} (base {lb}, stack {stack}) -> {verdict}{probe}")
+    head = f"class-mod sweep ({_sweep_note}): {len(lines)} skill(s), {bad} problem(s)"
+    return head + chr(10) + chr(10).join(lines)
+
+
+def _struct_text(s, limit: int = 12) -> str:
+    """Field=value for a WrappedStruct (whatever fields it has)."""
+    parts = []
+    try:
+        for f in s._type._fields():
+            name = str(f.Name)
+            try:
+                v = getattr(s, name)
+            except Exception:
+                continue
+            try:
+                v = v.Name if hasattr(v, "Name") and not isinstance(v, (int, float, str, bool)) else v
+            except Exception:
+                pass
+            parts.append(f"{name}={v}")
+            if len(parts) >= limit:
+                break
+    except Exception as e:
+        return f"(unreadable: {e})"
+    return " ".join(parts)
+
+
+def tracked_report(pc: UObject) -> str:
+    """`doppelskill tracked`: the PRI's tracked-skill slots (what the HUD draws icons from) and every
+    live skill of ours with a tracked type."""
+    lines = []
+    try:
+        pri = pc.PlayerReplicationInfo
+        lines.append(f"NumTrackedSkillSlotsInUse={int(pri.NumTrackedSkillSlotsInUse)}")
+        for k, t in enumerate(pri.TrackedSkills):
+            lines.append(f"  slot {k}: {_struct_text(t)}")
+    except Exception as e:
+        lines.append(f"PRI tracked skills unreadable: {e}")
+    try:
+        for sk in pc.GetSkillManager().ActiveSkills:
+            try:
+                d = sk.Definition
+                if d is None or not d._path_name().startswith("Quince_Doppel_"):
+                    continue
+                tt = int(d.TrackedSkillType)
+                if tt == 0:
+                    continue
+                icon = d.SkillIcon
+                lines.append(f"  live {d.Name}: TrackedSkillType={tt} slot={int(d.TrackedSkillHUDSlot)} state={int(sk.SkillState)} "
+                             f"icon={icon._path_name() if icon is not None else None} frame={d.SkillIconTextureName}")
+            except Exception as e:
+                lines.append(f"  live ?: {e}")
+    except Exception as e:
+        lines.append(f"active skills unreadable: {e}")
+    return "tracked skills:" + chr(10) + chr(10).join(lines)
+
+
+COMSKILL_PROBES = ("GD_Quince_ClassMods.Misc.WeaponTotalAutomaticFiringTime",)
+_comskills_until = 0.0
+_comskills_next = 0.0
+_comskills_samples: list = []
+
+
+def comskills_start(seconds: float) -> str:
+    """`doppelskill comskills [s]`: for `s` seconds after the command, sample (10 Hz) the class-mod
+    skills that are live (GD_Quince_ClassMods.Skills.*), their state and applied modifier values, and
+    the firing-time attribute; a summary prints at the end. Close the console and fire."""
+    global _comskills_until, _comskills_next, _comskills_samples
+    _comskills_samples = []
+    _comskills_until = time.monotonic() + seconds
+    _comskills_next = 0.0
+    return f"sampling class-mod skills for {seconds:.0f} s -- close the console and fire"
+
+
+def _comskills_sample(pc: UObject) -> dict:
+    out = {}
+    try:
+        for sk in pc.GetSkillManager().ActiveSkills:
+            try:
+                d = sk.Definition
+                if d is None or not d._path_name().startswith("GD_Quince_ClassMods.Skills."):
+                    continue
+                vals = []
+                for eff in sk.SkillEffects:
+                    try:
+                        m = eff.Modifier
+                        vals.append(round(float(m.Value), 4) if m is not None else None)
+                    except Exception:
+                        vals.append("?")
+                out[d.Name] = (int(sk.SkillState), vals)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    for path in COMSKILL_PROBES:
+        v = attr_value(path, pc)
+        if v is None and pc.Pawn is not None:
+            v = attr_value(path, pc.Pawn.Weapon) if pc.Pawn.Weapon is not None else None
+        out[path.split(".")[-1]] = v
+    return out
+
+
+def _comskills_tick(now: float) -> None:
+    global _comskills_next, _comskills_until
+    if not _comskills_until:
+        return
+    if now >= _comskills_until:
+        _comskills_until = 0.0
+        pc = _pc()
+        names = sorted({k for s in _comskills_samples for k in s})
+        lines = [f"{len(_comskills_samples)} samples:"]
+        for k in names:
+            seen = [s[k] for s in _comskills_samples if k in s]
+            if seen and isinstance(seen[0], tuple):
+                states = sorted({v[0] for v in seen})
+                firsts, lasts = seen[0][1], seen[-1][1]
+                lo = [min((v[1][i] for v in seen if isinstance(v[1][i], (int, float))), default=None) for i in range(len(firsts))]
+                hi = [max((v[1][i] for v in seen if isinstance(v[1][i], (int, float))), default=None) for i in range(len(firsts))]
+                lines.append(f"  {k}: states {states}; effect values min {lo} max {hi}")
+            else:
+                nums = [v for v in seen if isinstance(v, (int, float))]
+                lines.append(f"  {k}: min {min(nums) if nums else None} max {max(nums) if nums else None} ({len(seen)} reads)")
+        if not names:
+            lines.append("  no class-mod skill live (GD_Quince_ClassMods.Skills.*) -- is a Legendary Doppelganger equipped?")
+        unrealsdk.logging.info(f"{TAG} class-mod skill sampler: " + chr(10).join(lines))
+        return
+    if now < _comskills_next:
+        return
+    _comskills_next = now + 0.1
+    pc = _pc()
+    if pc is not None:
+        _comskills_samples.append(_comskills_sample(pc))
+
+
+def _com_sweep_tick(now: float) -> None:
+    global _sweep_due
+    if not _sweep_due or now < _sweep_due:
+        return
+    _sweep_due = 0.0
+    pc = _pc()
+    if pc is None:
+        return
+    try:
+        unrealsdk.logging.info(f"{TAG} " + _com_sweep_report(pc, _sweep_only))
+    except Exception:
+        unrealsdk.logging.info(f"{TAG} class-mod sweep failed: " + traceback.format_exc())
+
+
+def class_mod_points(leaf: str, pc: UObject | None = None) -> int:
+    """Points a class mod adds to a skill (effective grade minus the tree's)."""
+    pc = pc or _pc()
+    d = skill_def(leaf)
+    if pc is None or d is None:
+        return 0
+    try:
+        g = pc.GetSkillGrade(Definition=d)
+        g = int((g[0] if isinstance(g, tuple) else g) or 0)
+    except Exception:
+        g = 0
+    return max(0, effective_grade(leaf, pc) - g)
 
 
 def active_skill(leaf: str, pc: UObject | None = None):
@@ -575,6 +906,8 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
             _log_once(f"instdata:fail:{label}", f"SetInstanceData({name}) on the {label} failed: " + traceback.format_exc().splitlines()[-1])
     if grade("YouHaveMyShield", pc) > 0:
         share_shield(pc, pawn)
+    else:
+        _fill_bonus_shield(pawn)
     if badass:
         arm_badass(pawn)
         try:                                     # TPS: the badass spawn branches trigger the Promote lines on Jack himself
@@ -789,6 +1122,18 @@ def _on_badass_blast(obj: UObject, args: WrappedStruct, ret, func: BoundFunction
         pass
 
 
+def _fill_bonus_shield(pawn: UObject) -> None:
+    """A team shield-capacity bonus (Legendary Protagonist) reaches the Digi-Jacks; without You Have
+    My Shield they own no shield, so the bonus alone showed as an empty bar (2026-09-15). Start them
+    with it full instead."""
+    try:
+        if pawn.GetMaxShieldStrength() > 0 and pawn.GetShieldStrength() <= 0:
+            pawn.FullyReplenishShields()
+            _log_once("shield:bonus", f"clone shield capacity from gear ({pawn.GetMaxShieldStrength():.0f}) filled at spawn")
+    except Exception:
+        _log_once("shield:bonusfail", "bonus shield fill failed: " + traceback.format_exc().splitlines()[-1])
+
+
 def share_shield(pc: UObject, pawn: UObject) -> None:
     """You Have My Shield: give the clone a copy of the player's equipped shield (TryToShareShields' recipe)."""
     try:
@@ -915,13 +1260,6 @@ def _kill_skill_tick(now: float) -> None:
     pc = _pc()
     if pc is None:
         return
-    if now >= _kill_skill_probe_at:
-        _kill_skill_probe_at = now + 1.0
-        try:
-            running = [k_ for k_ in KILL_SKILLS if active_skill(k_, pc) is not None]
-            unrealsdk.logging.info(f"{TAG} kill-skill timer {float(pc.KillSkillTimeRemaining):.2f} s, running {running}")
-        except Exception:
-            pass
     if now >= _kill_skills_until + 0.5:
         _kill_skills_until = 0.0
         try:
@@ -2061,34 +2399,33 @@ def _refresh_attributes(pc: UObject) -> None:
     pawn = pc.Pawn
     if pawn is None:
         return
-    if grade("CompanyMan", pc) > 0 and (_gear_dirty or now >= _gear_next_check):
+    if _gear_dirty or now >= _gear_next_check:
         _gear_dirty = False
         _gear_next_check = now + GEAR_REFRESH_SECONDS
-        n = hyperion_gear_count(pc)
-        if n != _gear_last:
-            _gear_last = n
-            if set_attr(ATT_HYPERION_PIECES, pawn, n):
-                unrealsdk.logging.info(f"{TAG} Company Man: {n} Hyperion piece(s) equipped")
-    if grade("TaxationofTradeRoutes", pc) > 0 and now >= _ammo_next_check:
+        if grade("CompanyMan", pc) > 0:          # the grade read is the expensive part: only when a refresh is due
+            n = hyperion_gear_count(pc)
+            if n != _gear_last:
+                _gear_last = n
+                if set_attr(ATT_HYPERION_PIECES, pawn, n):
+                    unrealsdk.logging.info(f"{TAG} Company Man: {n} Hyperion piece(s) equipped")
+    if now >= _ammo_next_check:
         _ammo_next_check = now + AMMO_REFRESH_SECONDS
-        f = ammo_fullness(pc)
-        if abs(f - _ammo_last) > 0.01:
-            _ammo_last = f
-            set_attr(ATT_AMMO_FULLNESS, pawn, f)
+        if grade("TaxationofTradeRoutes", pc) > 0:
+            f = ammo_fullness(pc)
+            if abs(f - _ammo_last) > 0.01:
+                _ammo_last = f
+                set_attr(ATT_AMMO_FULLNESS, pawn, f)
 
 
 # --- hooks -----------------------------------------------------------------------------------------------------------------
-@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
-def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> None:
+    """From playertick (was its own POST PlayerTick hook)."""
     global _last_dt
-    try:
-        dt = float(args.DeltaTime)
-        if 0.0 < dt < 0.5:
-            _last_dt = dt
-    except Exception:
-        pass
-    if not _ours(obj):
+    if 0.0 < dt < 0.5:
+        _last_dt = dt
+    if not ours:
         return
+    t = time.perf_counter()
     global _health_snapshot_due
     if _health_snapshot_due and time.monotonic() >= _health_snapshot_due:
         _health_snapshot_due = 0.0
@@ -2097,17 +2434,27 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         _refresh_attributes(obj)
     except Exception:
         _log_once("tick", "attribute refresh failed: " + traceback.format_exc().splitlines()[-1])
+    t = perf.section("skills.tick refresh_attributes", t)
     _delegation_tick(time.monotonic())
+    t = perf.section("skills.tick delegation", t)
     _merger_tick(time.monotonic())
+    t = perf.section("skills.tick merger", t)
     _kill_skill_tick(time.monotonic())
+    _com_sweep_tick(time.monotonic())
+    _comskills_tick(time.monotonic())
     _revive_module_restore_tick(obj)
+    t = perf.section("skills.tick killskill+sweep+revive", t)
     try:
         _omm_tick(obj)
+        t = perf.section("skills.tick omm", t)
         _projectile_tracker_tick()
+        t = perf.section("skills.tick projectile_tracker", t)
         _laser_surplus_census()
+        t = perf.section("skills.tick laser_surplus_census", t)
         _disillusion_tick(obj)
         _screen_fx_bar_tick(obj)
         _skill_key_hold_tick(obj)
+        t = perf.section("skills.tick disillusion+fxbar+keyhold", t)
         if not _ls_fixed:                    # the once-per-session package fix-ups (laser, Integrity burst) from the first tick, not the first throw
             _laser_surplus_fixups()
     except Exception:
@@ -2250,7 +2597,7 @@ def tree_report(pc: UObject) -> str:
         except Exception:
             raw = ["<Branches unreadable: " + traceback.format_exc().splitlines()[-1] + ">"]
         parts.append(f"raw states={raw}")
-        parts.append(f"grades: PromotetheRanks={grade('PromotetheRanks', pc)} Bolster={grade('Bolster', pc)} Potential={grade('Potential', pc)}")
+        parts.append(f"grades: PromotetheRanks={grade('PromotetheRanks', pc)} Bolster={grade('Bolster', pc)} (class mod +{class_mod_points('Bolster', pc)}) Potential={grade('Potential', pc)}")
         parts.append(f"unspent={pc.PlayerReplicationInfo.GeneralSkillPoints}")
     except Exception:
         parts.append("report failed: " + traceback.format_exc().splitlines()[-1])
@@ -2483,6 +2830,7 @@ INTEGRITY_CONDITIONALS = {
     "Quince_Doppel_GreaterGood.Skills.Integrity.BehaviorProviderDefinition_0.Behavior_Conditional_266",
     "Quince_Doppel_GreaterGood.Skills.Integrity.BehaviorProviderDefinition_0.Behavior_Conditional_267",
 }
+INTEGRITY_CONDITIONAL_NAMES = {p.split(".")[-1] for p in INTEGRITY_CONDITIONALS}
 INTEGRITY_HEALTH_FRACTION = 0.4
 INTEGRITY_MERGE_NUMBERS = False          # TPS shows the bonus as its own damage number (checked in TPS 2026-09-15); the merge stays available
 INTEGRITY_DAMAGE_PER_LEVEL = 0.08        # Att_Integrity_DamagePerLevel
@@ -2584,6 +2932,8 @@ def _on_integrity_conditional(obj: UObject, args: WrappedStruct, ret, func: Boun
     kernel when the enemy is low; the script is blocked either way."""
     global _integrity_logged
     try:
+        if obj.Name not in INTEGRITY_CONDITIONAL_NAMES:      # every AI graph's conditionals land here: the cheap test first
+            return None
         if obj._path_name().replace(":", ".") not in INTEGRITY_CONDITIONALS:      # _path_name writes Outer:Sub.Sub
             return None
         ctx = args.ContextObject
@@ -3369,6 +3719,7 @@ def _on_my_mark(pc: UObject, force: bool = False) -> str:
 # --- Inspire diagnostic --------------------------------------------------------------------------
 _inspire_logged = 0
 _dialog_probe: dict = {}
+DIALOG_PROBE = False      # the four dialog hooks below fire for every NPC line in the world (performance pass 2026-09-15)
 
 
 def _dialog_probe_log(name: str, obj, args, extra: str = "") -> None:
@@ -3504,8 +3855,9 @@ def _on_dialog_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction
     the sound for the local player here. (The screen particle needs its TPS materials re-shadered.)"""
     global _inspire_logged
     try:
-        outer = obj.Outer._path_name()
-        if "Inspire" not in outer:
+        bpd = obj.Outer
+        skill = bpd.Outer if bpd is not None else None
+        if skill is None or skill.Name != "Inspire":
             return
         tag = obj.EventTag
         name = tag.Name if tag is not None else ""
@@ -3523,9 +3875,16 @@ def _on_dialog_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction
         pass
 
 
+_disillusion_next = 0.0
+
+
 def _disillusion_tick(pc: UObject) -> None:
     """Going down with Inspire: a coin flip on the disappointment line + sound."""
-    global _disillusion_was_injured, _disillusion_logged
+    global _disillusion_was_injured, _disillusion_logged, _disillusion_next
+    now = time.monotonic()
+    if now < _disillusion_next:          # 10 Hz: two reads a frame for a state that changes once a fight
+        return
+    _disillusion_next = now + 0.1
     pawn = pc.Pawn
     if pawn is None:
         return
@@ -3622,7 +3981,7 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
         _log_once("ffyl:cast", "Potential FFYL cast failed: " + traceback.format_exc().splitlines()[-1])
 
 
-ALL_HOOKS = (_on_tick, _on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act)
+ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event) + ((_on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act) if DIALOG_PROBE else ())
 
 
 # --- console -----------------------------------------------------------------------------------------------------------------
@@ -3636,6 +3995,12 @@ def _command(line: str, cmd_len: int) -> None:
             out(f"{TAG} doppelskill grade <leaf> | attr <path> | set <path> <value> | fire <leaf> <event> | active | gear | respec | tree | starttime")
         elif parts[0] == "grade":
             out(f"{TAG} {parts[1]}: grade {grade(parts[1], pc)}")
+        elif parts[0] == "comsweep":
+            out(f"{TAG} " + com_sweep(pc, parts[1] if len(parts) > 1 else None))
+        elif parts[0] == "tracked":
+            out(f"{TAG} " + tracked_report(pc))
+        elif parts[0] == "comskills":
+            out(f"{TAG} " + comskills_start(float(parts[1]) if len(parts) > 1 else 6.0))
         elif parts[0] == "attr":
             out(f"{TAG} {parts[1]} = {attr_value(parts[1], pc)} (pc) / {attr_value(parts[1], pc.Pawn)} (pawn)")
         elif parts[0] == "set":

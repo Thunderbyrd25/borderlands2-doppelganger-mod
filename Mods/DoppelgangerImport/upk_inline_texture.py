@@ -123,8 +123,10 @@ def main(path, tex_path, png, fix, repaint=False):
         level = img.resize((m["sx"], m["sy"]), Image.LANCZOS) if img.size != (m["sx"], m["sy"]) else img
         data = encode_level(level, dxt)
         expect = max(1, m["sx"] // 4) * max(1, m["sy"] // 4) * (8 if dxt == "DXT1" else 16)
-        assert len(data) == expect == m["elems"], (len(data), expect, m["elems"])
-        m.update({"flags": 0, "sod": len(data), "payload": data})
+        # a streamed mip the source never shipped (SavedElementCount 0: TPS cooked the top mips of
+        # HJBDClassMod_Nrm away) is filled from the PNG like any other
+        assert len(data) == expect and m["elems"] in (0, expect), (len(data), expect, m["elems"])
+        m.update({"flags": 0, "sod": len(data), "elems": len(data), "payload": data})
         print(f"   {m['sx']}x{m['sy']}: {was} -> re-encoded {dxt} inline ({len(data)} B)")
 
     # rebuild at EOF

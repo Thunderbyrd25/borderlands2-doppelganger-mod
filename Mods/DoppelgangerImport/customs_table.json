@@ -1,0 +1,1163 @@
+{
+ "Head_Jack001": {
+  "leaf": "Head_Jack001",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack001",
+  "data": "Jack001",
+  "name": "Jacked Up",
+  "index": 900,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack001"
+ },
+ "Skin_BanditA": {
+  "leaf": "Skin_BanditA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BanditA",
+  "data": "BanditA",
+  "name": "Scav Rustbukkit",
+  "index": 921,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BanditA"
+ },
+ "Skin_DahlA": {
+  "leaf": "Skin_DahlA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_DahlA",
+  "data": "DahlA",
+  "name": "Dahl Fatigues",
+  "index": 942,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_DahlA"
+ },
+ "Skin_BL1": {
+  "leaf": "Skin_BL1",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BL1",
+  "data": "BL1",
+  "name": "Vault Hunter Prime",
+  "index": 920,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BL1"
+ },
+ "Head_Jack002": {
+  "leaf": "Head_Jack002",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack002",
+  "data": "Jack002",
+  "name": "And Jill",
+  "index": 901,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack002"
+ },
+ "Head_Jack003": {
+  "leaf": "Head_Jack003",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack003",
+  "data": "Jack003",
+  "name": "One-Eyed",
+  "index": 902,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack003"
+ },
+ "Head_Jack004": {
+  "leaf": "Head_Jack004",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack004",
+  "data": "Jack004",
+  "name": "And Broke His Crown",
+  "index": 903,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack004"
+ },
+ "Head_Jack005": {
+  "leaf": "Head_Jack005",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack005",
+  "data": "Jack005",
+  "name": "Frost",
+  "index": 904,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack005"
+ },
+ "Head_Jack006": {
+  "leaf": "Head_Jack006",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack006",
+  "data": "Jack006",
+  "name": "Hit the Road",
+  "index": 905,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack006"
+ },
+ "Head_Jack007": {
+  "leaf": "Head_Jack007",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack007",
+  "data": "Jack007",
+  "name": "A Dull Boy",
+  "index": 906,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack007"
+ },
+ "Head_Jack008": {
+  "leaf": "Head_Jack008",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack008",
+  "data": "Jack008",
+  "name": "Could Eat No Fat",
+  "index": 907,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack008"
+ },
+ "Head_Jack009": {
+  "leaf": "Head_Jack009",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack009",
+  "data": "Jack009",
+  "name": "Handsome",
+  "index": 908,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack009"
+ },
+ "Head_Jack011": {
+  "leaf": "Head_Jack011",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack011",
+  "data": "Jack011",
+  "name": "Of All Trades",
+  "index": 909,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack011"
+ },
+ "Head_Jack012": {
+  "leaf": "Head_Jack012",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Jack012",
+  "data": "Jack012",
+  "name": "The Ripper",
+  "index": 910,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Jack012"
+ },
+ "Skin_BlueF": {
+  "leaf": "Skin_BlueF",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BlueF",
+  "data": "BlueF",
+  "name": "Bloo Bloo",
+  "index": 930,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BlueF"
+ },
+ "Skin_BanditB": {
+  "leaf": "Skin_BanditB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BanditB",
+  "data": "BanditB",
+  "name": "Scav Oxidyze",
+  "index": 922,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BanditB"
+ },
+ "Skin_BanditC": {
+  "leaf": "Skin_BanditC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BanditC",
+  "data": "BanditC",
+  "name": "Scav Skorch",
+  "index": 923,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BanditC"
+ },
+ "Skin_BlackA": {
+  "leaf": "Skin_BlackA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BlackA",
+  "data": "BlackA",
+  "name": "Dark Machinations",
+  "index": 924,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BlackA"
+ },
+ "Skin_BlueA": {
+  "leaf": "Skin_BlueA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BlueA",
+  "data": "BlueA",
+  "name": "True Blue",
+  "index": 925,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BlueA"
+ },
+ "Skin_BlueB": {
+  "leaf": "Skin_BlueB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BlueB",
+  "data": "BlueB",
+  "name": "Blueglass",
+  "index": 926,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BlueB"
+ },
+ "Skin_BlueC": {
+  "leaf": "Skin_BlueC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BlueC",
+  "data": "BlueC",
+  "name": "Blue in the Face",
+  "index": 927,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BlueC"
+ },
+ "Skin_BlueD": {
+  "leaf": "Skin_BlueD",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BlueD",
+  "data": "BlueD",
+  "name": "The Pale",
+  "index": 928,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BlueD"
+ },
+ "Skin_BlueE": {
+  "leaf": "Skin_BlueE",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BlueE",
+  "data": "BlueE",
+  "name": "The Bold",
+  "index": 929,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BlueE"
+ },
+ "Skin_BlueG": {
+  "leaf": "Skin_BlueG",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BlueG",
+  "data": "BlueG",
+  "name": "Blutarch",
+  "index": 931,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BlueG"
+ },
+ "Skin_BlueH": {
+  "leaf": "Skin_BlueH",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BlueH",
+  "data": "BlueH",
+  "name": "Cool as Jack",
+  "index": 932,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BlueH"
+ },
+ "Skin_Cricket": {
+  "leaf": "Skin_Cricket",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Cricket",
+  "data": "Cricket",
+  "name": "Snick-It Whites",
+  "index": 933,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Cricket"
+ },
+ "Skin_CyanA": {
+  "leaf": "Skin_CyanA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_CyanA",
+  "data": "CyanA",
+  "name": "Aquatic Adventures",
+  "index": 934,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_CyanA"
+ },
+ "Skin_CyanB": {
+  "leaf": "Skin_CyanB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_CyanB",
+  "data": "CyanB",
+  "name": "Leader of Men",
+  "index": 935,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_CyanB"
+ },
+ "Skin_CyanC": {
+  "leaf": "Skin_CyanC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_CyanC",
+  "data": "CyanC",
+  "name": "Cyan Ya Dig It",
+  "index": 936,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_CyanC"
+ },
+ "Skin_CyanD": {
+  "leaf": "Skin_CyanD",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_CyanD",
+  "data": "CyanD",
+  "name": "Jack-Ice",
+  "index": 937,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_CyanD"
+ },
+ "Skin_CyanE": {
+  "leaf": "Skin_CyanE",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_CyanE",
+  "data": "CyanE",
+  "name": "Icebreaker",
+  "index": 938,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_CyanE"
+ },
+ "Skin_CyanF": {
+  "leaf": "Skin_CyanF",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_CyanF",
+  "data": "CyanF",
+  "name": "Blue Green and Mean",
+  "index": 939,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_CyanF"
+ },
+ "Skin_CyanG": {
+  "leaf": "Skin_CyanG",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_CyanG",
+  "data": "CyanG",
+  "name": "I Cyan't Believe It",
+  "index": 940,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_CyanG"
+ },
+ "Skin_CyanH": {
+  "leaf": "Skin_CyanH",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_CyanH",
+  "data": "CyanH",
+  "name": "Moonbound",
+  "index": 941,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_CyanH"
+ },
+ "Skin_DahlB": {
+  "leaf": "Skin_DahlB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_DahlB",
+  "data": "DahlB",
+  "name": "Dahl NCO",
+  "index": 943,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_DahlB"
+ },
+ "Skin_DahlC": {
+  "leaf": "Skin_DahlC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_DahlC",
+  "data": "DahlC",
+  "name": "Dahl Stencil",
+  "index": 944,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_DahlC"
+ },
+ "Skin_DigitalEd": {
+  "leaf": "Skin_DigitalEd",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_DigitalEd",
+  "data": "DigitalEd",
+  "name": "Vault Hunter Resplendent",
+  "index": 945,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_DigitalEd"
+ },
+ "Skin_Gearbox": {
+  "leaf": "Skin_Gearbox",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Gearbox",
+  "data": "Gearbox",
+  "name": "Gearbox",
+  "index": 946,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Gearbox"
+ },
+ "Skin_GrayA": {
+  "leaf": "Skin_GrayA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_GrayA",
+  "data": "GrayA",
+  "name": "Smoke You",
+  "index": 947,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_GrayA"
+ },
+ "Skin_GreenA": {
+  "leaf": "Skin_GreenA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_GreenA",
+  "data": "GreenA",
+  "name": "Envious",
+  "index": 948,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_GreenA"
+ },
+ "Skin_GreenB": {
+  "leaf": "Skin_GreenB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_GreenB",
+  "data": "GreenB",
+  "name": "Inexperienced",
+  "index": 949,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_GreenB"
+ },
+ "Skin_GreenC": {
+  "leaf": "Skin_GreenC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_GreenC",
+  "data": "GreenC",
+  "name": "The Monster",
+  "index": 950,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_GreenC"
+ },
+ "Skin_GreenD": {
+  "leaf": "Skin_GreenD",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_GreenD",
+  "data": "GreenD",
+  "name": "Snake",
+  "index": 951,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_GreenD"
+ },
+ "Skin_GreenE": {
+  "leaf": "Skin_GreenE",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_GreenE",
+  "data": "GreenE",
+  "name": "Green-Eyed Jack",
+  "index": 952,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_GreenE"
+ },
+ "Skin_GreenF": {
+  "leaf": "Skin_GreenF",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_GreenF",
+  "data": "GreenF",
+  "name": "Vermillionaire",
+  "index": 953,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_GreenF"
+ },
+ "Skin_GreenG": {
+  "leaf": "Skin_GreenG",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_GreenG",
+  "data": "GreenG",
+  "name": "Grassbelly",
+  "index": 954,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_GreenG"
+ },
+ "Skin_GreenH": {
+  "leaf": "Skin_GreenH",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_GreenH",
+  "data": "GreenH",
+  "name": "Reptillian",
+  "index": 955,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_GreenH"
+ },
+ "Skin_HyperionA": {
+  "leaf": "Skin_HyperionA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_HyperionA",
+  "data": "HyperionA",
+  "name": "Hyperion Boldness",
+  "index": 956,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_HyperionA"
+ },
+ "Skin_HyperionB": {
+  "leaf": "Skin_HyperionB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_HyperionB",
+  "data": "HyperionB",
+  "name": "Hyperion Courage",
+  "index": 957,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_HyperionB"
+ },
+ "Skin_HyperionC": {
+  "leaf": "Skin_HyperionC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_HyperionC",
+  "data": "HyperionC",
+  "name": "Hyperion Defender",
+  "index": 958,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_HyperionC"
+ },
+ "Skin_JakobsA": {
+  "leaf": "Skin_JakobsA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_JakobsA",
+  "data": "JakobsA",
+  "name": "Jakobs Values",
+  "index": 959,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_JakobsA"
+ },
+ "Skin_JakobsB": {
+  "leaf": "Skin_JakobsB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_JakobsB",
+  "data": "JakobsB",
+  "name": "Jakobs Ideals",
+  "index": 960,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_JakobsB"
+ },
+ "Skin_JakobsC": {
+  "leaf": "Skin_JakobsC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_JakobsC",
+  "data": "JakobsC",
+  "name": "Jakobs Quality",
+  "index": 961,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_JakobsC"
+ },
+ "Skin_MaliwanA": {
+  "leaf": "Skin_MaliwanA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_MaliwanA",
+  "data": "MaliwanA",
+  "name": "Spirit by Maliwan",
+  "index": 962,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_MaliwanA"
+ },
+ "Skin_MaliwanB": {
+  "leaf": "Skin_MaliwanB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_MaliwanB",
+  "data": "MaliwanB",
+  "name": "Sophistication by Maliwan",
+  "index": 963,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_MaliwanB"
+ },
+ "Skin_MaliwanC": {
+  "leaf": "Skin_MaliwanC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_MaliwanC",
+  "data": "MaliwanC",
+  "name": "Solace by Maliwan",
+  "index": 964,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_MaliwanC"
+ },
+ "Skin_OrangeA": {
+  "leaf": "Skin_OrangeA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_OrangeA",
+  "data": "OrangeA",
+  "name": "Red Yellow Dead Fellow",
+  "index": 965,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_OrangeA"
+ },
+ "Skin_OrangeB": {
+  "leaf": "Skin_OrangeB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_OrangeB",
+  "data": "OrangeB",
+  "name": "Vitamin Kill",
+  "index": 966,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_OrangeB"
+ },
+ "Skin_OrangeC": {
+  "leaf": "Skin_OrangeC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_OrangeC",
+  "data": "OrangeC",
+  "name": "Juicy",
+  "index": 967,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_OrangeC"
+ },
+ "Skin_OrangeD": {
+  "leaf": "Skin_OrangeD",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_OrangeD",
+  "data": "OrangeD",
+  "name": "Peel the Flesh",
+  "index": 968,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_OrangeD"
+ },
+ "Skin_OrangeE": {
+  "leaf": "Skin_OrangeE",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_OrangeE",
+  "data": "OrangeE",
+  "name": "Burst",
+  "index": 969,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_OrangeE"
+ },
+ "Skin_OrangeF": {
+  "leaf": "Skin_OrangeF",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_OrangeF",
+  "data": "OrangeF",
+  "name": "Tan Jack",
+  "index": 970,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_OrangeF"
+ },
+ "Skin_OrangeG": {
+  "leaf": "Skin_OrangeG",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_OrangeG",
+  "data": "OrangeG",
+  "name": "Scurvy Slayer",
+  "index": 971,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_OrangeG"
+ },
+ "Skin_OrangeH": {
+  "leaf": "Skin_OrangeH",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_OrangeH",
+  "data": "OrangeH",
+  "name": "Sunblasted",
+  "index": 972,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_OrangeH"
+ },
+ "Skin_PinkA": {
+  "leaf": "Skin_PinkA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_PinkA",
+  "data": "PinkA",
+  "name": "Neon Badass",
+  "index": 973,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_PinkA"
+ },
+ "Skin_PinkB": {
+  "leaf": "Skin_PinkB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_PinkB",
+  "data": "PinkB",
+  "name": "Pretty as a Picture",
+  "index": 974,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_PinkB"
+ },
+ "Skin_PinkC": {
+  "leaf": "Skin_PinkC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_PinkC",
+  "data": "PinkC",
+  "name": "Flushed With Cash",
+  "index": 975,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_PinkC"
+ },
+ "Skin_PinkD": {
+  "leaf": "Skin_PinkD",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_PinkD",
+  "data": "PinkD",
+  "name": "Loud Bright and Deadly",
+  "index": 976,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_PinkD"
+ },
+ "Skin_PurpleA": {
+  "leaf": "Skin_PurpleA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_PurpleA",
+  "data": "PurpleA",
+  "name": "Royalty",
+  "index": 977,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_PurpleA"
+ },
+ "Skin_PurpleB": {
+  "leaf": "Skin_PurpleB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_PurpleB",
+  "data": "PurpleB",
+  "name": "King Jack",
+  "index": 978,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_PurpleB"
+ },
+ "Skin_PurpleC": {
+  "leaf": "Skin_PurpleC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_PurpleC",
+  "data": "PurpleC",
+  "name": "Violet and Violent",
+  "index": 979,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_PurpleC"
+ },
+ "Skin_PurpleD": {
+  "leaf": "Skin_PurpleD",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_PurpleD",
+  "data": "PurpleD",
+  "name": "Purple Darkness",
+  "index": 980,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_PurpleD"
+ },
+ "Skin_RedA": {
+  "leaf": "Skin_RedA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_RedA",
+  "data": "RedA",
+  "name": "Blood Moon",
+  "index": 981,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_RedA"
+ },
+ "Skin_RedB": {
+  "leaf": "Skin_RedB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_RedB",
+  "data": "RedB",
+  "name": "Red Eye",
+  "index": 982,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_RedB"
+ },
+ "Skin_RedC": {
+  "leaf": "Skin_RedC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_RedC",
+  "data": "RedC",
+  "name": "Blood on the Lapel",
+  "index": 983,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_RedC"
+ },
+ "Skin_RedD": {
+  "leaf": "Skin_RedD",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_RedD",
+  "data": "RedD",
+  "name": "Donor",
+  "index": 984,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_RedD"
+ },
+ "Skin_RedE": {
+  "leaf": "Skin_RedE",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_RedE",
+  "data": "RedE",
+  "name": "Blood Money",
+  "index": 985,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_RedE"
+ },
+ "Skin_RedF": {
+  "leaf": "Skin_RedF",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_RedF",
+  "data": "RedF",
+  "name": "Scarlet Studies",
+  "index": 986,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_RedF"
+ },
+ "Skin_RedG": {
+  "leaf": "Skin_RedG",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_RedG",
+  "data": "RedG",
+  "name": "Send Jack Right Over",
+  "index": 987,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_RedG"
+ },
+ "Skin_RedH": {
+  "leaf": "Skin_RedH",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_RedH",
+  "data": "RedH",
+  "name": "Blush",
+  "index": 988,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_RedH"
+ },
+ "Skin_TedioreA": {
+  "leaf": "Skin_TedioreA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_TedioreA",
+  "data": "TedioreA",
+  "name": "Tediore Economical",
+  "index": 989,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_TedioreA"
+ },
+ "Skin_TedioreB": {
+  "leaf": "Skin_TedioreB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_TedioreB",
+  "data": "TedioreB",
+  "name": "Tediore After Market",
+  "index": 990,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_TedioreB"
+ },
+ "Skin_TedioreC": {
+  "leaf": "Skin_TedioreC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_TedioreC",
+  "data": "TedioreC",
+  "name": "Tediore Top Shelf",
+  "index": 991,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_TedioreC"
+ },
+ "Skin_TorgueA": {
+  "leaf": "Skin_TorgueA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_TorgueA",
+  "data": "TorgueA",
+  "name": "Torgue Nitrous",
+  "index": 992,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_TorgueA"
+ },
+ "Skin_TorgueB": {
+  "leaf": "Skin_TorgueB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_TorgueB",
+  "data": "TorgueB",
+  "name": "Torgue Blast Point",
+  "index": 993,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_TorgueB"
+ },
+ "Skin_TorgueC": {
+  "leaf": "Skin_TorgueC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_TorgueC",
+  "data": "TorgueC",
+  "name": "Torgue Shock Front",
+  "index": 994,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_TorgueC"
+ },
+ "Skin_VladofA": {
+  "leaf": "Skin_VladofA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_VladofA",
+  "data": "VladofA",
+  "name": "Vladof Worker",
+  "index": 995,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_VladofA"
+ },
+ "Skin_VladofB": {
+  "leaf": "Skin_VladofB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_VladofB",
+  "data": "VladofB",
+  "name": "Vladof Hammer",
+  "index": 996,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_VladofB"
+ },
+ "Skin_VladofC": {
+  "leaf": "Skin_VladofC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_VladofC",
+  "data": "VladofC",
+  "name": "Vladof Comradeship",
+  "index": 997,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_VladofC"
+ },
+ "Skin_WhiteA": {
+  "leaf": "Skin_WhiteA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_WhiteA",
+  "data": "WhiteA",
+  "name": "Pale Shooter",
+  "index": 998,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_WhiteA"
+ },
+ "Skin_YellowA": {
+  "leaf": "Skin_YellowA",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_YellowA",
+  "data": "YellowA",
+  "name": "It POPS Better",
+  "index": 999,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_YellowA"
+ },
+ "Skin_YellowB": {
+  "leaf": "Skin_YellowB",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_YellowB",
+  "data": "YellowB",
+  "name": "Coward in the Making",
+  "index": 1000,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_YellowB"
+ },
+ "Skin_YellowC": {
+  "leaf": "Skin_YellowC",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_YellowC",
+  "data": "YellowC",
+  "name": "Buzz Buzz",
+  "index": 1001,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_YellowC"
+ },
+ "Skin_YellowD": {
+  "leaf": "Skin_YellowD",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_YellowD",
+  "data": "YellowD",
+  "name": "Yell It Out",
+  "index": 1002,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_YellowD"
+ },
+ "Skin_YellowE": {
+  "leaf": "Skin_YellowE",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_YellowE",
+  "data": "YellowE",
+  "name": "Yellowheart",
+  "index": 1003,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_YellowE"
+ },
+ "Skin_YellowF": {
+  "leaf": "Skin_YellowF",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_YellowF",
+  "data": "YellowF",
+  "name": "Yellowjack",
+  "index": 1004,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_YellowF"
+ },
+ "Skin_YellowG": {
+  "leaf": "Skin_YellowG",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_YellowG",
+  "data": "YellowG",
+  "name": "Nausea",
+  "index": 1005,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_YellowG"
+ },
+ "Skin_YellowH": {
+  "leaf": "Skin_YellowH",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_YellowH",
+  "data": "YellowH",
+  "name": "Light in the Dark",
+  "index": 1006,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_YellowH"
+ },
+ "Head_JackPet": {
+  "leaf": "Head_JackPet",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_JackPet",
+  "data": "JackPet",
+  "name": "Guardian Plastic Surgery",
+  "index": 911,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_JackPet"
+ },
+ "Head_Ma_Jack01": {
+  "leaf": "Head_Ma_Jack01",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Ma_Jack01",
+  "data": "Ma_Jack01",
+  "name": "Beardy Double",
+  "index": 912,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Ma_Jack01"
+ },
+ "Head_Ma_Jack02": {
+  "leaf": "Head_Ma_Jack02",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Ma_Jack02",
+  "data": "Ma_Jack02",
+  "name": "Troll Face",
+  "index": 913,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Ma_Jack02"
+ },
+ "Head_Ma_Jack03": {
+  "leaf": "Head_Ma_Jack03",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Ma_Jack03",
+  "data": "Ma_Jack03",
+  "name": "Mask of the Trickster",
+  "index": 914,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Ma_Jack03"
+ },
+ "Head_Ma_Jack04": {
+  "leaf": "Head_Ma_Jack04",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Ma_Jack04",
+  "data": "Ma_Jack04",
+  "name": "Rhys's Rage",
+  "index": 915,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Ma_Jack04"
+ },
+ "Head_Ma_Jack07": {
+  "leaf": "Head_Ma_Jack07",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Ma_Jack07",
+  "data": "Ma_Jack07",
+  "name": "Second Helpings",
+  "index": 916,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Ma_Jack07"
+ },
+ "Head_Ma_Jack08": {
+  "leaf": "Head_Ma_Jack08",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Ma_Jack08",
+  "data": "Ma_Jack08",
+  "name": "Jack Frost",
+  "index": 917,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Ma_Jack08"
+ },
+ "Skin_JackPet": {
+  "leaf": "Skin_JackPet",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_JackPet",
+  "data": "JackPet",
+  "name": "Eridian Loaned",
+  "index": 1007,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_JackPet"
+ },
+ "Skin_BHarvest": {
+  "leaf": "Skin_BHarvest",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_BHarvest",
+  "data": "BHarvest",
+  "name": "Trick or Cry",
+  "index": 1008,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_BHarvest"
+ },
+ "Skin_MercDay": {
+  "leaf": "Skin_MercDay",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_MercDay",
+  "data": "MercDay",
+  "name": "The Spirit of Regret",
+  "index": 1009,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_MercDay"
+ },
+ "Skin_MfrUnity": {
+  "leaf": "Skin_MfrUnity",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_MfrUnity",
+  "data": "MfrUnity",
+  "name": "Don't Trust Manufacturers",
+  "index": 1010,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_MfrUnity"
+ },
+ "Skin_Pcorn": {
+  "leaf": "Skin_Pcorn",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Pcorn",
+  "data": "Pcorn",
+  "name": "Regretful in Pink",
+  "index": 1011,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Pcorn"
+ },
+ "Skin_Ma_Jack04": {
+  "leaf": "Skin_Ma_Jack04",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack04",
+  "data": "Ma_Jack04",
+  "name": "Show and Tale",
+  "index": 1012,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack04"
+ },
+ "Skin_Ma_Jack05": {
+  "leaf": "Skin_Ma_Jack05",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack05",
+  "data": "Ma_Jack05",
+  "name": "Contradistinction",
+  "index": 1013,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack05"
+ },
+ "Skin_Ma_Jack06": {
+  "leaf": "Skin_Ma_Jack06",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack06",
+  "data": "Ma_Jack06",
+  "name": "Pleasin' Green",
+  "index": 1014,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack06"
+ },
+ "Skin_Ma_Jack07": {
+  "leaf": "Skin_Ma_Jack07",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack07",
+  "data": "Ma_Jack07",
+  "name": "Smooth CEO",
+  "index": 1015,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack07"
+ },
+ "Skin_Ma_Jack08": {
+  "leaf": "Skin_Ma_Jack08",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack08",
+  "data": "Ma_Jack08",
+  "name": "Your Royalness",
+  "index": 1016,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack08"
+ },
+ "Skin_Ma_Jack09": {
+  "leaf": "Skin_Ma_Jack09",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack09",
+  "data": "Ma_Jack09",
+  "name": "Workin' Duds",
+  "index": 1017,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack09"
+ },
+ "Skin_Ma_Jack10": {
+  "leaf": "Skin_Ma_Jack10",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack10",
+  "data": "Ma_Jack10",
+  "name": "Privilege in Check",
+  "index": 1018,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack10"
+ },
+ "Skin_Ma_Jack11": {
+  "leaf": "Skin_Ma_Jack11",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack11",
+  "data": "Ma_Jack11",
+  "name": "Flowers for the Widows",
+  "index": 1019,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack11"
+ },
+ "Skin_Ma_Jack12": {
+  "leaf": "Skin_Ma_Jack12",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack12",
+  "data": "Ma_Jack12",
+  "name": "Dirk Claymore",
+  "index": 1020,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack12"
+ },
+ "Skin_Ma_Jack13": {
+  "leaf": "Skin_Ma_Jack13",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack13",
+  "data": "Ma_Jack13",
+  "name": "It's Party Time!",
+  "index": 1021,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack13"
+ },
+ "Skin_Ma_Jack15": {
+  "leaf": "Skin_Ma_Jack15",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack15",
+  "data": "Ma_Jack15",
+  "name": "Narcissus",
+  "index": 1022,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack15"
+ },
+ "Skin_Ma_Jack16": {
+  "leaf": "Skin_Ma_Jack16",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack16",
+  "data": "Ma_Jack16",
+  "name": "Dopplechaun",
+  "index": 1023,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack16"
+ },
+ "Skin_Ma_Jack17": {
+  "leaf": "Skin_Ma_Jack17",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack17",
+  "data": "Ma_Jack17",
+  "name": "Never Say Dye",
+  "index": 1024,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack17"
+ },
+ "Skin_Ma_Jack18": {
+  "leaf": "Skin_Ma_Jack18",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack18",
+  "data": "Ma_Jack18",
+  "name": "Double Stuffed",
+  "index": 1025,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack18"
+ },
+ "Skin_Ma_Jack19": {
+  "leaf": "Skin_Ma_Jack19",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack19",
+  "data": "Ma_Jack19",
+  "name": "Rantaclaus",
+  "index": 1026,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack19"
+ },
+ "Skin_Ma_Jack20": {
+  "leaf": "Skin_Ma_Jack20",
+  "kind": "skin",
+  "package": "CD_Doppelganger_Skin_Ma_Jack20",
+  "data": "Ma_Jack20",
+  "name": "Dia de El Jacko",
+  "index": 1027,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Skin_Ma_Jack20"
+ },
+ "Head_Pumpkin": {
+  "leaf": "Head_Pumpkin",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Pumpkin",
+  "data": "Pumpkin",
+  "name": "O'-Lantern",
+  "index": 918,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Pumpkin"
+ },
+ "Head_Crustacean": {
+  "leaf": "Head_Crustacean",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_Crustacean",
+  "data": "SoldierE",
+  "name": "Crustacean",
+  "index": 919,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Crustacean"
+ },
+ "Head_HeadOfHyperion": {
+  "leaf": "Head_HeadOfHyperion",
+  "kind": "head",
+  "package": "CD_Doppelganger_Head_HeadOfHyperion",
+  "data": "SoldHP01b",
+  "name": "Head of Hyperion",
+  "index": 920,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_HeadOfHyperion"
+ }
+}

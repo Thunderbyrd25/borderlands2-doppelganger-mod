@@ -21,6 +21,12 @@ from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 TAG = "[DoppelgangerImport] trace:"
 TRACE_SECONDS = 4.0
 MAX_LINES = 600
+# Performance pass 2026-09-15: the breadcrumb hooks sit on the busiest nodes of every AI graph in
+# the world (Behavior_Conditional, CompareFloat, ...) and on TakeDamage, so none of them is
+# registered at start-up any more. `doppeltrace on|<seconds>|calls` enables them (and the
+# weapon-path call hooks) on demand; a cast only opens a window once that has happened.
+ENABLED = False
+_hooks_live = False
 
 _until = 0.0
 _lines = 0
@@ -44,24 +50,34 @@ def _close_window_if_due() -> None:
         unrealsdk.logging.info(f"{TAG} window closed; all-calls log stopped")
 
 
-def arm(seconds: float | None = None) -> None:
-    """Open the window; the weapon-path call hooks are enabled here, at the first cast, not at
-    import (a launch with them registered from the start died at the splash screen)."""
-    global _until, _lines, _call_hooks_enabled
+def _ensure_hooks() -> None:
+    """Enable the breadcrumb hooks and the weapon-path call hooks (once, on demand: a launch with
+    the call hooks registered from the start died at the splash screen)."""
+    global _hooks_live, _call_hooks_enabled
+    if _hooks_live:
+        return
+    _hooks_live = True
+    _call_hooks_enabled = True
+    n = 0
+    for h in _TRACE_HOOKS + _call_hooks:
+        try:
+            h.enable()
+            n += 1
+        except Exception as e:
+            unrealsdk.logging.info(f"{TAG} could not enable {h.hook_funcs}: {e}")
+    unrealsdk.logging.info(f"{TAG} {n} trace hooks enabled")
+
+
+def arm(seconds: float | None = None, on_cast: bool = False) -> None:
+    """Open the window. From a cast (on_cast) only once tracing was asked for with `doppeltrace`."""
+    global _until, _lines
+    if on_cast and not (_hooks_live or ENABLED):
+        return
+    _ensure_hooks()
     if seconds is None:
         seconds = _next_seconds
     _until = time.monotonic() + seconds
     _lines = 0
-    if not _call_hooks_enabled:
-        _call_hooks_enabled = True
-        n = 0
-        for h in _call_hooks:
-            try:
-                h.enable()
-                n += 1
-            except Exception as e:
-                unrealsdk.logging.info(f"{TAG} could not enable {h.hook_funcs}: {e}")
-        unrealsdk.logging.info(f"{TAG} {n} call hooks enabled")
     # Every unreal function call (ProcessEvent + CallFunction) for the window, to
     # Binaries/Win32/Plugins/unrealsdk.calls.tsv -- the wildcard the named hooks are not
     # (~1 MB per second, so only when asked for with `doppeltrace calls`). This is what
@@ -411,17 +427,20 @@ def _make_call_hooks(fn_path: str):
 
 _call_hooks = tuple(h for fn in TRACED_CALLS for h in _make_call_hooks(fn))
 
-# _call_hooks are deliberately NOT in here: they go live at the first arm() (see there).
-ALL_HOOKS = (_skill_activate, _skill_deactivate, _skill_pause, _skill_resume, _skill_responses,
-             _b_activate, _b_deactivate, _b_compare, _b_compare_int, _b_simple_math, _b_int_math, _b_conditional, _b_custom, _b_remote, _b_damage, _b_switch,
-             _b_compare_obj, _b_assign_obj, _b_add_inst, _b_spawn_proj, _b_is_seq, _b_seq_state,
-             _hud_toggle, _hud_add, _hud_init, _hud_clear, _enemy_damage, _frame_in, _frame_out)
+_TRACE_HOOKS = (_skill_activate, _skill_deactivate, _skill_pause, _skill_resume, _skill_responses,
+                _b_activate, _b_deactivate, _b_compare, _b_compare_int, _b_simple_math, _b_int_math, _b_conditional, _b_custom, _b_remote, _b_damage, _b_switch,
+                _b_compare_obj, _b_assign_obj, _b_add_inst, _b_spawn_proj, _b_is_seq, _b_seq_state,
+                _hud_toggle, _hud_add, _hud_init, _hud_clear, _enemy_damage, _frame_in, _frame_out)
+# Nothing is registered with the mod unless ENABLED: the trace hooks (and _call_hooks) go live
+# through _ensure_hooks() when `doppeltrace` is used.
+ALL_HOOKS = _TRACE_HOOKS if ENABLED else ()
 
 
 def _command(line: str, cmd_len: int) -> None:
     global _always, _until, _all_calls_next, _next_seconds, _lines
     arg = line[cmd_len:].strip().lower()
     if arg == "calls":
+        _ensure_hooks()
         _all_calls_next = True
         unrealsdk.logging.info(f"{TAG} the next cast also logs every unreal call to unrealsdk.calls.tsv")
     elif arg.startswith("calls "):
@@ -431,6 +450,7 @@ def _command(line: str, cmd_len: int) -> None:
             secs = float(arg.split()[1])
         except (IndexError, ValueError):
             secs = TRACE_SECONDS
+        _ensure_hooks()
         _until = time.monotonic() + secs
         _lines = 0
         try:
@@ -440,6 +460,7 @@ def _command(line: str, cmd_len: int) -> None:
             unrealsdk.logging.info(f"{TAG} log_all_calls unavailable: {e}")
         unrealsdk.logging.info(f"{TAG} all calls -> unrealsdk.calls.tsv for {secs:.0f}s (breadcrumb hooks too)")
     elif arg == "on":
+        _ensure_hooks()
         _always = True
         unrealsdk.logging.info(f"{TAG} always on")
     elif arg == "off":

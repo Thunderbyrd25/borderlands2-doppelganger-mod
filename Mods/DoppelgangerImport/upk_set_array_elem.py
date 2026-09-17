@@ -35,6 +35,8 @@ def walk(pkg, p, end, prefix, hits):
             sname, q = pkg.fname(q)
             if sname not in ATOMIC:
                 walk(pkg, q, q + psize, path + ".", hits)
+            else:
+                hits.append((path, "Struct:" + sname, q, psize))      # Rotator / Vector / Color ... as one hit
             q += psize
         elif ptype == "ByteProperty":
             q += 8
@@ -55,6 +57,7 @@ def walk(pkg, p, end, prefix, hits):
                 except Exception:
                     is_struct = False
             if is_struct:
+                hits.append((path, "StructArray", body, blen))           # the array itself (upk_truncate_array.py)
                 r = body
                 for k in range(count):
                     r = walk(pkg, r, body + blen, f"{path}[{k}].", hits)
