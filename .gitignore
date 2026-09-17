@@ -10,3 +10,6 @@ __pycache__/
 
 # Other modders' releases kept for reference only (GPL/third-party, 250 MB) -- never part of this repo
 reference/nisha-public/
+
+# Release staging (game-folder layout + zip), built by build_release.py
+Mods/release/

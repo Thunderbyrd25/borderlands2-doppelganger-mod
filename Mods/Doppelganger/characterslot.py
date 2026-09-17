@@ -1,0 +1,1874 @@
+# Adds "Doppelganger" as a genuine 7th roster slot on the character-select screen,
+# rather than replacing an existing Vault Hunter (the approach every other BL2 custom
+# class mod we could find actually uses).
+#
+# Reverse-engineered from decompiled WillowGame.upk source (UE Explorer) plus a real,
+# shipped example; Gaige's own DLC registration data, pulled directly out of
+# DLC/Tulip/Compat/Content/Tulip_Startup_SF.upk with UPK Explorer. The chain:
+#
+#   WillowGlobals (singleton)
+#     .PlayerNameIdentifiers[]   <- THE roster GetUISortedValidPlayerNameIdentifiers() reads
+#            PlayerNameIdentifierDefinition
+#                .CharacterClassId -> PlayerClassIdentifierDefinition (also in WillowGlobals.PlayerClassIdentifiers[])
+#                       .DlcCharacterDef -> DownloadableCharacterDefinition
+#   WillowDownloadableContentManager (singleton, licensing registry)
+#     .ContentPackages[]  <- DownloadablePackageDefinition
+#     .AllContent[]       <- DownloadableCharacterDefinition
+#     .Characters[]       <- DownloadableCharacterDefinition
+#              DownloadableCharacterDefinition.PackageDef -> DownloadablePackageDefinition
+#
+# Gaige's real values (ClassName="Mechromancer", PackageId=2, PackageMask=1, etc.) were
+# used as the template for every field below.
+#
+# Confirmed in-game: registering once at mod import is NOT enough. WillowGlobals gets
+# reset/rebuilt on every level transition (including landing on the main menu itself),
+# so a one-time registration doesn't survive that. Registration is re-run from several
+# PRE-hooks on the actual roster-building/save-load functions themselves, immediately
+# before each point that reads it, in addition to the one-time run at import.
+
+import time
+import traceback
+
+import unrealsdk
+from unrealsdk import construct_object
+from unrealsdk.commands import add_command
+from unrealsdk.hooks import Block, Type
+from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
+from mods_base import hook
+from . import dlcbundle
+from . import rooting
+from . import classmods
+from . import perf
+
+_PACKAGE_NAME = "GD_Doppelganger_Package"
+# The PackageDef's id: 26, the id our WillowDlc.ini declares and the runtime asset-library set
+# (classmods) uses. A Jack SAVE records this id (protobuf field 45: Gaige's saves say 2 = Tulip),
+# and the startup load of the last save hangs the game when no PackageDef with the saved id
+# exists (2026-09-15: three "searching for downloadable content" freezes were this; the value
+# had changed between the save and the load). Never change it again; a save written with 9001
+# (the old placeholder) would need this switched back to load.
+PACKAGE_DEF_ID = 26
+_PACKAGE_DEF_NAME = "PackageDef_Doppelganger"
+_CHARACTER_DEF_NAME = "CharacterDef_Doppelganger"
+_CLASS_ID_NAME = "PlayerClassId_Doppelganger"
+_NAME_ID_NAME = "PlayerNameId_Doppelganger"
+_PLAYER_CLASS_DEF_NAME = "Doppelganger"
+_SAVE_GAME_NAME = "Profile_Doppelganger"
+_CHARACTER_NAME = "Jack"
+_STREAMING_PACKAGE_NAME = "GD_Doppelganger_Streaming"
+
+# Where Jack's own skill tree should live once it exists.
+#
+# Confirmed live: PlayerClassDefinition.SkillTreePath is a plain path STRING,
+# exactly like PawnArchetypePath; Gaige's reads
+# "GD_Tulip_Mechro_Streaming.SkillTree.SkillTree_Mechromancer", and Jack's was
+# reading the very same value, which is why editing the tree for Jack also
+# edited it for a real Gaige save. Because it is a string and not an object
+# reference, separating the two needs no duplication in code at all: rename the
+# tree inside our own .upk and point Jack at the new name.
+#
+# Applied only when an object actually exists at this path, so the mod behaves
+# exactly as before until the rename is done, and switches over by itself the
+# moment it is.
+_SKILL_TREE_PATHS = (
+    "GD_Doppelganger_Streaming.SkillTree.SkillTree_Doppelganger",
+    "GD_Doppelganger_Skills.SkillTree.SkillTree_Doppelganger",
+    "GD_Doppelganger_Skills.SkillTree.SkillTree_Mechromancer",
+    "GD_Doppelganger_Streaming.SkillTree.SkillTree_Mechromancer",
+)
+
+
+_OUR_PACKAGES = (
+    "GD_Doppelganger_Streaming",
+    "GD_Doppelganger_Skills",
+    "GD_Doppelganger_DeathTrap",
+    "GD_Doppelganger_Balance_SkillActors",
+    "UI_Doppelganger_SkillIcons",
+    # Imported-from-TPS content keeps its original package names. Nothing in
+    # BL2 references them, so on-demand loading never pulls them in and every
+    # lookup reports the asset missing even though it is sitting in the file;
+    # the same trap as the renamed packages, which is why all eight Digi-Jack
+    # assets read MISS immediately after being imported successfully.
+    "Anim_JackClone_NPC",
+    "Char_Quince_Doppel",
+    "GD_Quince_JackClone",
+    "Quince_FX",
+    # GD_Doppelganger_UI is loaded on its own during registration; the startup
+    # package (a Tulip_Startup_SF clone) and the head/skin customizations are
+    # loaded on demand by the engine, by name; our Content folder is on the
+    # search path via install_dlc.py (user WillowEngine.ini [Core.System] Paths).
+    # Never load the startup clone during the engine's own startup: its inner
+    # packages carry Tulip's names and collide with the real ones ("mislinked").
+    "GD_Doppelganger_UI",
+)
+_loaded_our_packages = False
+
+
+def ensure_our_packages_loaded() -> None:
+    """
+    Pull our own renamed packages into memory before anything looks them up.
+
+    UE3 loads package content on demand, by reference. While our objects were
+    named GD_Tulip_* they shadowed Gaige's, so the engine loaded them as a
+    side effect of loading hers; something always referenced those names.
+    Renaming them fixed the leak and removed that free ride at the same time:
+    now nothing references GD_Doppelganger_*, so nothing loads it, so
+    find_object cannot see it, so SkillTreePath cannot be repointed at it;
+    and Jack falls back to Gaige's tree. Which is exactly what happened: every
+    lookup went back to resolving GD_Tulip_* the moment the renames landed.
+
+    Loading them explicitly breaks that circle. Cheap and idempotent; the
+    engine ignores a load of something already resident.
+    """
+    global _loaded_our_packages
+    if _loaded_our_packages:
+        return
+    if not dlcbundle.ready():
+        # Loading the streaming file before its DLC bundle is installed leaves
+        # its Wwise banks empty for the whole session (see dlcbundle.ready);
+        # dlcbundle calls back here as soon as the install has happened.
+        unrealsdk.logging.info("[Doppelganger] our packages: deferred until the Doppelganger bundle is installed")
+        return
+    _loaded_our_packages = True
+    for package in _OUR_PACKAGES:
+        try:
+            dlcbundle.load_package(package)
+            unrealsdk.logging.info(f"[Doppelganger] loaded package {package}")
+        except Exception as e:  # noqa: BLE001; a package we haven't created yet is fine
+            unrealsdk.logging.info(f"[Doppelganger] load_package({package}) failed: {e!r}")
+
+
+def _find_doppelganger_skill_tree():
+    """
+    Jack's own skill tree object, or (None, None).
+
+    Renames happen in UPK Explorer, so the exact resulting path is not
+    something this file can know; it tries the plausible ones and, when none
+    hit, REPORTS every skill-tree object that has "Doppelganger" anywhere in
+    its path instead of failing silently. That turns a wrong guess into a log
+    line naming the right answer, rather than another round trip.
+    """
+    ensure_our_packages_loaded()
+    for path in _SKILL_TREE_PATHS:
+        try:
+            found = unrealsdk.find_object("Object", path)
+        except Exception:
+            found = None
+        if found is not None:
+            return found, path
+
+    # Guessing class names got us nowhere; the scan below reported nothing at
+    # all, which means the guesses were wrong, not that the object is absent.
+    # Gaige's tree definitely exists at a known path, so ask IT what class a
+    # skill tree is and search exactly that.
+    class_names = ["SkillTreeBranchDefinition", "SkillTreeDefinition", "SkillTreeBranchDef"]
+    # This used to load Gaige's streaming package here just to read her tree's
+    # class. Loading GD_Tulip_Mechro_Streaming_SF also loads its Wwise bank
+    # (GD_Tulip_Mechro_Streaming_SF_SFX), and Deathtrap's AI graphs; which our
+    # clones run on; then play Deathtrap's hover loop, laser loop and pain VO
+    # on the Jack clones. Only look at what is already resident.
+    try:
+        gaige_tree = unrealsdk.find_object(
+            "Object", "GD_Tulip_Mechro_Streaming.SkillTree.SkillTree_Mechromancer"
+        )
+        if gaige_tree is not None:
+            real_class = gaige_tree.Class.Name
+            unrealsdk.logging.info(f"[Doppelganger] a skill tree is a {real_class}")
+            if real_class not in class_names:
+                class_names.insert(0, real_class)
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.info(f"[Doppelganger] couldn't read Gaige's tree class: {e!r}")
+
+    candidates = []
+    for class_name in class_names:
+        try:
+            for obj in unrealsdk.find_all(class_name):
+                try:
+                    obj_path = obj._path_name()
+                except Exception:
+                    continue
+                if "doppel" in obj_path.lower() or "digijack" in obj_path.lower():
+                    candidates.append(f"{class_name}: {obj_path}")
+        except Exception:
+            continue
+    if candidates:
+        unrealsdk.logging.info(
+            "[Doppelganger] no known skill-tree path resolved, but these look like ours:"
+        )
+        for candidate in candidates:
+            unrealsdk.logging.info(f"[Doppelganger]    {candidate}")
+    else:
+        # Nothing Doppelganger-named of that class exists. List EVERY skill
+        # tree loaded instead; if Jack's tree survived the renames under some
+        # other name, it is in here, and if the list is only Gaige's then the
+        # rename did not produce a separate object at all.
+        for class_name in class_names:
+            try:
+                every = sorted({o._path_name() for o in unrealsdk.find_all(class_name)})
+            except Exception:
+                continue
+            if every:
+                unrealsdk.logging.info(f"[Doppelganger] all {class_name} objects loaded ({len(every)}):")
+                for path in every[:40]:
+                    unrealsdk.logging.info(f"[Doppelganger]    {path}")
+    return None, None
+
+# Anything matching one of these object names is "ours"; used by the licensing-check
+# hooks below to force a "yes, licensed/ownable" answer only for our own fake DLC content,
+# leaving every real DLC's actual licensing checks completely untouched.
+_OUR_OBJECT_NAMES = {_PACKAGE_DEF_NAME, _CHARACTER_DEF_NAME, "CustomItemSetDef_Doppelganger"}   # the last: classmods' DLC item set
+
+
+def _is_ours(obj: UObject | None) -> bool:
+    if obj is None or obj.Name not in _OUR_OBJECT_NAMES:
+        return False
+    from . import classmods
+    return not classmods._probing         # `doppelcom probe` wants the native answers
+
+
+def is_doppelganger(controller_or_pawn: UObject | None) -> bool:
+    """
+    True only when the thing passed belongs to OUR Doppelganger character.
+
+    Public on purpose: digijack.py gates its entire lifecycle on this. Jack is
+    implemented as a rework of Gaige and shares her PlayerClassDefinition
+    template, her skill tree and her Deathtrap definitions, so without an
+    explicit check every hook in this mod fires for a real Gaige save too;
+    confirmed in-game, where loading Gaige showed Jack's skill tree and an
+    action skill behaving oddly, because our clone lifecycle was driving it.
+
+    Accepts a controller or a pawn; both routes reach the same
+    PlayerReplicationInfo, and callers have one or the other to hand.
+    """
+    if controller_or_pawn is None:
+        return False
+    for getter in (
+        lambda: controller_or_pawn.PlayerReplicationInfo,
+        lambda: controller_or_pawn.Pawn.PlayerReplicationInfo,
+    ):
+        try:
+            pri = getter()
+        except Exception:
+            continue
+        if pri is None:
+            continue
+        try:
+            name_def = pri.CharacterNameIdDef
+        except Exception:
+            continue
+        if name_def is not None and name_def.CharacterName == _CHARACTER_NAME:
+            return True
+    return False
+
+
+_ours_memo: dict = {}          # controller name -> (expires, pawn name, result)
+OURS_MEMO_SECONDS = 0.5
+_released_for_pawns: set = set()      # pawns of other characters the content was released for
+
+
+def is_doppelganger_fast(controller: UObject | None, pawn: UObject | None = None) -> bool:
+    """is_doppelganger for the per-frame ticks: the property reads behind it cost ~20 us each per
+    frame (perf pass 2026-09-15), so the answer is kept for half a second per (controller, pawn)
+    pair, keyed on the objects' addresses (no reads at all on a hit). Menus and loads run longer
+    than that, so a character switch never sees a stale answer; the event hooks keep calling the
+    exact check. Pass the pawn when the caller already read it."""
+    if controller is None:
+        return False
+    try:
+        key = controller._get_address()
+        if pawn is None:
+            pawn = controller.Pawn
+        paddr = pawn._get_address() if pawn is not None else 0
+    except Exception:
+        return False
+    now = time.monotonic()
+    m = _ours_memo.get(key)
+    if m is not None and now < m[0] and m[1] == paddr:
+        return m[2]
+    r = is_doppelganger(controller)
+    # a "no" is kept briefly only: at spawn the PRI has no name for a few frames, and the body swap
+    # should follow the first frame it does
+    _ours_memo[key] = (now + (OURS_MEMO_SECONDS if r else 0.1), paddr, r)
+    return r
+
+
+def _get_willow_globals() -> UObject | None:
+    # find_all() can return more than one WillowGlobals-typed object in memory (e.g. the
+    # class default object); blindly taking the first match can give an instance whose
+    # PlayerNameIdentifiers holds a single bogus entry, not the real roster. Pick the
+    # instance that actually looks like the live singleton; the one already holding
+    # several entries.
+    candidates = list(unrealsdk.find_all("WillowGlobals"))
+    real = [c for c in candidates if len(c.PlayerNameIdentifiers) >= 4]
+    if real:
+        return real[0]
+    return candidates[0] if candidates else None
+
+
+def _get_dlc_manager() -> UObject | None:
+    candidates = list(unrealsdk.find_all("WillowDownloadableContentManager"))
+    real = [c for c in candidates if len(c.Characters) >= 1]
+    if real:
+        return real[0]
+    return candidates[0] if candidates else None
+
+
+def _safe_find_object(cls: str, name: str) -> UObject | None:
+    """find_object() raises ValueError if the object isn't resident in memory; a bad
+    or not-yet-loaded path here shouldn't take down the whole mod, just leave that one
+    field blank."""
+    try:
+        return unrealsdk.find_object(cls, name)
+    except ValueError:
+        unrealsdk.logging.warning(f"[Doppelganger] couldn't find {cls} '{name}', leaving blank.")
+        return None
+
+
+def register_doppelganger_slot() -> None:
+    """
+    Idempotent: safe to call more than once (e.g. mod disable/re-enable, or any of the
+    re-registration hooks below firing repeatedly). Checks for our own objects by name
+    before constructing/registering anything new.
+    """
+    if not dlcbundle.ready():
+        # Registration needs our packages (Jack's class def is built from the
+        # objects in the streaming file), and loading them before the bundle
+        # is installed leaves their Wwise banks empty for the session. At
+        # import the engine is still starting up and installing is unsafe, so
+        # bail out untouched (a half-registered slot would never be redone;
+        # see the early return below); the hooks ask for the install first.
+        if _import_phase:
+            unrealsdk.logging.info("[Doppelganger] roster registration deferred until the Doppelganger bundle is installed")
+            return
+        dlcbundle.ensure_installed("roster registration")
+        if not dlcbundle.ready():
+            unrealsdk.logging.warning("[Doppelganger] bundle still not installed; roster registration skipped for now")
+            return
+    willow_globals = _get_willow_globals()
+    dlc_manager = _get_dlc_manager()
+
+    if willow_globals is None or dlc_manager is None:
+        unrealsdk.logging.error(
+            "[Doppelganger] could not find WillowGlobals/WillowDownloadableContentManager "
+            "-- character slot NOT registered."
+        )
+        return
+
+    existing = next(
+        (c for c in willow_globals.PlayerNameIdentifiers if c is not None and c.Name == _NAME_ID_NAME),
+        None,
+    )
+    if existing is not None:
+        return
+
+    pkg = construct_object("Package", None, _PACKAGE_NAME)
+
+    package_def = construct_object("DownloadablePackageDefinition", pkg, _PACKAGE_DEF_NAME)
+    # PackageId 26 = the id in DLC/Doppelganger/Compat/Config/WillowDlc.ini (official packages
+    # stop at 24). Licensing checks against it are bypassed by the hooks below; what needs the
+    # real value is the save file, which packs the owning package id of every item definition in
+    # 8 bits (AssetLibraryManager.SKU_ID_BITS); see classmods.py. PackageMask=1 matches
+    # Gaige's real PackageDef_Tulip (confirmed via UPK Explorer).
+    package_def.PackageId = PACKAGE_DEF_ID
+    package_def.PackageMask = 1
+    package_def.PackageDisplayName = "Doppelganger"
+    package_def.DLCName = "Doppelganger"
+    package_def.SeasonPassId = 0
+
+    character_def = construct_object("DownloadableCharacterDefinition", pkg, _CHARACTER_DEF_NAME)
+    character_def.PackageDef = package_def
+    character_def.ContentId = 1
+    character_def.LicenseMask = 1
+    character_def.ContentDisplayName = "Doppelganger"
+
+    class_id_def = construct_object("PlayerClassIdentifierDefinition", pkg, _CLASS_ID_NAME)
+    class_id_def.ClassName = "Doppelganger"
+    class_id_def.LocalizedClassName = "DOPPELGANGER"
+    class_id_def.LocalizedClassNameNonCaps = "Doppelganger"
+    class_id_def.StatPlayerFirstSkillPoint = "STAT_PLAYER_FIRST_SKILL_POINT_CLASS_DOPPELGANGER"
+    class_id_def.DlcCharacterDef = character_def
+
+    name_id_def = construct_object("PlayerNameIdentifierDefinition", pkg, _NAME_ID_NAME)
+
+    name_id_def.CharacterName = "Jack"
+    name_id_def.LocalizedCharacterName = "Jack"
+    name_id_def.LocalizedCharacterDescription = "Handsome Jack's body double; a decoy with a laser and a grudge."
+    # Matches the real TPS class-select card exactly (action skill name + combat style).
+    name_id_def.LocalizedActionSkillDescription = "Expendable Assets"
+    name_id_def.LocalizedPreferredWeaponDescription = "Doppelganger with Digi-Jack support."
+    name_id_def.XlastCharacterIdOffset = 6
+    name_id_def.CharacterClassId = class_id_def
+    name_id_def.UISortOrder = 6
+    name_id_def.GFxActionSkillHasBar = True
+    #
+    # Portrait/icon art: real Doppelganger assets, ported directly from Borderlands: The
+    # Pre-Sequel's own files (Jack's internal DLC codename there is "Quince"). Sourced from
+    # DLC/Quince/Compat/Content/Quince_Startup_SF.upk via UPK Explorer (each SwfMovie plus
+    # its companion Texture2D thumbnail), imported into a copy of Gaige's Tulip_Startup_SF.upk
+    # (to get a valid package shell), then saved and moved to
+    # WillowGame/CookedPCConsole/GD_Doppelganger_UI.upk; CookedPCConsole rather than a real
+    # DLC/ folder specifically because a real DLC folder needs a valid contver.bin
+    # (content-version checksum) that isn't feasible to fabricate; CookedPCConsole only needs
+    # a plain load_package() file-search, no DLC-scan validation at all.
+    try:
+        dlcbundle.load_package("GD_Doppelganger_UI")
+    except ValueError:
+        unrealsdk.logging.warning(
+            "[Doppelganger] could not load GD_Doppelganger_UI; portrait/icon art "
+            "will be left blank instead of crashing the mod."
+        )
+
+    name_id_def.StatusMenuGFxPortrait = _safe_find_object("SwfMovie", "UI_Doppelganger.Jack")
+    name_id_def.CharacterIconSwfMovie = _safe_find_object(
+        "SwfMovie", "UI_CharacterIcons.Handsomejack_Icon"
+    )
+    name_id_def.CoopCharacterIconSwfMovie = _safe_find_object(
+        "SwfMovie", "UI_HUD_CharacterIcons.Coop-handsomejack-icon"
+    )
+    # The AA icon (the green three-Jacks Digi-Jack graphic) is the ACTION SKILL
+    # icon and belongs in the HUD's action-skill slot; same as Gaige's slot
+    # showing Deathtrap rather than her face. It was being used as the start
+    # clip, which plays it at the duration bar's position on summon instead.
+    name_id_def.GFxActionSkillPortrait = _safe_find_object(
+        "SwfMovie", "UI_HUD_Qu_AAIcons.AA-HandsomeJack"
+    )
+    # No start flourish for now: Gaige's is a Deathtrap animation, and Jack's
+    # own (from TPS) hasn't been imported.
+    name_id_def.GFxActionSkillStartExternalClip = None
+    name_id_def.DlcCharDef = character_def
+
+    # --- PlayerClassDefinition: the real gameplay definition (mesh archetype + skill tree) ---
+    #
+    # Built from a template_obj copy of Gaige's real CharClass_Mechromancer object (found via
+    # UPK Explorer in Tulip_Startup_SF.upk); copies every property she has (cooldown pools,
+    # input context, camera/sprint settings, etc.) without hand-transcribing each one, then
+    # only CharacterNameId gets overridden to point back at our own
+    # PlayerNameIdentifierDefinition instead of hers.
+    try:
+        dlcbundle.load_package("GD_Tulip_Mechromancer")
+    except ValueError:
+        unrealsdk.logging.warning(
+            "[Doppelganger] could not load GD_Tulip_Mechromancer; can't build a "
+            "placeholder PlayerClassDefinition without Gaige's CharClass_Mechromancer as a template."
+        )
+    try:
+        dlcbundle.load_package("GD_TulipPackageDef")
+    except ValueError:
+        unrealsdk.logging.warning(
+            "[Doppelganger] could not load GD_TulipPackageDef; can't build a "
+            "placeholder PlayerSaveGame without Gaige's Profile_Mechromancer as a template."
+        )
+
+    gaige_class_def = _safe_find_object(
+        "PlayerClassDefinition", "GD_Tulip_Mechromancer.Character.CharClass_Mechromancer"
+    )
+    gaige_save_game = _safe_find_object(
+        "PlayerSaveGame", "GD_TulipPackageDef.Profiles.Profile_Mechromancer"
+    )
+    # HUD wiring for the action skill; 22 GFxActionSkill* properties on the
+    # PlayerNameIdentifierDefinition (bar path, defer-time switch, clip paths,
+    # tooltips, fades, guides). Jack's only ever set HasBar, Portrait and the
+    # start clip, so the HUD had "has bar" with no bar clip to draw into.
+    # Gaige's name id is reached through her class definition's live reference
+    # rather than by path: by path it is not resident at registration time.
+    if gaige_class_def is not None:
+        try:
+            gaige_name_id = gaige_class_def.CharacterNameId
+        except Exception:
+            gaige_name_id = None
+        if gaige_name_id is not None:
+            # Jack's own portrait and start clip were set above; keep them.
+            keep = {}
+            for prop in ("GFxActionSkillPortrait", "GFxActionSkillStartExternalClip"):
+                try:
+                    keep[prop] = getattr(name_id_def, prop)
+                except Exception:
+                    pass
+            copied = 0
+            for prop in dir(gaige_name_id):
+                if not prop.startswith("GFxActionSkill"):
+                    continue
+                try:
+                    setattr(name_id_def, prop, getattr(gaige_name_id, prop))
+                    copied += 1
+                except Exception:
+                    pass
+            for prop, value in keep.items():
+                if value is not None:
+                    try:
+                        setattr(name_id_def, prop, value)
+                    except Exception:
+                        pass
+            unrealsdk.logging.info(
+                f"[Doppelganger] copied {copied} GFxActionSkill* HUD properties from {gaige_name_id}"
+            )
+            # Jack's own duration-bar art. From TPS's live name id (tpsdump):
+            #   GFxActionSkillStartExternalClip = SwfMovie'UI_HUD_Qu_JackAAMeter.UI_HUD_Qu_JackAAMeter'
+            #   GFxActionSkillStartPath   = "activeAbility"
+            #   GFxActionSkillStartString = "dlc"
+            # The clip is imported into GD_Doppelganger_UI like the AA icon
+            # was; until it is there, Gaige's clip (copied above) stays.
+            # Imported into the streaming file under a GD_Doppelganger_UI
+            # sub-package (first path); the TPS-native path is kept as a
+            # fallback in case it is ever moved into GD_Doppelganger_UI.upk.
+            # The clip lives in the streaming file, which the skill-tree
+            # lookup only loads LATER in this function (the log shows the
+            # HUD copy before "loaded package GD_Doppelganger_Streaming").
+            ensure_our_packages_loaded()
+            # The package was loaded and the object still was not at
+            # GD_Doppelganger_UI.UI_HUD_Qu_JackAAMeter (a real file already
+            # owns that package name), so find it by NAME among every loaded
+            # SwfMovie and log the path the engine actually gave it.
+            jack_meter = None
+            try:
+                for movie in unrealsdk.find_all("SwfMovie"):
+                    try:
+                        movie_path = movie._path_name()
+                    except Exception:
+                        continue
+                    if movie_path.endswith(".UI_HUD_Qu_JackAAMeter"):
+                        jack_meter = movie
+                        unrealsdk.logging.info(f"[Doppelganger] JackAAMeter clip found at {movie_path}")
+                        break
+            except Exception:
+                unrealsdk.logging.error("[Doppelganger] SwfMovie scan failed: " + traceback.format_exc())
+            if jack_meter is not None:
+                try:
+                    name_id_def.GFxActionSkillStartExternalClip = jack_meter
+                    name_id_def.GFxActionSkillStartPath = "activeAbility"
+                    name_id_def.GFxActionSkillStartString = "dlc"
+                    unrealsdk.logging.info(f"[Doppelganger] duration bar clip -> {jack_meter}")
+                except Exception:
+                    unrealsdk.logging.error("[Doppelganger] setting the bar clip failed: " + traceback.format_exc())
+            else:
+                unrealsdk.logging.info(
+                    "[Doppelganger] UI_HUD_Qu_JackAAMeter not in GD_Doppelganger_UI yet; using Gaige's bar clip"
+                )
+        else:
+            unrealsdk.logging.warning("[Doppelganger] Gaige's CharacterNameId unreadable; HUD bar will be missing")
+
+    if gaige_class_def is not None:
+        player_class_def = construct_object(
+            "PlayerClassDefinition", pkg, "Doppelganger", template_obj=gaige_class_def
+        )
+        player_class_def.CharacterNameId = name_id_def
+
+
+        # WillowPlayerPawnDataManager.LoadedOnDemandPackageNames is a runtime-appendable
+        # registry (found via reflection, UClass._properties()) that lets PawnArchetypePath
+        # point at a genuinely custom, non-Gaige package without the native async pawn
+        # loader hanging forever or triggering BL2's "corrupt DLC" ini validation (both
+        # confirmed dead ends via the ini-based [DlcSeekFreePackages] route). Every package
+        # our own content depends on being streamed in has to be registered here.
+        try:
+            pawn_data_managers = list(unrealsdk.find_all("WillowPlayerPawnDataManager"))
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.error(f"[Doppelganger] couldn't find WillowPlayerPawnDataManager: {e}")
+            pawn_data_managers = []
+        for mgr in pawn_data_managers:
+            try:
+                before_str = [str(n) for n in mgr.LoadedOnDemandPackageNames]
+                for pkg_name in (
+                    _STREAMING_PACKAGE_NAME,
+                    "Doppelganger_Startup_SF",
+                    "GD_DefaultCustoms_Doppelganger",
+                    "CD_Doppelganger_Skin_Default",
+                    "CD_Doppelganger_Head_Default",
+                    # PlayerSaveData.bIsUnloadedDlcCharacter (native-set) independently
+                    # re-resolves the save's PlayerClassDefinition by path the same way it
+                    # would for a real on-disk DLC package; registering our own runtime
+                    # package here too, alongside the actual hook-based fix in
+                    # _clear_unloaded_dlc_flag/_fix_unloaded_dlc_load_result below.
+                    _PACKAGE_NAME,
+                ):
+                    if pkg_name not in before_str:
+                        mgr.LoadedOnDemandPackageNames.append(pkg_name)
+            except Exception as e:  # noqa: BLE001
+                unrealsdk.logging.error(f"[Doppelganger] couldn't update LoadedOnDemandPackageNames: {e}")
+
+        player_class_def.PawnArchetypePath = "GD_Doppelganger_Streaming.Pawn_Mechromancer"
+
+        # Point Jack at his own skill tree if one has been created; otherwise
+        # leave the inherited path alone (still Gaige's, still shared).
+        # SkillTreePath is a PATH STRING that the engine resolves lazily, when
+        # the skill screen is opened; the object is not loaded at
+        # registration time, and neither is Gaige's. The dump proved it: the
+        # only SkillTreeBranchDefinition / SkillTreeDefinition objects in
+        # memory are the class defaults. So requiring find_object() to succeed
+        # before writing the path could never have worked; it was the same
+        # lazy-loading trap as the package problem, one level up.
+        #
+        # Just write the string. A wrong path breaks the skill screen and is
+        # trivially reversible; a path we refuse to write is guaranteed wrong.
+        _find_doppelganger_skill_tree()  # logs what is/isn't resident, for the record
+        previous = player_class_def.SkillTreePath
+        player_class_def.SkillTreePath = _SKILL_TREE_PATHS[0]
+        unrealsdk.logging.info(
+            f"[Doppelganger] SkillTreePath: {previous} -> {player_class_def.SkillTreePath}"
+        )
+
+        try:
+            dlcbundle.load_package("GD_Doppelganger_Streaming")
+        except ValueError:
+            unrealsdk.logging.warning(
+                "[Doppelganger] could not load GD_Doppelganger_Streaming; real mesh/"
+                "texture swap won't be available, Gaige's placeholder body will show instead."
+            )
+
+        if gaige_save_game is not None:
+            default_save_game = construct_object(
+                "PlayerSaveGame", pkg, "Profile_Doppelganger", template_obj=gaige_save_game
+            )
+            default_save_game.PlayerClassDefinition = player_class_def
+            name_id_def.DefaultSaveGame = default_save_game
+        else:
+            unrealsdk.logging.error(
+                "[Doppelganger] Gaige's Profile_Mechromancer not found; Doppelganger "
+                "will still fall back to the default class when starting a new game."
+            )
+    else:
+        unrealsdk.logging.error(
+            "[Doppelganger] Gaige's CharClass_Mechromancer not found; Doppelganger "
+            "will appear on the roster but likely can't actually be launched yet."
+        )
+
+    willow_globals.PlayerClassIdentifiers.append(class_id_def)
+    willow_globals.PlayerNameIdentifiers.append(name_id_def)
+
+    dlc_manager.ContentPackages.append(package_def)
+    dlc_manager.AllContent.append(character_def)
+    dlc_manager.Characters.append(character_def)
+
+    # construct_object on the existing class id re-initialised it: put the class-mod drop pools
+    # back before the level's first chest is opened (2026-09-16: Jack's COMs stopped dropping
+    # after the first map change of a session, every other class's still dropped).
+    try:
+        unrealsdk.logging.info("[Doppelganger] class mods: " + classmods.bind_class_id())
+    except Exception:
+        unrealsdk.logging.error("[Doppelganger] class mods: re-bind after registration failed: " + traceback.format_exc().splitlines()[-1])
+    try:
+        from . import customs
+        unrealsdk.logging.info("[Doppelganger] customs: " + customs.register())
+    except Exception:
+        unrealsdk.logging.error("[Doppelganger] customs: registration failed: " + traceback.format_exc().splitlines()[-1])
+
+    unrealsdk.logging.info("[Doppelganger] registered Doppelganger as a 7th character slot.")
+
+
+# --- Licensing-check overrides -----------------------------------------------------
+#
+# WillowGFxLobbyLoadCharacter.extLoadCharacterLobbyReady() and
+# CharacterSelectionReduxGFxMovie.BuildCharacterList() both filter the roster down to
+# only entries whose DLC content is licensed/purchasable, checking (among others)
+# DlcCharacterDef.CanPlayAs() and CharacterSelectionReduxGFxMovie.GetHasPurchaseInfoForDlc().
+# Our fake DLC package was never actually "purchased" through Steam/SHiFT, so these
+# native checks would fail and our slot would get silently removed from the roster.
+# Force them to report "yes" specifically for our own objects (matched by name, since
+# UObject equality is unreliable in this SDK), leaving every real DLC's own licensing
+# checks completely untouched.
+
+
+@hook("WillowGame.DownloadableCharacterDefinition:CanPlayAs", Type.PRE)
+def _force_can_play_as(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: bool,
+    func: BoundFunction,
+) -> tuple[type[Block], bool] | None:
+    if _is_ours(obj):
+        return Block, True
+    return None
+
+
+@hook("WillowGame.DownloadableContentDefinition:IsLicensed", Type.PRE)
+def _force_content_licensed(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: bool,
+    func: BoundFunction,
+) -> tuple[type[Block], bool] | None:
+    if _is_ours(obj):
+        return Block, True
+    return None
+
+
+@hook("WillowGame.DownloadableContentDefinition:IsInstalled", Type.PRE)
+def _force_content_installed(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: bool,
+    func: BoundFunction,
+) -> tuple[type[Block], bool] | None:
+    if _is_ours(obj):
+        return Block, True
+    return None
+
+
+@hook("WillowGame.DownloadableContentDefinition:CanConsume", Type.PRE)
+def _force_content_can_consume(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: bool,
+    func: BoundFunction,
+) -> tuple[type[Block], bool] | None:
+    if _is_ours(obj):
+        return Block, True
+    return None
+
+
+@hook("WillowGame.WillowDownloadableContentManager:IsPackageFullyLicensed", Type.PRE)
+def _force_package_licensed(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: bool,
+    func: BoundFunction,
+) -> tuple[type[Block], bool] | None:
+    if _is_ours(args.DownloadablePackageDef):
+        return Block, True
+    return None
+
+
+@hook("WillowGame.WillowDownloadableContentManager:IsPackageFullyInstalled", Type.PRE)
+def _force_package_installed(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: bool,
+    func: BoundFunction,
+) -> tuple[type[Block], bool] | None:
+    if _is_ours(args.DownloadablePackageDef):
+        return Block, True
+    return None
+
+
+@hook("WillowGame.WillowDownloadableContentManager:IsContentLicensed", Type.PRE)
+def _force_dlc_content_licensed(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: bool,
+    func: BoundFunction,
+) -> tuple[type[Block], bool] | None:
+    if _is_ours(args.DownloadableContentDef):
+        return Block, True
+    return None
+
+
+@hook("WillowGame.WillowDownloadableContentManager:IsContentInstalled", Type.PRE)
+def _force_dlc_content_installed(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: bool,
+    func: BoundFunction,
+) -> tuple[type[Block], bool] | None:
+    if _is_ours(args.DownloadableContentDef):
+        return Block, True
+    return None
+
+
+@hook("WillowGame.CharacterSelectionReduxGFxMovie:GetHasPurchaseInfoForDlc", Type.PRE)
+def _force_has_purchase_info(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: bool,
+    func: BoundFunction,
+) -> tuple[type[Block], bool] | None:
+    if _is_ours(args.DlcDef):
+        return Block, True
+    return None
+
+
+# --- Force GetDefaultPlayerSaveGame() to return our own PlayerSaveGame for "Jack" ----
+#
+# WillowPlayerController.LoadGame(), for a "default <Name>" load, calls
+# WillowGlobals.GetDefaultPlayerSaveGame(CharacterName); a native function that doesn't
+# resolve our own PlayerNameIdentifierDefinition/DefaultSaveGame. Bypass it entirely for
+# our own character name and hand back the PlayerSaveGame we already built.
+@hook("WillowGame.WillowGlobals:GetDefaultPlayerSaveGame", Type.PRE)
+def _force_default_save_game(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: UObject,
+    func: BoundFunction,
+) -> tuple[type[Block], UObject] | None:
+    if args.CharacterName == _CHARACTER_NAME:
+        save_game = _safe_find_object("PlayerSaveGame", f"{_PACKAGE_NAME}.{_SAVE_GAME_NAME}")
+        if save_game is not None:
+            return Block, save_game
+    return None
+
+
+# --- Force PlayerIsLicensedToSaveGame() to pass for our own save game -----------------
+#
+# WillowPlayerController.ClientApplySaveGame(); the function that actually kicks off
+# real pawn-loading on entering the level; gates the whole thing on
+# PlayerIsLicensedToSaveGame(SaveGame). If that fails, it falls into
+# ServerPlayerSelectClass("") and silently resolves to the default class instead. Force
+# it to pass for our own save game specifically, matched by PlayerClassDefinition's name
+# (the save game object itself gets cloned somewhere between caching and this check, but
+# the PlayerClassDefinition reference survives the clone intact).
+@hook("WillowGame.WillowPlayerController:PlayerIsLicensedToSaveGame", Type.PRE)
+def _force_licensed_to_save_game(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: bool,
+    func: BoundFunction,
+) -> tuple[type[Block], bool] | None:
+    if (
+        args.SaveGame is not None
+        and args.SaveGame.PlayerClassDefinition is not None
+        and args.SaveGame.PlayerClassDefinition.Name == _PLAYER_CLASS_DEF_NAME
+    ):
+        return Block, True
+    return None
+
+
+# --- Apply Jack's real mesh/materials once the pawn actually spawns -----------------
+#
+# PawnArchetypePath stays pointed at our own GD_Doppelganger_Streaming package (see
+# LoadedOnDemandPackageNames registration above); once the pawn actually exists, this
+# copies mesh/material/BodyClass references off Jack's real archetype pawn
+# (GD_Doppelganger_Streaming.Pawn_Mechromancer) onto the live pawn's components. Hooked
+# on WillowPlayerController:PlayerTick (checking every tick whether the current pawn
+# needs the swap) rather than a spawn event, since WillowPlayerPawn:PostBeginPlay never
+# actually fires for this. Idempotent per-pawn (tracked via _swapped_pawn_names) so
+# repeated ticks after the swap succeeds are cheap no-ops.
+_logged_mesh_lookup_failure = False
+_swapped_pawn_names: set[str] = set()
+
+
+def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
+    """From playertick (was its own POST PlayerTick hook): Jack's body/head swap once per pawn,
+    the rooting and class-mod probes while Jack is in play."""
+    global _logged_mesh_lookup_failure
+
+    dlcbundle.calls_trace_tick()
+    if pawn is None:
+        return
+    if not ours:
+        if pawn.Name not in _released_for_pawns:          # another character: let the content go (once per pawn)
+            try:
+                pri = pawn.PlayerReplicationInfo
+                name_def = pri.CharacterNameIdDef if pri is not None else None
+                if name_def is not None:                  # only once the PRI says who this is (it is empty for a few frames at spawn)
+                    _released_for_pawns.add(pawn.Name)
+                    rooting.release(f"playing {name_def.CharacterName}")
+            except Exception:
+                pass
+        return
+    # Jack is in play: keep the streaming package's content rooted for the whole session
+    # (probes every few seconds; reloads + re-roots if the engine purged it).
+    _pt = time.perf_counter()
+    rooting.tick(True)
+    classmods.tick()
+    perf.section("characterslot.tick rooting+classmods", _pt)
+
+    if pawn.Name in _swapped_pawn_names:      # the common frame: swapped already, nothing to look up
+        return
+    jack_pawn = _safe_find_object("WillowPlayerPawn", f"{_STREAMING_PACKAGE_NAME}.Pawn_Mechromancer")
+    if jack_pawn is None:
+        if not _logged_mesh_lookup_failure:
+            unrealsdk.logging.error(
+                "[Doppelganger] couldn't find Jack's real pawn archetype; mesh swap "
+                "skipped, Gaige's placeholder body will show instead."
+            )
+            _logged_mesh_lookup_failure = True
+        return
+
+    if pawn.Name in _swapped_pawn_names:
+        return
+    _swapped_pawn_names.add(pawn.Name)
+
+    # Reuses Gaige's own real, already-correctly-compiled material object and just has its
+    # texture parameters edited in place (in the .upk itself) to point at Jack's imported
+    # textures instead of hers; importing/copying a Material object wholesale in UPK
+    # Explorer drops its compiled shader data silently (see the upk-explorer-copy-paste
+    # memory note), so this avoids that entirely.
+    body_material = _safe_find_object(
+        "MaterialInstanceConstant", "Quince_Char_Doppelganger.Materials.Mati_Doppelganger_Body"
+    )
+
+    # Proper UE3 setter functions (SetSkeletalMesh/SetMaterial) instead of raw property
+    # assignment; a plain property write doesn't reliably mark the component's render
+    # state dirty.
+    if pawn.Mesh is not None and jack_pawn.Mesh is not None:
+        try:
+            pawn.Mesh.SetSkeletalMesh(jack_pawn.Mesh.SkeletalMesh)
+        except Exception as e:  # noqa: BLE001; fall back to raw property assignment
+            unrealsdk.logging.warning(f"[Doppelganger] Mesh.SetSkeletalMesh() failed ({e}), using property assignment instead.")
+            pawn.Mesh.SkeletalMesh = jack_pawn.Mesh.SkeletalMesh
+        if body_material is not None:
+            try:
+                pawn.Mesh.SetMaterial(0, body_material)
+            except Exception as e:  # noqa: BLE001
+                unrealsdk.logging.warning(f"[Doppelganger] Mesh.SetMaterial() failed ({e}), using property assignment instead.")
+                pawn.Mesh.Materials = [body_material]
+
+    # BodyClassDefinition.BodyComposition (not the pawn's own Mesh/HeadMesh component
+    # properties) is what actually drives real body/head material+mesh assembly via its
+    # CustomSkin/CustomHead attachments; the pawn spawns with Gaige's real, untouched
+    # BodyClass_Mechromancer since it comes from her real PawnArchetypePath, so it needs
+    # to be swapped to our own explicitly.
+    if jack_pawn.BodyClass is not None:
+        try:
+            pawn.BodyClass = jack_pawn.BodyClass
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.warning(f"[Doppelganger] BodyClass assignment failed: {e}")
+
+    try:
+        pawn.ForceUpdateComponents(False, False)
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.warning(f"[Doppelganger] ForceUpdateComponents() failed: {e}")
+
+    # A full detach/reattach forces a complete teardown and rebuild of the component's
+    # render state from its current property values; needed because even with the
+    # property confirmed correct via reflection, the existing render proxy doesn't notice
+    # the change from SetSkeletalMesh()/SetMaterial()/ForceUpdateComponents() alone.
+    if pawn.Mesh is not None:
+        try:
+            pawn.DetachComponent(pawn.Mesh)
+            pawn.AttachComponent(pawn.Mesh)
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.warning(f"[Doppelganger] Mesh detach/reattach failed: {e}")
+    if pawn.HeadMesh is not None:
+        try:
+            pawn.DetachComponent(pawn.HeadMesh)
+            pawn.AttachComponent(pawn.HeadMesh)
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.warning(f"[Doppelganger] HeadMesh detach/reattach failed: {e}")
+
+    unrealsdk.logging.info("[Doppelganger] applied real Doppelganger mesh to spawned pawn.")
+
+
+@hook("WillowGame.WillowPlayerController:ApplyPlayerCustomizationData", Type.PRE)
+def _block_customization_for_doppelganger(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: None,
+    func: BoundFunction,
+) -> tuple[type[Block], None] | None:
+    pawn = obj.Pawn
+    if pawn is None:
+        return None
+    pri = pawn.PlayerReplicationInfo
+    if pri is None or pri.CharacterNameIdDef is None or pri.CharacterNameIdDef.CharacterName != _CHARACTER_NAME:
+        return None
+    from . import customs
+    if customs.ALLOW_APPLY:          # Jack's own heads/skins (customs.py): the engine may apply them
+        return None
+    return Block, None
+
+
+# --- Fix: "Unable to load this save data..." dialog when loading an existing save ----
+#
+# FOUND VIA DECOMPILED SOURCE (UE Explorer): WillowGFxMenuHelperSaveGame:LoadSelectedCharacter
+# reads a native-set PlayerSaveData.bIsUnloadedDlcCharacter flag on the menu's cached save
+# list and shows a blocking "unloaded DLC" dialog if true:
+#     if (Data.bIsUnloadedDlcCharacter) { ShowDialog().DisplayOkBox(...); return; }
+# Both SaveGames (the array) and CurrentSelection (the index) are plain member variables
+# on the object itself. This specific read-and-branch is plain script (only whatever sets
+# the flag earlier is native), so it's directly hookable; clear the flag on our own
+# character's entry right before this function runs.
+#
+# This screen never goes through GetUISortedValidPlayerNameIdentifiers (that's only
+# exercised by New Game's class-select roster), so re-registering here too is necessary:
+# past the bIsUnloadedDlcCharacter check, this function calls
+# WillowSaveGameManager.BeginLoadGame(..., Data.FilePath, ...), which has to resolve the
+# save's serialized PlayerClassDefinition object (GD_Doppelganger_Package.Doppelganger)
+# back to a live object; if WillowGlobals was reset since our last registration, that
+# object may no longer exist in memory.
+_cooldown_pool_done = False
+
+
+def reset_session_caches() -> None:
+    """After a save-quit / level change. Deliberately does NOT re-arm the package load or
+    the cooldown-pool build: the not-in-gameplay tick also fires at the splash screen, and
+    loading / constructing there is the "MainGameRefs mislinked" launch crash (2026-09-14).
+    The pool is re-checked at cast time instead (refresh_cooldown_pool)."""
+    return
+
+
+def refresh_cooldown_pool() -> None:
+    """Cast time, in gameplay: a reload may have brought the class definition back from disk
+    with Gaige's pool, so re-run the (idempotent) lazy build."""
+    global _cooldown_pool_done
+    _cooldown_pool_done = False
+    _ensure_cooldown_pool()
+
+
+def _ensure_cooldown_pool() -> None:
+    """
+    Action-skill cooldown. Gaige's class carries Pool_DeathTrapCoolDown, whose
+    maximum is her Cooldown_DeathTrap attribute (60 s); the copies of those
+    objects in Doppelganger_Startup_SF / GD_Doppelganger_UI still sit under her
+    path with her value, so Jack cooled down for 60 s while the streaming
+    package's own Cooldown_DeathTrap (40 s) only feeds the skill's effect
+    entries (measured 2026-09-13). Our class definition gets its own pool
+    object pointing at the 40 s attribute; Gaige's objects stay untouched.
+    Built lazily from the character-select hooks: constructing it during
+    registration (at import, before the frontend) crashed the launch with
+    "Linker object Package MainGameRefs_SF.MainGameRefs mislinked!".
+    """
+    global _cooldown_pool_done
+    if _cooldown_pool_done:
+        return
+    try:
+        class_def = unrealsdk.find_object("PlayerClassDefinition", f"{_PACKAGE_NAME}.{_PLAYER_CLASS_DEF_NAME}")
+        attr = unrealsdk.find_object("InventoryAttributeDefinition", "GD_Doppelganger_Skills.Action.Cooldown_DeathTrap")
+    except ValueError as e:
+        unrealsdk.logging.info(f"[Doppelganger] cooldown pool: not yet ({e}); will retry")
+        return                          # not resident yet; try again on the next hook
+    try:
+        gaige_pool = class_def.SkillCooldownPoolDefinition
+        if gaige_pool is None:
+            unrealsdk.logging.warning("[Doppelganger] cooldown pool override skipped: class definition has no cooldown pool")
+            _cooldown_pool_done = True
+            return
+        if str(gaige_pool.Name) == "Pool_DigiJackCoolDown":
+            _cooldown_pool_done = True
+            return
+        jack_pool = construct_object("ResourcePoolDefinition", class_def.Outer, "Pool_DigiJackCoolDown", template_obj=gaige_pool)
+        base_max = jack_pool.BaseMaxValue
+        base_max.BaseValueAttribute = attr
+        jack_pool.BaseMaxValue = base_max
+        class_def.SkillCooldownPoolDefinition = jack_pool
+        _cooldown_pool_done = True
+        unrealsdk.logging.info(
+            f"[Doppelganger] action-skill cooldown pool -> {jack_pool.Name} "
+            f"(max from {jack_pool.BaseMaxValue.BaseValueAttribute})"
+        )
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[Doppelganger] cooldown pool override failed: {e!r}")
+        _cooldown_pool_done = True      # do not retry every hook
+
+
+@hook("WillowGame.WillowGFxMenuHelperSaveGame:LoadSelectedCharacter", Type.PRE)
+def _clear_unloaded_dlc_flag(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: None,
+    func: BoundFunction,
+) -> None:
+    try:
+        register_doppelganger_slot()
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[Doppelganger] pre-load register_doppelganger_slot() failed: {e!r}")
+    _ensure_cooldown_pool()
+    try:
+        idx = obj.CurrentSelection
+        save_games = obj.SaveGames
+        if 0 <= idx < len(save_games):
+            entry = save_games[idx]
+            class_def_name = str(entry.PlayerClassDefName)
+            if entry.bIsUnloadedDlcCharacter and _PLAYER_CLASS_DEF_NAME in class_def_name:
+                entry.bIsUnloadedDlcCharacter = False
+                save_games[idx] = entry
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[Doppelganger] _clear_unloaded_dlc_flag failed: {e!r}")
+    return None
+
+
+# --- Fix: the SECOND, independent "unloaded DLC" gate deeper in the load pipeline -----
+#
+# Even after the fix above, WillowPlayerController:FinishSaveGameLoad is called by a
+# separate, independent native-driven callback (WillowPlayerController:OnLoadSaveGame,
+# the real async completion handler LoadGame() registers; entirely separate from the
+# menu helper's OnSaveGameLoadComplete, which never fires for this flow) with LoadResult
+# ALREADY computed as LGR_UnloadedDLCFailure(4): a second, independent re-derivation of
+# the same "is this DLC content available" concept. WillowGFxLobbyLoadCharacter's
+# FinishConditionalLoadGame has no special case for that value, so it falls into the
+# generic "dlgErrorLoadingSavedCharacter" dialog.
+#
+# Confirmed in-game: just mutating args.LoadResult here and letting the original call
+# proceed does NOT work; a hook's args struct reflects the mutation, but the function
+# body's own internal logic (NotifySaveGameLoadedDelegates, the real return value) still
+# sees the original value. By-value enum params don't feed back into an in-flight call
+# this way. Instead, Block the original call outright and re-invoke the same function via
+# func(args); reusing the WrappedStruct (now with the fields corrected) as a single
+# positional argument, per BoundFunction's documented calling convention. Safe against
+# re-entrancy: if func() re-enters this same hook, LoadResult is already 1 by then, so the
+# "== 4" check simply won't match on the recursive call.
+#
+# The same caller also pre-decides bShouldRefreshStandIn based on the original (bad)
+# LoadResult before this hook ever runs (confirmed via direct log comparison: Jack's
+# preview loads always showed bShouldRefreshStandIn=False, other characters' showed True)
+#; that's why RefreshPlayerStandIn() (which spawns the cliff/panel preview pawn) never
+# ran for Jack even after fixing LoadResult alone. Force it True too.
+@hook("WillowGame.WillowPlayerController:FinishSaveGameLoad", Type.PRE)
+def _fix_unloaded_dlc_load_result(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: object,
+    func: BoundFunction,
+) -> tuple[type[Block], object] | None:
+    _ensure_cooldown_pool()
+    try:
+        save_game = args.SaveGame
+        class_def = save_game.PlayerClassDefinition if save_game is not None else None
+        is_ours = (
+            class_def is not None
+            and class_def.Name == _PLAYER_CLASS_DEF_NAME
+            and class_def.Outer is not None
+            and class_def.Outer.Name == _PACKAGE_NAME
+        )
+        if is_ours and int(args.LoadResult) == 4:  # LGR_UnloadedDLCFailure
+            args.LoadResult = 1  # LGR_Success
+            args.bShouldRefreshStandIn = True
+            return Block, func(args)
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[Doppelganger] _fix_unloaded_dlc_load_result failed: {e!r}")
+    return None
+
+
+# --- Re-register right before every roster read --------------------------------------
+#
+# WillowGlobals.PlayerNameIdentifiers gets reset on each level transition into a fresh
+# session, so the one-time import-time registration doesn't survive to the moment the
+# roster actually gets read. GetUISortedValidPlayerNameIdentifiers() is the single shared
+# native call both WillowGFxLobbyLoadCharacter and CharacterSelectionReduxGFxMovie funnel
+# through to build it; hooking this one function covers both call sites.
+@hook("WillowGame.WillowGlobals:GetUISortedValidPlayerNameIdentifiers", Type.PRE)
+def _reregister_before_roster_read(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: None,
+    func: BoundFunction,
+) -> None:
+    register_doppelganger_slot()
+
+
+# --- Re-register on every level load, including the main menu itself -----------------
+#
+# The main menu's class icon (top-right HUD) and cliff-background character preview
+# model both need a LIVE PlayerNameIdentifierDefinition/PlayerClassDefinition object to
+# render from, and the main menu tries to render them immediately on landing on that
+# screen; before the player ever opens "Load Character" or "New Game" again, i.e.
+# before either of the two re-registration hooks above get a chance to fire.
+# NotifyMatchStarted fires for every level load, including the frontend/menu map itself
+# (it's a genuine level like any other in UE3), so hooking it here catches that gap.
+@hook("Engine.WorldInfo:NotifyMatchStarted", Type.PRE)
+def _reregister_on_level_start(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: None,
+    func: BoundFunction,
+) -> None:
+    _ensure_cooldown_pool()
+    register_doppelganger_slot()
+
+
+# CharacterSelectionReduxGFxMovie:UpdatePlayerSaveGameFromSelectedCharacter is the
+# Character Select screen's "switch which saved character is highlighted/previewed"
+# handler; switching the highlighted character doesn't trigger any level transition at
+# all, so neither NotifyMatchStarted nor a menu re-open fires to re-register us first.
+@hook("WillowGame.CharacterSelectionReduxGFxMovie:UpdatePlayerSaveGameFromSelectedCharacter", Type.PRE)
+def _reregister_before_character_select_switch(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: None,
+    func: BoundFunction,
+) -> None:
+    _ensure_cooldown_pool()
+    register_doppelganger_slot()
+
+
+# --- Wrist-laser visibility: hidden by default until "The Merger" skill exists -------
+#
+# In TPS, Jack's wrist lasers only show up once he's skilled into "The Merger"; they're
+# not meant to be always-on. There's no skill tree yet, so _MERGER_SKILL_ACTIVE is a
+# placeholder flag: flip it (or replace the check that reads it) to a real skill-point
+# lookup once "The Merger" is actually implemented.
+#
+# Confirmed in-game: the live first-person hands component is a GearboxSkeletalMeshComponent
+# (a WillowGame subclass). Several more standard approaches were tried and ruled out before
+# landing on the real fix: it has no HiddenMaterials property; setting Materials[1] to None
+# has zero visible effect (falls back to the mesh asset's own baked-in default material for
+# that section, which already is the laser material); bHideSkin visibly hides the arm skin
+# but leaves the laser untouched (a whole-skin toggle, not a per-section one). What actually
+# works: HideBone/UnHideBone (standard Unreal Engine 3 SkeletalMeshComponent functions) on
+# the L_Laser/R_Laser bones the laser geometry is rigged to, found via MatchRefBone(name)
+# (RefSkeleton itself came back as plain ints through this reflection binding, not readable
+# MeshBone structs, so the name-to-index lookup function is used instead of parsing it).
+_MERGER_SKILL_ACTIVE = False
+_wrist_laser_applied_pawns: set[str] = set()
+_wrist_laser_fp_state: dict[str, bool] = {}       # pawn name -> first-person lasers currently shown
+_merger_grade_cache: tuple[float, bool] = (0.0, False)
+
+
+def _merger_skilled(pc: UObject) -> bool:
+    """Merger has points: the wrist lasers show on Jack (TPS showed them with the skill).
+    Read once a second; GetSkillGrade every tick is pointless."""
+    global _merger_grade_cache
+    import time as _time
+    now = _time.monotonic()
+    if now - _merger_grade_cache[0] > 1.0:
+        try:
+            from . import skills
+            val = skills.grade("Merger", pc) > 0
+        except Exception:
+            val = _MERGER_SKILL_ACTIVE
+        _merger_grade_cache = (now, val)
+    return _merger_grade_cache[1]
+
+
+def _find_hands_component(pawn: UObject) -> UObject | None:
+    candidates = []
+    for attr in ("Components", "AllComponents", "AttachedComponents"):
+        try:
+            candidates.extend(list(getattr(pawn, attr)))
+        except Exception:  # noqa: BLE001
+            continue
+    for comp in candidates:
+        if comp is None:
+            continue
+        try:
+            mesh = comp.SkeletalMesh
+        except Exception:  # noqa: BLE001; not every component has this attribute
+            continue
+        if mesh is not None and "Hands_Mechromancer" in mesh.Name:
+            return comp
+    return None
+
+
+def _get_wrist_laser_bone_indices(comp: UObject) -> list[int]:
+    indices = []
+    for bone_name in ("L_Laser", "R_Laser"):
+        try:
+            idx = comp.MatchRefBone(bone_name)
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.error(f"[Doppelganger] MatchRefBone({bone_name!r}) failed: {e!r}")
+            continue
+        if idx is not None and idx >= 0:
+            indices.append(idx)
+    return indices
+
+
+def _set_wrist_laser_hidden(comp: UObject, hidden: bool) -> None:
+    for idx in _get_wrist_laser_bone_indices(comp):
+        try:
+            if hidden:
+                comp.HideBone(idx, 0)
+            else:
+                comp.UnHideBone(idx)
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.error(f"[Doppelganger] HideBone/UnHideBone failed on bone {idx}: {e!r}")
+
+
+# --- Third-person wrist-laser props ----------------------------------------------------
+#
+# Confirmed in-game (after a long detour through the file-level BodyComposition.Attachments
+# mechanism, which never actually clones these onto a runtime-mesh-swapped pawn; see git
+# history / memory for that dead end): the fix is calling AttachComponent on pawn.Mesh (the
+# SkeletalMeshComponent) instead of on pawn (the Actor). Actor.AttachComponent bases the new
+# component on the Actor's root component; for a Pawn, that's the CylinderComponent
+# collision capsule, which only moves/rotates with overall pawn position, never with
+# skeletal animation. That produced the earlier symptom exactly: followed the player's
+# position but stayed frozen relative to arm/aim animation. SkeletalMeshComponent.
+# AttachComponent requires an explicit BoneName (unlike the Actor version, confirmed via a
+# clean TypeError in-game); pass the real bone the socket is bound to, then still call
+# AttachComponentToSocket for the socket's own relative offset.
+_WRIST_LASER_TP_MESH_NAMES = (
+    "Quince_Char_Doppelganger.Mesh.HJBD_WristLaser_Right",
+    "Quince_Char_Doppelganger.Mesh.HJBD_WristLaser_Left",
+)
+_WRIST_LASER_TP_SOCKETS = ("R_WristBeam", "L_WristBeam")
+_WRIST_LASER_TP_BONES = ("R_Laser", "L_Laser")
+_wrist_laser_tp_components: dict[str, list[UObject]] = {}
+
+
+def _attach_third_person_wrist_lasers(pawn: UObject) -> list[UObject]:
+    if pawn.Name in _wrist_laser_tp_components:
+        return _wrist_laser_tp_components[pawn.Name]
+    # Wait until the body-mesh swap has actually happened first, so this binds to Jack's
+    # real skeleton (which has these bones) instead of Gaige's original one on the very
+    # first tick. Deliberately doesn't mark itself as "attempted" until the mesh is ready,
+    # so it naturally retries on a later tick instead of giving up permanently.
+    if pawn.Name not in _swapped_pawn_names or pawn.Mesh is None:
+        return []
+    comps = _attach_wrist_lasers_to(pawn.Mesh, pawn.Name)
+    if comps:
+        _wrist_laser_tp_components[pawn.Name] = comps
+    return comps
+
+
+def _attach_wrist_lasers_to(mesh_comp: UObject, owner_name: str) -> list[UObject]:
+    """The two wrist-laser props on a SkeletalMeshComponent that carries Jack's body skeleton;
+    the live pawn's Mesh, or a preview actor's PlayerMeshComp (inventory / character select,
+    2026-09-17). Returns [] (and nothing recorded) when the props' package is not resident."""
+    if _safe_find_object("Object", _WRIST_LASER_TP_MESH_NAMES[0]) is None:
+        # not resident: rooting.tick brings the package back on its own probe; one fallback load
+        # here, not one per attempt (it stalled 1.6 s even with the package resident)
+        try:
+            dlcbundle.load_package(_STREAMING_PACKAGE_NAME)
+            rooting.after_fallback_load("third-person wrist lasers")
+        except ValueError:
+            return []
+    comps = []
+    for mesh_name, socket_name, bone_name in zip(
+        _WRIST_LASER_TP_MESH_NAMES, _WRIST_LASER_TP_SOCKETS, _WRIST_LASER_TP_BONES
+    ):
+        mesh = _safe_find_object("Object", mesh_name)
+        if mesh is None:
+            unrealsdk.logging.error(f"[Doppelganger] couldn't find {mesh_name} for third-person wrist laser")
+            continue
+        try:
+            comp = construct_object("StaticMeshComponent", mesh_comp)
+            comp.StaticMesh = mesh
+            translation = comp.Translation
+            translation.X = 0.0
+            translation.Y = 0.0
+            translation.Z = 0.0
+            comp.Translation = translation
+            rotation = comp.Rotation
+            rotation.Pitch = 0
+            rotation.Yaw = 0
+            rotation.Roll = 0
+            comp.Rotation = rotation
+            mesh_comp.AttachComponent(comp, bone_name)
+            mesh_comp.AttachComponentToSocket(comp, socket_name)
+            # This is a THIRD-PERSON-only prop, distinct from the separate first-person
+            # wrist laser geometry rigged onto Hands_Mechromancer. Confirmed in-game: it
+            # originally rendered directly in front of/around the first-person camera too.
+            # bOwnerNoSee was tried here but hides the component from the owning player's
+            # camera in EVERY mode (including genuine third-person contexts like vehicles
+            # or the menu preview), not just first-person; confirmed in-game it also
+            # broke third-person visibility, so that's not the real mechanism BL2 uses to
+            # keep your own body off-camera while aiming. The actual fix is dynamic: see
+            # _update_third_person_wrist_laser_visibility below, which checks bBehindView
+            # (the standard first/third-person camera flag) every tick instead.
+            comps.append(comp)
+            unrealsdk.logging.info(f"[Doppelganger] attached {mesh_name} to socket {socket_name!r} of {owner_name}")
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.error(f"[Doppelganger] couldn't attach {mesh_name} to {socket_name!r}: {e!r}")
+    return comps
+
+
+# --- The preview actors: inventory screen, character select, the main menu's cliff --------
+#
+# Those show a PlayerStandIn (an Actor with PlayerMeshComp built from the same body class),
+# never the live pawn, so the props above never reached them. Attach after the stand-in's
+# body composition is built; whether they show follows Merger's points; from the local
+# controller when the stand-in is the local player's, else from the stand-in's save game.
+_JACK_BODY_MESH_PREFIX = "Skel_Doppel_Body"
+_standin_wrist_components: dict[str, list[UObject]] = {}
+
+
+def _standin_is_jack(standin: UObject) -> bool:
+    try:
+        pri = standin.OwningPRI
+        if pri is not None and pri.CharacterNameIdDef is not None:
+            return pri.CharacterNameIdDef.CharacterName == _CHARACTER_NAME
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        comp = standin.PlayerMeshComp
+        mesh = comp.SkeletalMesh if comp is not None else None
+        return mesh is not None and mesh.Name.startswith(_JACK_BODY_MESH_PREFIX)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _standin_merger_skilled(standin: UObject) -> bool:
+    """Merger's grade for the character a stand-in portrays."""
+    try:
+        from mods_base import get_pc
+        pc = get_pc()
+        pri = standin.OwningPRI
+        if pc is not None and pri is not None and pc.PlayerReplicationInfo is not None and pri.Name == pc.PlayerReplicationInfo.Name:
+            return _merger_skilled(pc)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        save = standin.SaveGame
+        if save is not None:
+            for entry in save.SkillData:
+                d = entry.SkillDefinition
+                if d is not None and d.Name == "Merger":
+                    return int(entry.Grade) > 0
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    return _wrist_laser_test_override.get("standin", _MERGER_SKILL_ACTIVE)
+
+
+def _dress_standin(standin: UObject, why: str) -> None:
+    if not _standin_is_jack(standin):
+        return
+    comp = standin.PlayerMeshComp
+    if comp is None or comp.SkeletalMesh is None:
+        return
+    comps = _standin_wrist_components.get(standin.Name)
+    if not comps:
+        comps = _attach_wrist_lasers_to(comp, f"{standin.Name} ({why})")
+        if not comps:
+            return
+        _standin_wrist_components[standin.Name] = comps
+    _set_third_person_wrist_lasers_hidden(comps, not _standin_merger_skilled(standin))
+
+
+@hook("WillowGame.PlayerStandIn:PostInitBodyComposition", Type.POST)
+def _on_standin_body_built(obj: UObject, args: WrappedStruct, ret: object, func: BoundFunction) -> None:
+    try:
+        _dress_standin(obj, "body built")
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[Doppelganger] stand-in wrist lasers: {e!r}")
+
+
+@hook("WillowGame.PlayerStandIn:Destroyed", Type.PRE)
+def _on_standin_destroyed(obj: UObject, args: WrappedStruct, ret: object, func: BoundFunction) -> None:
+    _standin_wrist_components.pop(obj.Name, None)
+
+
+# The status menu (inventory / skills / map): if it shows the live pawn through a menu camera,
+# bBehindView stays False and the props would hide; treat the open menu as third person.
+# Its Start/OnClose also log what the screen is actually looking at (probe, 2026-09-17).
+_status_menu_open = False
+
+
+def _log_status_menu_view(pc: UObject, when: str) -> None:
+    try:
+        inv = pc.GetInventoryPawn()
+        cam = pc.PlayerCamera
+        style = str(cam.CameraStyle) if cam is not None else "?"
+        standins = []
+        for si in unrealsdk.find_all("PlayerStandIn"):
+            if si.Name.startswith("Default__"):
+                continue
+            mesh = si.PlayerMeshComp.SkeletalMesh if si.PlayerMeshComp is not None else None
+            standins.append(f"{si.Name}:{mesh.Name if mesh is not None else None}")
+        unrealsdk.logging.info(f"[Doppelganger] status menu {when}: inventory pawn {inv.Name if inv is not None else None} "
+                               f"({inv.Class.Name if inv is not None else '-'}), pawn {pc.Pawn.Name if pc.Pawn is not None else None}, "
+                               f"bBehindView {bool(pc.bBehindView)}, camera {style}, stand-ins {standins}")
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[Doppelganger] status menu probe failed: {e!r}")
+
+
+_RENDER_FLAGS = ("bInWorldForeground", "bAcceptsLights", "bAcceptsDynamicLights", "bAcceptsSkyLight", "bUseOnePassLightingOnTranslucency",
+                 "bPlayerOwnerNoSee", "bOnlyPlayerOwnerSee", "TranslucencySortPriority", "MotionBlurInstanceScale")
+
+
+def _match_render_setup(mesh_comp: UObject, comps: list[UObject]) -> str:
+    """The props render the way the body does: light environment, depth priority group, lighting
+    channels and the Gearbox render flags; above all bInWorldForeground, which keeps the pawn sharp
+    in the status menu while the world behind it is depth-of-field blurred (a blurred prop over a
+    sharp body read as a see-through ghost, 2026-09-17). Every field on its own: a name this engine
+    build lacks must not skip the rest. Changed components are hidden and shown again so the render
+    state picks the flags up."""
+    notes = []
+    env = dpg = None
+    try:
+        env = mesh_comp.LightEnvironment
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"env unreadable {e!r}")
+    try:
+        dpg = int(mesh_comp.DepthPriorityGroup)
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"dpg unreadable {e!r}")
+    flags = {}
+    for f in _RENDER_FLAGS:
+        try:
+            flags[f] = getattr(mesh_comp, f)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        channels = mesh_comp.LightingChannels
+    except Exception:  # noqa: BLE001
+        channels = None
+    notes.append(f"mesh: env={env.Name if env is not None else None} dpg={dpg} " + " ".join(f"{k}={v}" for k, v in flags.items()))
+    for c in comps:
+        changed = False
+        try:
+            if env is not None and (c.LightEnvironment is None or c.LightEnvironment.Name != env.Name):
+                c.SetLightEnvironment(env)
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"{c.Name} env: {e!r}")
+        try:
+            if dpg is not None and int(c.DepthPriorityGroup) != dpg:
+                c.SetDepthPriorityGroup(dpg)
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"{c.Name} dpg: {e!r}")
+        for f, v in flags.items():
+            try:
+                if getattr(c, f) != v:
+                    setattr(c, f, v)
+                    changed = True
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"{c.Name} {f}: {e!r}")
+        if channels is not None:
+            try:
+                c.SetLightingChannels(channels)
+            except Exception:  # noqa: BLE001
+                try:
+                    c.LightingChannels = channels
+                    changed = True
+                except Exception as e:  # noqa: BLE001
+                    notes.append(f"{c.Name} channels: {e!r}")
+        if changed:
+            try:
+                was_hidden = bool(c.HiddenGame)
+                c.SetHidden(True)
+                c.SetHidden(was_hidden)
+            except Exception:  # noqa: BLE001
+                pass
+    return "; ".join(notes)
+
+
+def character_pawn(pc: UObject) -> UObject | None:
+    """The WillowPlayerPawn behind a controller: its Pawn, or the Driver when the Pawn is a vehicle
+    or turret (never the vehicle itself; the body swap once replaced a runner's mesh)."""
+    try:
+        pawn = pc.Pawn
+        if pawn is None:
+            return None
+        if pawn.Class.Name == "WillowPlayerPawn":
+            return pawn
+        driver = getattr(pawn, "Driver", None)
+        return driver if driver is not None and driver.Class.Name == "WillowPlayerPawn" else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _menu_props_state(pc: UObject, menu_open: bool) -> str:
+    """Show/hide the live pawn's props for the status menu right now: the game is paused while it
+    is open, so the player tick (which normally drives the visibility) does not run (2026-09-17).
+    The menu draws the live pawn (probe: inventory pawn == Pawn, no stand-ins)."""
+    pawn = character_pawn(pc)
+    if pawn is None:
+        return "no pawn"
+    comps = _attach_third_person_wrist_lasers(pawn)
+    if not comps:
+        return "no props"
+    render = _match_render_setup(pawn.Mesh, comps) if pawn.Mesh is not None else "no mesh"
+    feature_active = _wrist_laser_test_override.get(pawn.Name, _merger_skilled(pc))
+    try:
+        behind = bool(pc.bBehindView)
+    except Exception:  # noqa: BLE001
+        behind = False
+    hidden = not (feature_active and (menu_open or behind))
+    _wrist_laser_tp_hidden[pawn.Name] = hidden
+    _set_third_person_wrist_lasers_hidden(comps, hidden)
+    state = []
+    for c in comps:
+        try:
+            state.append(f"{c.Name}: HiddenGame={bool(c.HiddenGame)} attached={bool(c.bAttached)} owner={c.Owner.Name if c.Owner is not None else None} mesh={c.StaticMesh.Name if c.StaticMesh is not None else None}")
+        except Exception as e:  # noqa: BLE001
+            state.append(f"{c.Name}: unreadable {e!r}")
+    return f"merger={feature_active} hidden={hidden}; {render}; " + " | ".join(state)
+
+
+@hook("WillowGame.StatusMenuExGFxMovie:Start", Type.POST)
+def _on_status_menu_start(obj: UObject, args: WrappedStruct, ret: object, func: BoundFunction) -> None:
+    global _status_menu_open
+    _status_menu_open = True
+    try:
+        pc = obj.WPCOwner
+    except Exception:  # noqa: BLE001
+        pc = None
+    if pc is not None and is_doppelganger_fast(pc):
+        _log_status_menu_view(pc, "open")
+        try:
+            unrealsdk.logging.info("[Doppelganger] status menu props: " + _menu_props_state(pc, True))
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.error(f"[Doppelganger] status menu props failed: {e!r}")
+        for si in unrealsdk.find_all("PlayerStandIn"):
+            if not si.Name.startswith("Default__"):
+                try:
+                    _dress_standin(si, "status menu")
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+@hook("WillowGame.StatusMenuExGFxMovie:OnClose", Type.PRE)
+def _on_status_menu_close(obj: UObject, args: WrappedStruct, ret: object, func: BoundFunction) -> None:
+    global _status_menu_open
+    _status_menu_open = False
+    try:
+        pc = obj.WPCOwner
+        if pc is not None and is_doppelganger_fast(pc):
+            _menu_props_state(pc, False)
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[Doppelganger] status menu close: {e!r}")
+
+
+def _set_third_person_wrist_lasers_hidden(comps: list[UObject], hidden: bool) -> None:
+    for comp in comps:
+        # Confirmed in-game: writing the HiddenGame property directly left an already-
+        # visible component floating in place until something unrelated forced a render
+        # state refresh (e.g. a camera mode change); the property write alone doesn't
+        # flag the render state dirty. SetHidden() is the real native setter (confirmed via
+        # reflection dump of PrimitiveComponent's functions) and updates immediately.
+        try:
+            comp.SetHidden(hidden)
+        except Exception as e:  # noqa: BLE001
+            unrealsdk.logging.error(f"[Doppelganger] couldn't SetHidden on {comp}: {e!r}")
+
+
+# Per-pawn manual override for `dopplewrist` testing: True/False forces the feature-active
+# state for that pawn regardless of _MERGER_SKILL_ACTIVE; absent (the normal case) falls
+# back to _MERGER_SKILL_ACTIVE. Kept separate from the module-level flag so toggling it
+# in-game doesn't require a code change/redeploy each time.
+_wrist_laser_test_override: dict[str, bool] = {}
+_wrist_laser_tp_hidden: dict[str, bool] = {}          # pawn name -> the third-person props' last SetHidden state
+WRIST_TICK_INTERVAL = 0.05
+_wrist_next = 0.0
+
+
+def _update_third_person_wrist_laser_visibility(obj: UObject, pawn: UObject, tp_comps: list[UObject]) -> None:
+    # The third-person prop must stay hidden while the camera is actually first-person;
+    # Confirmed in-game it otherwise renders directly in front of/around the camera, since
+    # the third-person body's resting arm pose (used for a camera that's never meant to see
+    # it) can sit very close to where the first-person camera actually is. bBehindView is
+    # the standard Engine.PlayerController flag distinguishing first- vs third-person
+    # camera (true = camera is behind/outside the pawn, i.e. third person). Re-checked
+    # every tick, not just once at attach time, since camera mode changes dynamically
+    # (entering/exiting vehicles, menu previews, etc.).
+    try:
+        is_behind_view = bool(obj.bBehindView)
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[Doppelganger] couldn't read bBehindView: {e!r}, assuming first-person")
+        is_behind_view = False
+    feature_active = _wrist_laser_test_override.get(pawn.Name, _merger_skilled(obj))
+    hidden = not (feature_active and (is_behind_view or _status_menu_open))
+    if _wrist_laser_tp_hidden.get(pawn.Name) == hidden:      # SetHidden every frame is a native call for nothing
+        return
+    _wrist_laser_tp_hidden[pawn.Name] = hidden
+    if not hidden and pawn.Mesh is not None:
+        _match_render_setup(pawn.Mesh, tp_comps)
+    _set_third_person_wrist_lasers_hidden(tp_comps, hidden)
+
+
+def wrist_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
+    """From playertick (was its own POST PlayerTick hook): the wrist lasers' first/third-person
+    visibility, 20 Hz."""
+    global _wrist_next
+    now = time.monotonic()
+    if now < _wrist_next:          # 20 Hz is plenty for a camera-mode check (perf pass 2026-09-15)
+        return
+    _wrist_next = now + WRIST_TICK_INTERVAL
+    if pawn is None or not ours:
+        return
+    want = _wrist_laser_test_override.get(pawn.Name, _merger_skilled(obj))
+    if _wrist_laser_fp_state.get(pawn.Name) != want:
+        comp = _find_hands_component(pawn)
+        if comp is not None:
+            _wrist_laser_fp_state[pawn.Name] = want
+            _wrist_laser_applied_pawns.add(pawn.Name)
+            _set_wrist_laser_hidden(comp, not want)
+
+    tp_comps = _attach_third_person_wrist_lasers(pawn)
+    if tp_comps:
+        _update_third_person_wrist_laser_visibility(obj, pawn, tp_comps)
+
+
+def _wrist_material_probe(arg: str) -> str:
+    """`dopplewrist mat <com|body|path>`: put another material on the live pawn's third-person props
+    (probe for the ghostly look in menus, 2026-09-17: is it the material's missing static-mesh
+    shader permutation?). `com` = the class-mod master, `body` = Jack's body instance."""
+    from mods_base import get_pc
+    pc = get_pc()
+    pawn = character_pawn(pc) if pc is not None else None
+    if pawn is None:
+        return "no pawn"
+    comps = _wrist_laser_tp_components.get(pawn.Name) or []
+    if not comps:
+        return "no props on the pawn yet"
+    path = {"com": "Common_Materials.Items.Master_ClassMod_02", "body": "Quince_Char_Doppelganger.Materials.Mati_Doppelganger_Body",
+            "wrist": "Quince_Char_Doppelganger.Materials.Mati_WirstLasers"}.get(arg, arg)
+    mat = _safe_find_object("MaterialInterface", path) or _safe_find_object("Object", path)
+    if mat is None:
+        return f"{path}: not resident"
+    out = []
+    for c in comps:
+        try:
+            before = c.GetMaterial(0)
+            c.SetMaterial(0, mat)
+            out.append(f"{c.Name}: {before.Name if before is not None else None} -> {mat.Name}")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"{c.Name}: {e!r}")
+    return "; ".join(out)
+
+
+def _dopplewrist_command(line: str, cmd_len: int) -> None:
+    """Console command: `dopplewrist`. Toggles the first-person (bone-hide on
+    Hands_Mechromancer) and third-person (separate socket-attached static mesh props)
+    wrist lasers together, since they're two genuinely different objects that should
+    always be shown/hidden as a pair for testing, independent of _MERGER_SKILL_ACTIVE.
+    Replaces the old separate dopplewristbone/dopplewristtp commands. Note: the
+    third-person prop still only actually renders while the camera is in third-person
+    (bBehindView); toggling this "on" while playing normal first-person gameplay marks
+    it as active but it won't visibly appear until the camera actually goes third-person
+    (vehicle, menu preview, etc.), by design."""
+    parts = line[cmd_len:].split()
+    if parts and parts[0] == "mat":
+        unrealsdk.logging.info("[dopplewrist] " + _wrist_material_probe(parts[1] if len(parts) > 1 else "com"))
+        return
+    try:
+        pcs = list(unrealsdk.find_all("WillowPlayerController"))
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[dopplewrist] find_all failed: {e}")
+        return
+    for pc in pcs:
+        pawn = character_pawn(pc)
+        if pawn is None:
+            continue
+        pri = pawn.PlayerReplicationInfo
+        if pri is None or pri.CharacterNameIdDef is None or pri.CharacterNameIdDef.CharacterName != _CHARACTER_NAME:
+            continue
+
+        fp_comp = _find_hands_component(pawn)
+        fp_bone_indices = _get_wrist_laser_bone_indices(fp_comp) if fp_comp is not None else []
+        is_hidden = True
+        if fp_comp is not None and fp_bone_indices:
+            try:
+                is_hidden = bool(fp_comp.IsBoneHidden(fp_bone_indices[0]))
+            except Exception as e:  # noqa: BLE001
+                unrealsdk.logging.warning(f"[dopplewrist] IsBoneHidden failed: {e!r}, assuming hidden")
+        show = is_hidden
+
+        if fp_comp is not None and fp_bone_indices:
+            _set_wrist_laser_hidden(fp_comp, not show)
+        else:
+            unrealsdk.logging.warning("[dopplewrist] no first-person wrist laser bones found.")
+
+        _wrist_laser_test_override[pawn.Name] = show
+        tp_comps = _attach_third_person_wrist_lasers(pawn)
+        if tp_comps:
+            _update_third_person_wrist_laser_visibility(pc, pawn, tp_comps)
+        else:
+            unrealsdk.logging.warning("[dopplewrist] no third-person wrist laser components found/attached.")
+
+        unrealsdk.logging.info(f"[dopplewrist] wrist lasers now marked {'active' if show else 'inactive'}")
+
+
+add_command("dopplewrist", _dopplewrist_command)
+
+
+def _dopplebonecheck_command(line: str, cmd_len: int) -> None:
+    """
+    Console command: `dopplebonecheck`. Diagnostic for the third-person wrist laser
+    mystery: checks whether the THIRD-PERSON BODY skeleton (pawn.Mesh) actually has
+    L_Laser/R_Laser bones at all, as opposed to the first-person ARMS skeleton
+    (Hands_Mechromancer, confirmed via dopplewristbone to have them). If pawn.Mesh lacks
+    these bones entirely, that explains both why the native BodyComposition attachment
+    silently skips our two entries (nothing valid to attach to) and why the runtime
+    Python attach falls back to the root bone ("in the butt") instead of erroring;
+    MatchRefBone/AttachComponentToSocket failing to find the named bone/socket on this
+    particular skeleton, rather than a bug in our attach code itself.
+    """
+    try:
+        pcs = list(unrealsdk.find_all("WillowPlayerController"))
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[dopplebonecheck] find_all failed: {e}")
+        return
+    for pc in pcs:
+        pawn = character_pawn(pc)
+        if pawn is None:
+            continue
+        pri = pawn.PlayerReplicationInfo
+        if pri is None or pri.CharacterNameIdDef is None or pri.CharacterNameIdDef.CharacterName != _CHARACTER_NAME:
+            continue
+        comp = pawn.Mesh
+        if comp is None:
+            unrealsdk.logging.warning("[dopplebonecheck] pawn.Mesh is None.")
+            continue
+        skel_mesh = getattr(comp, "SkeletalMesh", None)
+        unrealsdk.logging.info(
+            f"[dopplebonecheck] pawn.Mesh = {comp.Name}, SkeletalMesh = {skel_mesh.Name if skel_mesh else None}"
+        )
+        for bone_name in ("L_Laser", "R_Laser"):
+            try:
+                idx = comp.MatchRefBone(bone_name)
+            except Exception as e:  # noqa: BLE001
+                unrealsdk.logging.error(f"[dopplebonecheck] MatchRefBone({bone_name!r}) failed: {e!r}")
+                continue
+            unrealsdk.logging.info(f"[dopplebonecheck] MatchRefBone({bone_name!r}) on pawn.Mesh = {idx}")
+        # GetNumBones doesn't exist on this SkeletalMeshComponent binding; walk
+        # GetBoneName upward instead, capped well above any plausible humanoid rig size,
+        # and stop at the first failure (that failure IS the bone count).
+        laser_bones = []
+        bone_count = 0
+        for i in range(300):
+            try:
+                name = str(comp.GetBoneName(i))
+            except Exception:  # noqa: BLE001
+                bone_count = i
+                break
+            if "laser" in name.lower() or "wrist" in name.lower():
+                laser_bones.append((i, name))
+        unrealsdk.logging.info(f"[dopplebonecheck] pawn.Mesh has {bone_count} bones (GetBoneName walk).")
+        unrealsdk.logging.info(f"[dopplebonecheck] bones matching 'laser'/'wrist' on pawn.Mesh: {laser_bones}")
+
+
+add_command("dopplebonecheck", _dopplebonecheck_command)
+
+
+
+# --- Earliest main-menu moments: install our DLC bundle, load, register -------------
+#
+# Registration cannot happen at import (our packages must not load before the
+# bundle maps their audio, and installing the bundle during startup crashes the
+# engine), and the menu evaluates the last-used save before any of the hooks
+# above run. These three fire as the frontend comes up, before that evaluation;
+# register_doppelganger_slot() installs the bundle itself when it finds it missing.
+def _early_register(where: str) -> None:
+    try:
+        if not dlcbundle.ready():
+            unrealsdk.logging.info(f"[Doppelganger] {where}: first chance after startup; installing the bundle and registering")
+        register_doppelganger_slot()
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.error(f"[Doppelganger] {where}: early registration failed: {e!r}")
+
+
+@hook("WillowGame.WillowGFxMenuHelperSaveGame:Init", Type.PRE)
+def _register_on_save_helper_init(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    _early_register("WillowGFxMenuHelperSaveGame:Init")
+
+
+@hook("WillowGame.WillowGFxMenuHelperSaveGame:BeginGetSaveList", Type.PRE)
+def _register_on_save_list(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    _early_register("WillowGFxMenuHelperSaveGame:BeginGetSaveList")
+
+
+@hook("WillowGame.WillowGFxMovie:Start", Type.PRE)
+def _register_on_frontend_start(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    try:
+        cls = str(obj.Class.Name)
+    except Exception:
+        cls = ""
+    if "Frontend" in cls:
+        _early_register(f"{cls}:Start")
+
+
+ALL_HOOKS = (
+    _register_on_save_helper_init,
+    _register_on_save_list,
+    _register_on_frontend_start,
+    _force_can_play_as,
+    _force_content_licensed,
+    _force_content_installed,
+    _force_content_can_consume,
+    _force_package_licensed,
+    _force_package_installed,
+    _force_dlc_content_licensed,
+    _force_dlc_content_installed,
+    _force_has_purchase_info,
+    _force_default_save_game,
+    _force_licensed_to_save_game,
+    _block_customization_for_doppelganger,
+    _clear_unloaded_dlc_flag,
+    _fix_unloaded_dlc_load_result,
+    _reregister_before_roster_read,
+    _reregister_on_level_start,
+    _reregister_before_character_select_switch,
+    _on_standin_body_built,
+    _on_standin_destroyed,
+    _on_status_menu_start,
+    _on_status_menu_close,
+)
+
+
+# Our packages load only once the Doppelganger bundle is installed (their Wwise
+# banks come from its pck); dlcbundle calls this the moment that has happened.
+dlcbundle.on_installed(ensure_our_packages_loaded)
+
+# True while the mod's own import is running (set False by __init__ afterwards):
+# registration must not trigger a DLC install in that window.
+_import_phase = True

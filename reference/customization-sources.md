@@ -24,8 +24,8 @@ Mined 2026-09-16 from the cooked packages (`upk_find_refs.py`, scratch `unlocks/
   Day boss 1801 = Narcissus, Regretful in Pink, Flowers for the Widows; Son of Crawmerax 1800 = Never Say Dye,
   Dopplechaun, Workin' Duds, Contradistinction; Tina's dice chests 1201 = Your Royalness, Dirk Claymore, Show and
   Tale, Don't Trust Manufacturers, Privilege in Check; Digistruct Peak 1401 = Eridian Loaned; FlaxSkins 1600 = Trick
-  or Cry, Dia de El Jacko (no BL2 object references that key by import -- if it never drops, move them to the slot
-  machines). Free for later: AsterHead 1200 (dice chests), NasturtiumVdayHeads 1803, NasturtiumEasterHeads 1802
+  or Cry (the user confirms Bloody Harvest hands out a skin; no BL2 object references the key by import); Dia de El
+  Jacko moved to the Wedding Day key 1801 (user, 2026-09-17). Free for later: AsterHead 1200 (dice chests), NasturtiumVdayHeads 1803, NasturtiumEasterHeads 1802
   (candidates for other Vault Hunters' full-cover headhunter heads, if they can be re-rigged onto Jack).
   Nasturtium's "Easter" content is Son of Crawmerax; Peony has keys but no maps in this install.
 - Other Vault Hunters' full-cover heads, re-used on Jack (same male head rig), each on the key every other class
@@ -49,18 +49,18 @@ Mined 2026-09-16 from the cooked packages (`upk_find_refs.py`, scratch `unlocks/
 | BluePale | 307 | challenge 'Fisticuffs!' (melee kills) | The Pale (Skin_BlueD) |
 | BlueBold | 308 | challenge 'Open Pandora's Boxes' (open lootables) | The Bold (Skin_BlueE) |
 | CyanPattern | 309 | stalkers (Pool_StalkerSkin) | Aquatic Adventures (Skin_CyanA) |
-| CyanBoldAccent | 310 | -- none in BL2 (promo/SHiFT only) | Leader of Men (Skin_CyanB) |
+| CyanBoldAccent | 310 |; none in BL2 (promo/SHiFT only) | Leader of Men (Skin_CyanB) |
 | CyanNinja | 311 | Dukino's Mom | Cyan Ya Dig It (Skin_CyanC) |
 | CyanPale | 312 | mission 'The Overlooked: Medicine Man' | Jack-Ice (Skin_CyanD) |
 | CyanBold | 313 | challenge 'Aggravated Assault' (AR kills) | Icebreaker (Skin_CyanE) |
 | DahlCommon | 314 | vending machine featured slot | Dahl Fatigues (Skin_DahlA) |
-| DahlUncommon | 315 | -- none in BL2 (promo/SHiFT only) | Dahl NCO (Skin_DahlB) |
+| DahlUncommon | 315 |; none in BL2 (promo/SHiFT only) | Dahl NCO (Skin_DahlB) |
 | DahlEpic | 316 | challenge 'Crouching Tiger, Hidden Assault Rifle'; Hector's death (DLC6) | Dahl Stencil (Skin_DahlC) |
-| Gearbox | 317 | -- none in BL2 (promo/SHiFT only) | Gearbox (Skin_Gearbox) |
+| Gearbox | 317 |; none in BL2 (promo/SHiFT only) | Gearbox (Skin_Gearbox) |
 | Gray | 318 | challenge 'Not Full of Monkeys' (barrel kills) | Smoke You (Skin_GrayA) |
 | GreenPattern | 319 | mission 'The Cold Shoulder' | Envious (Skin_GreenA) |
 | GreenBoldAccent | 320 | challenge 'Whaddaya Buyin'?' (buy with Eridium) | Inexperienced (Skin_GreenB) |
-| GreenNinja | 321 | -- none in BL2 (promo/SHiFT only) | The Monster (Skin_GreenC) |
+| GreenNinja | 321 |; none in BL2 (promo/SHiFT only) | The Monster (Skin_GreenC) |
 | GreenPale | 322 | challenge 'Super Novas' (nova kills) | Snake (Skin_GreenD) |
 | GreenBold | 323 | challenge 'It's Not Easy Looting Green' | Green-Eyed Jack (Skin_GreenE) |
 | HyperionCommon | 324 | vending machine featured slot | Hyperion Boldness (Skin_HyperionA) |
@@ -70,7 +70,7 @@ Mined 2026-09-16 from the cooked packages (`upk_find_refs.py`, scratch `unlocks/
 | JakobsUncommon | 328 | mission 'Capture the Flags' | Jakobs Ideals (Skin_JakobsB) |
 | JakobsEpic | 329 | challenge 'Quickdraw' (pistol quickshot kills) | Jakobs Quality (Skin_JakobsC) |
 | MaliwanCommon | 330 | vending machine featured slot | Spirit by Maliwan (Skin_MaliwanA) |
-| MaliwanUncommon | 331 | -- none in BL2 (promo/SHiFT only) | Sophistication by Maliwan (Skin_MaliwanB) |
+| MaliwanUncommon | 331 |; none in BL2 (promo/SHiFT only) | Sophistication by Maliwan (Skin_MaliwanB) |
 | MaliwanEpic | 332 | challenge 'I Just Want to Set the World on Fire' (fire DOT) | Solace by Maliwan (Skin_MaliwanC) |
 | OrangePattern | 333 | Captain Flynt | Red Yellow Dead Fellow (Skin_OrangeA) |
 | OrangeBoldAccent | 334 | challenge 'Pull the Pin' (grenade kills) | Vitamin Kill (Skin_OrangeB) |
@@ -78,7 +78,7 @@ Mined 2026-09-16 from the cooked packages (`upk_find_refs.py`, scratch `unlocks/
 | OrangePale | 336 | challenge 'For the Hoard!' (money saved) | Peel the Flesh (Skin_OrangeD) |
 | OrangeBold | 337 | challenge 'The Killer' (pistol kills) | Burst (Skin_OrangeE) |
 | PinkPandoracorn | 338 | challenges 'JEEEEENKINSSSSSS!!!' / 'Nothing Rhymes with Orange' | Neon Badass (Skin_PinkA) |
-| PinkPale | 339 | -- none in BL2 (promo/SHiFT only) | Pretty as a Picture (Skin_PinkB) |
+| PinkPale | 339 |; none in BL2 (promo/SHiFT only) | Pretty as a Picture (Skin_PinkB) |
 | PinkNinja | 340 | Vermivorous | Flushed With Cash (Skin_PinkC) |
 | PinkBold | 341 | Terramorphous | Loud Bright and Deadly (Skin_PinkD) |
 | PurplePale | 342 | mission 'No Vacancy' | Royalty (Skin_PurpleA) |
@@ -141,7 +141,7 @@ Mined 2026-09-16 from the cooked packages (`upk_find_refs.py`, scratch `unlocks/
 | MinecraftHeads | 379 | Badass Creeper |
 | MinecraftSkins | 366 | Creepers / Badass Creeper / mining blocks (Caustic Caverns) |
 | Borderlands1Head | 382 | BL1 loyalty reward (Globals) |
-| DigitalEdHeads | 381 | -- none in BL2 (Digital Deluxe entitlement) |
+| DigitalEdHeads | 381 |; none in BL2 (Digital Deluxe entitlement) |
 
 DLC keyed pools (one head/skin key per DLC, every class has an item on each; Gaige's are in each DLC's `*_Startup_SF`):
 
