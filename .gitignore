@@ -13,3 +13,6 @@ reference/nisha-public/
 
 # Release staging (game-folder layout + zip), built by build_release.py
 Mods/release/
+Mods/Doppelganger/assets/built_state.json
+Mods/Doppelganger/assets/tps_path.txt
+!Mods/Doppelganger/assets/*.upk

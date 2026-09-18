@@ -1,16 +1,17 @@
 """
-Assemble the release: a folder (and zip) laid out like the Borderlands 2 folder, so installing is
-"drop everything in", the same shape as the Athena release (2026-09-17).
+Assemble the release: the mod's code and the asset deltas, laid out like the Borderlands 2 folder so
+installing is "drop everything in" (2026-09-17: no game files ship any more; assets.py builds them on
+the player's machine from their own TPS / BL2 files, see delta_make.py).
 
     python build_release.py [version]
 
-Sources: the game files come from the live install (the state that was played and verified), the
-mod's Python and JSON from this folder. Nothing of the stock game is replaced; every file is an
-addition, and MANIFEST.txt lists each with its size and sha1 so a player can remove them by hand.
-Output: Mods/release/Doppelganger_<version>/ and Doppelganger_<version>.zip next to it (ignored by git).
+Steps: delta_make.py must have been run for the current live files (assets/assets_manifest.json is
+checked against the live install: every target's hash must match, or the deltas are stale). Output:
+Mods/release/Doppelganger_<version>/ and Doppelganger_<version>.zip next to it (ignored by git).
 """
 import datetime
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -18,23 +19,20 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAME = r"D:\Steam\steamapps\common\Borderlands 2"
-BACKUPS = os.path.join(os.path.dirname(HERE), "upk backups")
-LIVE_STREAMING_BACKUP = os.path.join(BACKUPS, "DLC_Tulip_Content", "GD_Doppelganger_Streaming_digijack_v84.upk")
-RUNTIME = ("__init__.py", "characterslot.py", "classmods.py", "customs.py", "digijack.py", "dlcbundle.py",
-           "jackbanks.py", "perf.py", "playertick.py", "rooting.py", "skills.py", "wwise_bank_tool.py",
-           "customs_table.json", "customs_unlocks.json")
-DLC_FILES = ("Compat/contver.bin", "Compat/Config/WillowDlc.ini", "Compat/Localization/INT/WillowGame.int",
-             "Compat/Textures/CharTextures_doppelganger.tfc",
-             "Compat/Audio/Audio_Banks_doppelganger.pck", "Compat/Audio/Audio_Streaming_doppelganger.pck",
-             "Compat/Audio/English(US)/Audio_Banks_doppelganger.pck", "Compat/Audio/English(US)/Audio_Streaming_doppelganger.pck")
-TULIP_CONTENT = "DLC/Tulip/Compat/Content"
-COOKED_FILES = ("GD_Doppelganger_UI.upk",)
+RUNTIME = ("__init__.py", "assets.py", "characterslot.py", "classmods.py", "customs.py", "digijack.py", "dlcbundle.py",
+           "jackbanks.py", "netdiag.py", "perf.py", "playertick.py", "pylzo.py", "remotejack.py", "rooting.py", "skills.py",
+           "upkinflate.py", "wwise_bank_tool.py", "customs_table.json", "customs_unlocks.json")
+ASSETS = os.path.join(HERE, "assets")
 
 README = """The Doppelganger (Handsome Jack) for Borderlands 2, version {version}
 
 Jack from Borderlands: The Pre-Sequel as a seventh character in Borderlands 2. Skill trees,
 Digi-Jacks, class mods, heads and skins. Heads and skins drop from bosses, missions and
 challenges like everyone else's do.
+
+This download contains none of Jack's game content. It is built on your PC, on the first launch,
+from your own copy of Borderlands: The Pre-Sequel, so you need TPS installed (Steam, Epic or GOG,
+any drive; the Doppelganger pack itself does not have to be owned, its files come with the game).
 
 INSTALL
 
@@ -44,33 +42,42 @@ INSTALL
 2. Open your Borderlands 2 folder (the one with Binaries and WillowGame in it), for example:
    C:\Program Files (x86)\Steam\steamapps\common\Borderlands 2
 
-3. Drop everything from this folder (DLC, WillowGame, sdk_mods) into it. No game files get
-   replaced, everything in here is new.
+3. Drop the sdk_mods folder from this download into it.
 
-4. Start the game, enable Doppelganger in the MODS menu, then restart the game. The
-   Doppelganger shows up in the character list when you start a new game.
+4. Start the game. The first launch takes about half a minute longer while Jack's files are
+   built (the log says what it is doing); the mod finds TPS through Steam / Epic / GOG on its
+   own. Enable Doppelganger in the MODS menu if it is not on. The Doppelganger shows up in the
+   character list when you start a new game.
 
-To update, drop the new version in the same way and overwrite.
+   If TPS is not found (the MODS menu entry says so), open the console and type
+   doppelsetup path <your TPS folder>   for example   doppelsetup path D:\Games\BorderlandsPreSequel
+   then restart the game.
 
-NOTES
+UPDATE
 
-- Needs Borderlands 2 on PC with the PythonSDK. The Mechromancer DLC folder (DLC\Tulip) has to
-  exist, which it does on any current Steam install.
-- Heads and skins that come from DLC content (Scarlett, Torgue, Hammerlock, Tina, Digistruct
-  Peak, the Headhunter packs) need that DLC.
-- Single player only. Co-op is untested.
-- Saves made with the Doppelganger need the mod installed. Without it the game shows them as
-  unloadable save data. Put the mod back and they load again.
+Drop the new sdk_mods folder in over the old one and start the game. Only what changed is rebuilt.
+Coming from 0.9.0 / 0.9.1 (the versions that shipped the game files): nothing to do, the files you
+have are the same ones; the first launch just checks them.
 
 REMOVE
 
-Delete the files listed in MANIFEST.txt (paths are relative to the Borderlands 2 folder) and the
-sdk_mods\Doppelganger folder. Nothing else was changed.
+From the main menu, open the console and type   doppelsetup remove   (deletes every built file),
+then delete sdk_mods\Doppelganger and DLC\Doppelganger. Or delete by hand: the built files are the
+ones listed in sdk_mods\Doppelgangerssetsssets_manifest.json ("path" entries), plus those two folders.
+
+NOTES
+
+- Needs Borderlands 2 on PC with the PythonSDK, and Borderlands: The Pre-Sequel installed.
+- Heads and skins that come from BL2 DLC content (Scarlett, Torgue, Hammerlock, Tina, Digistruct
+  Peak, the Headhunter packs) need that DLC.
+- Saves made with the Doppelganger need the mod installed. Without it the game shows them as
+  unloadable save data. Put the mod back and they load again.
 
 CREDITS
 
-Handsome Jack's character content belongs to Gearbox Software and comes from Borderlands: The
-Pre-Sequel. This mod rebuilds it for the Borderlands 2 engine. Thanks to the PythonSDK team.
+Handsome Jack's character content belongs to Gearbox Software and stays in your copy of
+Borderlands: The Pre-Sequel; this mod only describes how to rebuild it for the Borderlands 2
+engine. Thanks to the PythonSDK team.
 """
 
 
@@ -86,21 +93,25 @@ def main(version):
     out = os.path.join(os.path.dirname(HERE), "release", f"Doppelganger_{version}")
     if os.path.exists(out):
         shutil.rmtree(out)
+    manifest_path = os.path.join(ASSETS, "assets_manifest.json")
+    if not os.path.isfile(manifest_path):
+        raise SystemExit("run delta_make.py first (no assets/assets_manifest.json)")
+    m = json.load(open(manifest_path, encoding="utf-8"))
+    # the deltas describe the live files, or they describe nothing
+    stale = []
+    for t in m["targets"]:
+        live = os.path.join(GAME, *t["path"].split("/"))
+        if not os.path.isfile(live) or os.path.getsize(live) != t["size"] or sha1(live) != t["sha1"]:
+            stale.append(t["path"])
+    if stale:
+        raise SystemExit(f"assets are stale for {len(stale)} live file(s) (run delta_make.py): {stale[:5]}")
     files = []      # (relative path, source)
-    for f in DLC_FILES:
-        files.append((f"DLC/Doppelganger/{f}", os.path.join(GAME, "DLC", "Doppelganger", *f.split("/"))))
-    tulip = os.path.join(GAME, *TULIP_CONTENT.split("/"))
-    for f in sorted(os.listdir(tulip)):
-        if f.startswith(("CD_Doppelganger_", "Doppelganger_", "GD_Doppelganger_")) and f.endswith(".upk"):
-            files.append((f"{TULIP_CONTENT}/{f}", os.path.join(tulip, f)))
-    for f in COOKED_FILES:
-        files.append((f"WillowGame/CookedPCConsole/{f}", os.path.join(GAME, "WillowGame", "CookedPCConsole", f)))
     for f in RUNTIME:
         files.append((f"sdk_mods/Doppelganger/{f}", os.path.join(HERE, f)))
-    # sanity: the live streaming package is the backed-up build we mean to ship
-    live = os.path.join(tulip, "GD_Doppelganger_Streaming.upk")
-    if os.path.getsize(live) != os.path.getsize(LIVE_STREAMING_BACKUP) or sha1(live) != sha1(LIVE_STREAMING_BACKUP):
-        raise SystemExit(f"live GD_Doppelganger_Streaming.upk is not {os.path.basename(LIVE_STREAMING_BACKUP)}")
+    for f in sorted(os.listdir(ASSETS)):
+        if f in ("built_state.json", "tps_path.txt"):
+            continue                                   # per-machine state
+        files.append((f"sdk_mods/Doppelganger/assets/{f}", os.path.join(ASSETS, f)))
     missing = [s for _, s in files if not os.path.isfile(s)]
     if missing:
         raise SystemExit("missing: " + ", ".join(missing))
@@ -113,26 +124,22 @@ def main(version):
         size = os.path.getsize(dst)
         total += size
         manifest.append(f"new {size:>12}  {sha1(dst)}  {rel.replace('/', chr(92))}")
-    # the DLC folder's empty Content directory, kept by a placeholder so the zip carries it
-    keep = os.path.join(out, "DLC", "Doppelganger", "Compat", "Content", "README.txt")
-    os.makedirs(os.path.dirname(keep), exist_ok=True)
-    open(keep, "w").write("This folder is part of the Doppelganger DLC layout; the game packages live in DLC\\Tulip\\Compat\\Content.\n")
-    for extra in (keep,):
-        rel = os.path.relpath(extra, out)
-        manifest.append(f"new {os.path.getsize(extra):>12}  {sha1(extra)}  {rel}")
-    open(os.path.join(out, "DOPPELGANGER-README.txt"), "w", newline="\r\n").write(README.format(version=version))
-    open(os.path.join(out, "MANIFEST.txt"), "w", newline="\r\n").write(
-        f"# Doppelganger {version}. Columns: kind, bytes, sha1, path relative to the Borderlands 2 folder\n# {len(manifest)} files, {total} bytes\n" + "\n".join(manifest) + "\n")
+    open(os.path.join(out, "DOPPELGANGER-README.txt"), "w", newline=chr(13) + chr(10)).write(README.format(version=version))
+    built = chr(10).join(f"built {t['size']:>11}  {t['sha1']}  {t['path'].replace('/', chr(92))}" for t in m["targets"])
+    open(os.path.join(out, "MANIFEST.txt"), "w", newline=chr(13) + chr(10)).write(
+        f"# Doppelganger {version}. Columns: kind, bytes, sha1, path relative to the Borderlands 2 folder{chr(10)}"
+        f"# {len(manifest)} files in this download, {total} bytes; the 'built' files are made on your PC by the mod{chr(10)}" + chr(10).join(manifest) + chr(10) + built + chr(10))
     zpath = out + ".zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for root, _dirs, names in os.walk(out):
             for n in names:
                 full = os.path.join(root, n)
                 z.write(full, os.path.relpath(full, out))
-    print(f"{len(manifest)} files, {total / 1e6:.1f} MB -> {out}\nzip: {zpath} ({os.path.getsize(zpath) / 1e6:.1f} MB)")
+    print(f"{len(manifest)} files, {total / 1e6:.1f} MB -> {out}{chr(10)}zip: {zpath} ({os.path.getsize(zpath) / 1e6:.1f} MB); {len(m['targets'])} game files built on the player's PC")
 
 
 LEFTOVERS = ("Binaries/Win32/Plugins/doppel_crumbs.log", "Binaries/Win32/Plugins/beamdump_bl2.log",
+             "DLC/Tulip/Compat/Content/GD_Doppelganger_Streaming.upk",         # 0.9.0's name for the streaming file
              "DLC/Tulip/Compat/Config/WillowDlc.ini.backup_before_doppelganger", "DLC/Tulip/Compat/Content/AAIcon-HandsomeJackAA.swf",
              "sdk_mods/settings/Doppelganger.json")
 

@@ -2558,3 +2558,165 @@ and a skin have applied (bHasHead/bHasSkin), and the fallback path never got the
 seed_default_profile() now assigns the whole array, and ensure_standin_customized() (from the
 stand-in's PostInitBodyComposition) writes the defaults into a stand-in's save copy and requests
 them through its PRI, the path the head picker uses. Verified: preview, in game, save/reload.
+
+### Co-op (2026-09-17)
+
+Tested with two Nucleus Co-op instances on one PC (handler: LAN mode in both, Find Games to join;
+`open <ip>` does not work with BL2's Steamworks net driver). Every finding came from `doppelnet`
+(netdiag.py): a join-handshake trace, a pawn dump, replicated-property lists and a NetIndex probe
+read straight from UObject memory (offset 36), since the SDK has no accessor.
+
+1. The client refused the host's package list: "Downloading package 'UI_Doppelganger' failed:
+   Error opening file". A joining client verifies every package the host's replicated objects
+   live in against its GuidCache (one per DLC: GuidCache_tulip.upk maps Tulip's inner packages to
+   GUIDs); a name in no cache is looked up as a file, and an inner package of ours has none.
+   build_guidcache.py writes GuidCache_doppelganger.upk (317 names) into Tulip's folder, where the
+   engine merges it at startup. upk_stamp_package_guids.py first gave every inner package one
+   consistent GUID across all 135 files (tool-made ones had zero, a few names differed per file).
+2. The host's pawn and the Digi-Jacks then never reached the client. A replicated reference is
+   (package, NetIndex): the NetIndex is the first int of an export's data (second for components)
+   and the inner package's GenerationNetObjectCount in the export table is the budget it must stay
+   under; cooked files keep the source package's numbering (Gaige's Pawn_Mechromancer is 229 of
+   231). Our copies kept TPS numbering under budgets copied from elsewhere (Pawn_DigiJack 2589
+   under 104), -1 for everything our tools cloned (all customization definitions), no budget at
+   all for tool-made packages. upk_fix_net_indices.py renumbers and rebudgets (extras in
+   stock-named packages from 100000 so they cannot collide with stock objects; the stock scan
+   covers every DLC and the base game's non-map packages).
+3. PlayerReplicationInfo.CharacterNameIdDef replicates, and ours was constructed at runtime (no
+   NetIndex): magenta class icon, unknown class on the client. build_roster.py cooks the roster
+   (package/character defs, class and name ids, class definition, profile, cooldown pool) into
+   GD_Doppelganger_Package inside GD_Doppelganger_UI.upk, cloned from the Gaige twins that file
+   carried; characterslot finds them (rooted) instead of constructing. Same object paths, saves
+   unaffected.
+4. Still no pawn: BL2 sends a player's pawn only to clients whose pawn data manager reports the
+   pawn's LinkedOnDemandPackage loaded, and the manager only opens <name>_SF.upk. The streaming
+   file is GD_Doppelganger_Streaming_SF.upk now. Banks are named after the file
+   (GD_Doppelganger_Streaming_SF_SFX / _Voice), so the audio packs were rebuilt; jackbanks and the
+   loaders follow the new name; 0.9.0 installs must delete the old file (release 0.9.1's README).
+5. With the suffix the engine loads the file itself, and does so at the menu, before our bundle is
+   installed: banks made then are empty (skill sounds gone in single player). dlcbundle now refuses
+   the manager's LoadDataPackage for it until the install and defers its own load likewise
+   (DEFER_LOADS_UNTIL_INSTALL, BANKED_PACKAGES); the roster registers at import from the UI package
+   regardless; the menu stand-in is refreshed after the install. The package is rooted the moment
+   it loads: unrooted it was purged at the menu-to-map change and came back with cooked values,
+   which silenced Jack's own lines (the dialog binding is verified by object now, not by flag).
+6. Client side: the host's Python dresses its own actors only. digijack dresses replicated clones
+   (materials, badass tint, resting hologram state, death burst on hide/removal) and binds Jack's
+   dialog group whenever any player in the session is Jack, so a Gaige client hears the host.
+
+Verified: join, class icon, Jack's body on the client, regular and badass clones, bursts, Jack's
+lines and skill sounds on the client. Not done: Merger's wrist lasers on a remote Jack (the client
+cannot read that player's skill grade), the spawn-in ramp on clients, and vehicles in co-op.
+
+### Co-op skills (2026-09-17, later)
+
+The other players' side of the tree, host-driven from `skills.py` (`_ally_tick`, 10 Hz, co-op only):
+
+- **Teamwork / Accountability**: an ally entering Fight For Your Life raises
+  `OzOnFriendlyEnterInjuredState` (SkillInstigator, DamagedFriendly) on Teamwork; every hit an ally
+  takes (`WillowPlayerPawn:TakeDamage` on the host) raises Accountability's `OzOnFriendlyDamaged`
+  with the clone-hit parameter set. Both confirmed.
+- **Commitment**: its own route walks the player list with TPS's `OzBehavior_ArrayAt` (a stub
+  here) to count `AlliesInDownState`; `CE_AddCommitmentStack` then adds THAT MANY stacks and
+  `CE_RemoveAllCommitmentStacks` takes the same count back, so both ran and changed nothing
+  (`doppelskill commitment`: 0 -> 0). The loop is Python now, on the two events the clone route
+  uses, which take a plain 1: `CE_AddCommitmentStackFromClone` once per downed ally a second
+  (Behavior_Delay's default, TPS's cadence) and, once nobody is down, `CE_RemoveCommitmentStack`
+  every 0.1 s for the stacks it added (the graph's own decay rate). Confirmed.
+- **Integrity's first hit**: the graph remembers "hit by Jack" as `DamagedBy` instance data on the
+  enemy (Behavior_AddInstanceDataFromBehaviorContext + CompareObject), all of which BL2 has; an
+  enemy an ally brings under 40% takes the x4 branch on Jack's first shot. Confirmed, nothing to add.
+  `doppelskill instdata` lists the instance data on live AI pawns.
+- **Inspire**: the partner's copy of the inspired / disillusioned line arrives through
+  `GearboxDialogComponent:TalkReplicated` on a WillowDialogEchoActor (no PRI); the line is
+  recognised by its AkEvent path and the screen effect drawn locally. Confirmed.
+- **Supply and Demand, v87** (`build_v87.py`): the ally entry had `EffectTarget =
+  TARGET_Allies_ExcludeSelf`, an enum value BL2's EEffectTarget lacks (BL2: None, Self, Allies,
+  Enemies, All, Pets); the loader reads an unknown enum name as MAX, so it targeted nobody. Now
+  `TARGET_Allies` with `bIncludeSelfAsTarget=False` (Maya's Elated is the same target with the
+  flag True). It is the only such effect in our packages (checked skills, class mods, items in
+  Streaming / Startup / UI). The value is `0.2 x 0.01 x MaxHealth x (1 - health fraction)` per
+  grade evaluated in Jack's context, so allies regenerate only while Jack is hurt;
+  `doppelskill regen` prints every player's health and live regen from the live controllers'
+  pawns (a native call on a torn-down pawn from `find_all` was a hard crash).
+- Found on the way, no effect in BL2: every imported BPD's `ImplementedCustomEvents` name array
+  kept TPS's name indices (UPK Explorer did not know the array's element type); BL2's
+  BehaviorProviderDefinition has no such property, so the loader drops it. Custom events are
+  matched by name in EventData2, which is correct.
+
+### Optimism and Potential particles (v88, 2026-09-17)
+
+`Explosion_Digijack_Optimism` / `_Potential` (the clone's death graph and the AI graph's spawn nova)
+carried BL2's explosive / shock shield novas since v55. `build_v88.py` copies TPS's
+`Quince_FX.Particles.PS_DigiJack_Optimism` (9 emitters: digistruct sprites and two cube-mesh
+bursts, distortion ring, spark streaks, energy ring, spikes, a 4x4 fire-to-smoke flipbook, black
+smoke) and `PS_DigiJack_Potential` (10: ring, sparks, flashes, flare, modulate, heat haze, two
+Eridian-bolt crackle sheets, distortion) with their children and points the explosions at them.
+Materials: everything but four resolves in BL2 through the copied imports; `Mati_Black_Smoke`,
+`Mati_Explosive_Spikes`, `Mati_Fireworks_Crate_Explosion_02` and `Math_Based_Spark_Mat` are not in
+Startup or any map, they are cooked into WillowGame.upk (Startup imports them from there too). The
+four TPS-only ones: the cube face material and cube mesh on Optimism's DigiMesh emitters go the
+DeRez way (Deathtrap's Slag cube instance in the file, `digijack.BURST_CUBE_MODULES` puts the
+neutral runtime instance over it, our fixed TPS cube mesh), the Spikes streaks take BL2's
+`Math_Based_Spark_Mat`, and Potential's two `Mat_EridianBolts_Omni_INST` sheets take the barrage
+comet's `MI_FX_MortarBolts` (runtime `MortarBolts` via `FX_PARTICLE_EMITTERS`). Potential's
+PhysX system reference (`FX_WEP_Explosions_Px...`) is None: no BL2 twin. 209 exports, net indices
+renumbered (Quince_FX budget 3303 -> 3512), package GUIDs unchanged.
+- Potential's nova drew without its green crackle: the two bolt emitters' runtime material is set
+  by `_fx_apply_materials`, which only ran before a barrage / laser cone / Inspire screen; the
+  `_fx_materials_tick` retry loop existed but nothing called it. `player_tick` now runs it from the
+  first tick on every instance (a client draws a remote Jack's nova and comet from the same package).
+
+### Remote Jacks (`remotejack.py`, 2026-09-17)
+
+`doppelskill beams` on Gaige's client: her WillowLightProjectileManager mirrors the host's beams
+(`ReplicatedBeams`, `RepBeamEndPoints`) and redraws them from the source socket, the Root-bone
+sockets `FX_Mark` / `MissionDirectParticle` that `skills._merger_tick` re-places every tick on the
+host's socket objects only; hers held the cooked placement (pitch 0, a fixed yaw), so the beams
+left Jack's chest sideways. remotejack.tick (from digijack's PlayerTick hook, co-op only) re-places
+the same two sockets on every instance for each Jack who is not the local player: at his real
+third-person wrist sockets, aimed at the replicated end point (client) or along his controller's
+view (host, for a client's Jack). Wrist-laser props on remote Jacks: the host sends "Merger
+skilled" through `WillowPawn.MatScalarFadeInfo` (`Behavior_MaterialScalarFade`, name
+`p_MergerSkilled`, grade as value, 5 s after map load and on grade / player-count changes, never
+over a running fade), and clients attach the props when the pawn carries it; the struct's last
+value reaches late joiners with the pawn. Confirmed: beams converge on Jack's aim from Gaige's view.
+Merger's first-person geometry (`tps` origin mode, lead 1) accepted as is.
+
+### No TPS content in the download (0.9.2, 2026-09-17)
+
+The user's call after the tester round: the release must not carry TPS assets; it must stay easy
+to install, update and remove, and work across stores and drives. The download is the mod's code
+plus 3.2 MB of deltas (3.6 MB zipped, was 147 MB); Jack's 144 game files are built on the
+player's machine from their own TPS / BL2 files.
+
+- **Byte-exact first.** `delta_make.py` describes each shipped file as copies out of source files
+  plus our own bytes (64-byte block index, matches extended both ways, copies under 1 KB kept
+  literal). The first run said 27 MB of the streaming file and 91 MB of the customization set
+  were "ours": Jack's body / head / arms / class-mod / wrist-laser textures and a few FX sheets
+  had been inlined through a DXT re-encoder from umodel exports (the same picture, not the same
+  bytes), the three Axton heads' BL2 textures likewise. v89 (`upk_reinline_from_tps.py`) and the
+  customs pass (`build_v90_customs.py` / `upk_reinline_exact.py`) copy every mip from the TPS
+  export or its .tfc chunk instead, and mirror BL2's own streamed mip tables for BL2 textures.
+  A cook-stripped top mip (HJBDClassMod_Nrm, LODBias 2) is dropped and the texture declared at
+  the size that exists. After that: streaming 6.9 MB literal, customs 4.3 MB over 131 files.
+- **Sources.** 174 files: Quince's streaming / startup / dialog packages, the CD_Doppel_* packages
+  of Quince, Marigold, Petunia and Crocus (their Compat folders carry them all: no TPS DLC
+  purchase needed, the Compat copies equal the Lic ones), BL2's CD_Mechro_* templates, three
+  CD_Soldier heads, GD_Tulip_Mechro / Soldier / Assassin / Siren streaming, a few map files, the
+  Tulip and Quince audio packs, and eight texture caches read as chunk subsets (every chunk a
+  source texture streams from, hashed individually, so the builder never hashes a 1.5 GB file).
+  `upkinflate.py` (+ `pylzo.py`, pure Python) inflates identically on both machines.
+- **Builder** (`assets.py`): finds TPS through Steam's library list (registry + the vdf next to
+  BL2), Epic's manifests, GOG's registry keys, the usual paths, or `doppelsetup path <folder>`;
+  size / mtime stamps skip re-hashing; every output is hash-checked before it is written;
+  `doppelsetup status | where | path | build | remove`. All 144 files rebuild identical in 24 s
+  with the game's Python. The 7 files registration needs are built before the mod goes on, the
+  rest in a thread; dlcbundle treats the folder as absent while the thread runs and installs the
+  bundle when it is done.
+- **Restart once.** The engine's package cache only lists files present at startup: the freshly
+  written roster package could not be found by name (the "Unloadable Save Data" dialog on the
+  first try), so a launch that creates new files skips the character slot, builds everything, and
+  shows a training dialog "Jack's files are ready. Restart Borderlands 2". Updates that replace
+  files in place need no restart. Verified: fresh folder -> first launch builds -> dialog ->
+  second launch normal, files identical to the originals.

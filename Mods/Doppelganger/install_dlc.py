@@ -8,7 +8,7 @@ into their own DLC/Doppelganger/Compat folder, and put Tulip back to vanilla.
 
 Layout produced (registered at runtime by dlcbundle.py). Nothing of Tulip's is
 modified; every file below is an addition:
-    DLC/Tulip/Compat/Content/            GD_Doppelganger_Streaming.upk, Doppelganger_Startup_SF.upk,
+    DLC/Tulip/Compat/Content/            GD_Doppelganger_Streaming_SF.upk, Doppelganger_Startup_SF.upk,
                                          CD_Doppelganger_Head/Skin_Default_SF.upk
        ; must resolve by name (head/skin at "Loading default character", the
         startup clone) from the first moment, and the engine's package file cache
@@ -21,9 +21,9 @@ modified; every file below is an addition:
         Config/WillowDlc.ini             our PackageId, licensed/installed
         Content/                         empty (a bundle listing resident packages relinks them -> crash)
         Textures/CharTextures_doppelganger.tfc
-        Audio/Audio_Banks_doppelganger.pck            Init + GD_Doppelganger_Streaming_SFX
+        Audio/Audio_Banks_doppelganger.pck            Init + GD_Doppelganger_Streaming_SF_SFX
         Audio/Audio_Streaming_doppelganger.pck        the one streamed SFX wem
-        Audio/English(US)/Audio_Banks_doppelganger.pck      GD_Doppelganger_Streaming_Voice
+        Audio/English(US)/Audio_Banks_doppelganger.pck      GD_Doppelganger_Streaming_SF_Voice
         Audio/English(US)/Audio_Streaming_doppelganger.pck  Jack's 594 voice wems
 Only English(US) voice is shipped; other languages get no Jack voice bank.
 The engine loads a package's banks when it loads the package as pawn data (at the
@@ -56,7 +56,8 @@ PACKAGE_ID = 26            # BL2 ships 1..20; another community port uses 25
 # Bank names: a package's banks are <file>_SFX / <file>_Voice, so Jack's are named
 # after the streaming file (more names here would ship extra copies of the banks).
 BANK_NAMES = (OUR_FILE,)
-STALE = ["GD_Doppelganger_Audio_SF.upk"]     # the retired empty audio carrier (its bank objects never appeared)
+STALE = ["GD_Doppelganger_Audio_SF.upk",     # the retired empty audio carrier (its bank objects never appeared)
+         "GD_Doppelganger_Streaming.upk"]     # the streaming file before its _SF suffix (2026-09-17); two files of one package would be ambiguous
 
 # Where each package lives. The streaming file / startup clone / head / skin go
 # back to DLC/Tulip/Compat/Content (added files; nothing of Tulip's is touched):
@@ -65,10 +66,11 @@ STALE = ["GD_Doppelganger_Audio_SF.upk"]     # the retired empty audio carrier (
 # launches), while the Tulip folder has been stable for weeks. The UI package
 # stays in CookedPCConsole.
 PACKAGE_DEST = {
-    "GD_Doppelganger_Streaming.upk": os.path.join(TULIP, "Content"),
+    "GD_Doppelganger_Streaming_SF.upk": os.path.join(TULIP, "Content"),
     "Doppelganger_Startup_SF.upk": os.path.join(TULIP, "Content"),
     "CD_Doppelganger_Head_Default_SF.upk": os.path.join(TULIP, "Content"),
     "CD_Doppelganger_Skin_Default_SF.upk": os.path.join(TULIP, "Content"),
+    "GuidCache_doppelganger.upk": os.path.join(TULIP, "Content"),      # build_guidcache.py: inner-package GUIDs for joining clients
     "GD_Doppelganger_UI.upk": COOKED,
 }
 PACKAGES = list(PACKAGE_DEST)

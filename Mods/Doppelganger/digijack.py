@@ -101,6 +101,8 @@ from . import perf
 from . import dlcbundle
 from . import jackbanks
 from . import rooting        # keeps the streaming package's content resident (RF_RootSet ObjectReferencer)
+from . import remotejack     # other players' Jacks on this instance (co-op)
+from . import assets         # Jack's game files built from the player's own TPS / BL2 files
 
 TICK_INTERVAL = 0.1  # seconds between lifecycle checks (was 0.5; the spawn stagger needs the resolution)
 
@@ -275,7 +277,10 @@ DEATH_BURST_SCALE = 1.0       # TPS's Behavior_SpawnParticleSystem spawns it uns
 BURST_CUBE_MASTER = "FX_Tulip_CHAR_Mechromancer.Materials.Mat_DigistructCube_Face"
 BURST_CUBE_COLOR = (1.0, 1.0, 1.0, 1.0)
 BURST_CUBE_MODULES = ("Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_3",
-                      "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_5")
+                      "Quince_FX.Particles.PS_DigiJacks_DeRez.ParticleModuleRequired_5",
+                      # Optimism's explosion (v88) throws the same cubes
+                      "Quince_FX.Particles.PS_DigiJack_Optimism.ParticleModuleRequired_1",
+                      "Quince_FX.Particles.PS_DigiJack_Optimism.ParticleModuleRequired_3")
 _burst_material_done = False
 DEATH_BURST_FALLBACK = (
     ("FX_Tulip_CHAR_Mechromancer.Particles.Part_Summon_DeathTrap", 0.0),
@@ -911,6 +916,39 @@ _dialog_bound: bool | None = None
 _dialog_last_attempt = 0.0
 
 
+def _player_body_bound() -> bool:
+    """Is the player body class still pointing at Jack's group? A purge and reload of the streaming
+    package (a map change while nothing rooted it) brings back the cooked objects with Gaige's group,
+    and the pawn spawned from them stayed silent although the binding had been logged (2026-09-17)."""
+    body_path, (group_path, _) = next(iter(JACK_DIALOG.items()))
+    body = _find_object_any(body_path, "BodyClassDefinition")
+    group = _find_object_any(group_path, "GearboxDialogGroup")
+    if body is None or group is None:
+        return False
+    try:
+        return any(g is not None and g._path_name() == group._path_name() for g in body.DialogGroups)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _jack_in_session(controller: UObject) -> bool:
+    """The local player is Jack, or another player in this game is (a co-op client hears the host's
+    lines only once its own body class carries his group, 2026-09-17)."""
+    try:
+        if is_doppelganger(controller):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for pri in controller.WorldInfo.GRI.PRIArray:
+            name_id = pri.CharacterNameIdDef if pri is not None else None
+            if name_id is not None and str(name_id.CharacterName) == "Jack":
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def _bind_jack_dialog(controller: UObject | None = None) -> bool:
     """
     Point the body classes at Jack's dialog groups / name tags / breathing
@@ -919,18 +957,14 @@ def _bind_jack_dialog(controller: UObject | None = None) -> bool:
     only acts for our own character (the tick calls it before any cast).
     """
     global _dialog_bound, _dialog_last_attempt
-    if _dialog_bound:
+    if _dialog_bound and _player_body_bound():
         return True
     now = time.monotonic()
     if now - _dialog_last_attempt < 5.0:
         return False
     _dialog_last_attempt = now
-    if controller is not None:
-        try:
-            if not is_doppelganger(controller):
-                return False
-        except Exception:
-            return False
+    if controller is not None and not _jack_in_session(controller):
+        return False
     bound = 0
     for body_path, (group_path, name_path) in JACK_DIALOG.items():
         body = _find_object_any(body_path, "BodyClassDefinition")
@@ -1674,6 +1708,96 @@ except Exception:
     unrealsdk.logging.error(f"[Doppelganger] doppelroot command not registered:\n{traceback.format_exc()}")
 
 
+# --- Digi-Jacks of another player (co-op clients, 2026-09-17) -------------------------------------
+#
+# A host's clones replicate to clients as plain WillowAIPawns spawned from the Pawn_DigiJack
+# archetypes; the materials, the badass tint, the summon effect and the death burst are all applied
+# by the host's Python to its own actors and never travel. Clients notice the pawns as they begin
+# play and dress them with the same routines; the death burst plays when the host hides or removes
+# the pawn (both replicate).
+_remote_clones: dict[str, dict] = {}      # pawn path -> state
+
+
+@hook("WillowGame.WillowAIPawn:PostBeginPlay", Type.POST)
+def _on_remote_clone_begin(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    try:
+        if int(obj.Role) == 3:                       # ROLE_Authority: our own spawn, dressed by the spawn path
+            return
+        arch = obj.ObjectArchetype
+        name = str(arch.Name) if arch is not None else ""
+        if not name.startswith("Pawn_DigiJack"):
+            if name.startswith("Default__"):          # an archetype the package map could not deliver
+                unrealsdk.logging.info(f"[Doppelganger] remote AI pawn without archetype: {obj._path_name()} body={obj.BodyClass}")
+            return
+        _remote_clones[obj._path_name()] = {"badass": name.endswith("Badass"), "dressed": False, "gone": False}
+        unrealsdk.logging.info(f"[Doppelganger] remote clone: {obj._path_name()} ({name})")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _tend_remote_clones() -> None:
+    for path, st in list(_remote_clones.items()):
+        try:
+            pawn = unrealsdk.find_object("WillowAIPawn", path)
+        except Exception:  # noqa: BLE001
+            pawn = None
+        hidden = pawn is None
+        if pawn is not None:
+            try:
+                hidden = bool(pawn.bHidden) or float(pawn.GetHealth()) <= 0.0
+            except Exception:  # noqa: BLE001
+                hidden = bool(pawn.bHidden)
+        if pawn is not None and not st["dressed"]:
+            st["dressed"] = True
+            try:
+                _apply_digijack_materials(pawn)
+                if st["badass"]:
+                    _apply_badass_tint(pawn)
+                # straight to the resting hologram state: the host ramps its clones in over the spawn
+                # curve; a client has no driver for that, and a per-pawn instance left at the curve's
+                # start draws nothing (the badass was invisible on the client, 2026-09-17)
+                _effect_off(_holo_materials(pawn))
+            except Exception:  # noqa: BLE001
+                unrealsdk.logging.error("[Doppelganger] remote clone dressing failed: " + traceback.format_exc().splitlines()[-1])
+        if pawn is not None and not st["gone"]:
+            try:
+                fade = pawn.MatScalarFadeInfo
+                going = bool(fade.bRunning) and str(fade.Name) == "p_DigiStructEnable"
+            except Exception:  # noqa: BLE001
+                going = False
+            if going:
+                # the host started its ramp: the death burst for the short dissolve, the de-summon
+                # particles for the long one; its death sound comes replicated with it
+                st["gone"] = True
+                st["fade"] = (time.monotonic(), float(fade.StartValue), float(fade.EndValue), max(0.05, float(fade.FadeTime)))
+                try:
+                    if float(fade.FadeTime) <= DEATH_DISSOLVE_SECONDS + 0.05:
+                        _play_death_burst(pawn, sound=False)
+                except Exception:  # noqa: BLE001
+                    unrealsdk.logging.error("[Doppelganger] remote clone burst failed: " + traceback.format_exc().splitlines()[-1])
+        if pawn is not None and st.get("fade") and not hidden:
+            start, a, b, seconds = st["fade"]
+            elapsed = time.monotonic() - start
+            frac = min(1.0, elapsed / seconds)
+            if seconds > DEATH_DISSOLVE_SECONDS + 0.05:
+                _drive_fx_schedule(st, pawn, elapsed, DESUMMON_PARTICLES, "desummon_fx", "remote de-summon")
+            for mat in _holo_materials(pawn):
+                try:
+                    mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=1.0)
+                    mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=a + (b - a) * frac)
+                except Exception:  # noqa: BLE001
+                    pass
+        elif hidden and not st["gone"]:
+            st["gone"] = True                         # went without a fade (old host): burst now
+            if pawn is not None:
+                try:
+                    _play_death_burst(pawn, sound=False)
+                except Exception:  # noqa: BLE001
+                    pass
+        if pawn is None:
+            _remote_clones.pop(path, None)
+
+
 @hook("WillowGame.WillowPlayerController:PlayerTick")
 def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     global _last_tick_time, _heartbeat_accum, _active, _pc, _action_skill
@@ -1695,6 +1819,10 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # OnActionSkillEnded, which has already set _active False by the time we
     # get here.
     _step("tick in")
+    assets.poll()                 # the background asset build's log lines, and the DLC install once it is done
+    if _remote_clones:
+        _tend_remote_clones()
+    remotejack.tick(obj)          # other players' Jacks: their Merger beams and wrist-laser props (co-op only, returns at once otherwise)
     if _pending_cleanup:
         try:
             _drain_pending_cleanup()
@@ -2259,7 +2387,7 @@ def _play_sound(actor: UObject, path: str, label: str, fallback: str | None = No
     return False
 
 
-def _play_death_burst(pawn: UObject) -> None:
+def _play_death_burst(pawn: UObject, sound: bool = True) -> None:
     """The TPS death burst at the body's centre, scaled like the de-summon entry, plus the death sound."""
     _ensure_burst_material()
     spawned = 0
@@ -2273,9 +2401,19 @@ def _play_death_burst(pawn: UObject) -> None:
                 spawned += 1
         except Exception:
             unrealsdk.logging.error("[Doppelganger] death burst particle failed: " + traceback.format_exc())
-    if DEATH_SOUND:
+    if DEATH_SOUND and sound:
         _play_sound(pawn, DEATH_SOUND, "death", fallback=DEATH_SOUND_FALLBACK)
     unrealsdk.logging.info(f"[Doppelganger] death burst on {pawn}: {spawned} particle system(s)")
+
+
+def _replicate_fade(pawn: UObject, seconds: float, label: str) -> None:
+    """WillowPawn's own replicated material fade (MatScalarFadeInfo), started alongside our ramp with
+    the same curve: it reaches clients within a net update, and they take it as the moment the clone
+    starts to go (burst, dissolve). bHidden alone told them a quarter second late (2026-09-17)."""
+    try:
+        pawn.Behavior_MaterialScalarFade(ScalarName="p_DigiStructEnable", StartValue=5.0, EndValue=DEREZ_RAMP_END, FadeTime=seconds)
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.error(f"[Doppelganger] replicated fade ({label}) failed: " + traceback.format_exc().splitlines()[-1])
 
 
 def _begin_death(entry: dict, pawn: UObject, now: float) -> None:
@@ -2296,6 +2434,7 @@ def _begin_death(entry: dict, pawn: UObject, now: float) -> None:
     except Exception:
         unrealsdk.logging.error("[Doppelganger] skills.on_clone_died failed: " + traceback.format_exc().splitlines()[-1])
     _stop_sounds(pawn, "death")
+    _replicate_fade(pawn, DEATH_DISSOLVE_SECONDS, "death")
     if CLONE_DEATH_TAG:
         _trigger_dialog(pawn, CLONE_DEATH_TAG, "clone death")
     if DEATH_EFFECT:
@@ -2421,6 +2560,7 @@ def _begin_derez(entry: dict, pawn: UObject, now: float) -> None:
     except Exception:
         pass
     _stop_sounds(pawn, "de-rez")
+    _replicate_fade(pawn, DEREZ_RAMP_SECONDS, "de-rez")
     # No de-rez special move: replacing the attack loop's special move on a
     # PlayerMaster-owned clone crashed BL2 every time ("Failed to find function
     # PlayLoopAnim in Action_AttackLoop", 5 of 5 runs, 2026-09-13). The clone
@@ -3733,6 +3873,11 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
         f"level={new_pawn.GetExpLevel()} maxhp={new_pawn.GetMaxHealth():.0f}, "
         f"requested spawn_loc={spawn_loc}, actual post-setup Location={new_pawn.Location})"
     )
+    try:        # what a client will be sent: the archetype by (package, NetIndex), and the roles (co-op, 2026-09-17)
+        unrealsdk.logging.info(f"[Doppelganger] clone net state: archetype={new_pawn.ObjectArchetype._path_name() if new_pawn.ObjectArchetype else None} "
+                               f"role={int(new_pawn.Role)}/{int(new_pawn.RemoteRole)} hidden={bool(new_pawn.bHidden)} class={new_pawn.Class.Name}")
+    except Exception:  # noqa: BLE001
+        pass
     # Skill_DigiJack_DamageBonuses (Kill -> Take Their Freedom's custom event) was activated on each
     # clone by TPS's native action skill; do it from here.
     try:

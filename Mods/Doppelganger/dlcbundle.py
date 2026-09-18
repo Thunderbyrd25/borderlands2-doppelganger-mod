@@ -26,7 +26,7 @@ import time
 import unrealsdk
 from mods_base import hook
 from unrealsdk.commands import add_command
-from unrealsdk.hooks import Type
+from unrealsdk.hooks import Block, Type
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
 DLC_NAME = "doppelganger"
@@ -61,7 +61,12 @@ TULIP_CONTENT_DIR = os.path.join(_GAME_ROOT, "DLC", "Tulip", "Compat", "Content"
 # its own startup; compatibility folders like ours only by a later pass, so the
 # mapping has to be done by the mod first (install_now) and everything of ours
 # loaded after it.
-DEFER_LOADS_UNTIL_INSTALL = False     # the streaming file must load at import (roster registration); its banks are bound later by jackbanks
+# The streaming file is a seek-free package (GD_Doppelganger_Streaming_SF.upk since 2026-09-17): the engine
+# makes its Wwise bank objects (<file>_SFX / _Voice) when the file loads, and a bank made before the
+# install is empty for the session. Its load waits for the install; the roster comes from the UI package
+# (cooked, no banks) so registration at import no longer needs it.
+DEFER_LOADS_UNTIL_INSTALL = True
+BANKED_PACKAGES = ("GD_Doppelganger_Streaming",)      # bare names (with or without _SF) whose load waits for the install
 
 _registered_via = None       # how our entry got in ("enumerator", "manager") once it has
 _installed = False           # the engine has actually installed the bundle (pck files mapped, content path known)
@@ -70,7 +75,10 @@ _LOG = "[Doppelganger] dlc:"
 
 
 def installed_on_disk() -> bool:
-    return os.path.isfile(os.path.join(COMPAT_DIR, "Audio", "Audio_Banks_doppelganger.pck"))
+    """Our DLC folder is complete: the audio pack is there and no asset build is still writing files
+    (the bundle must not be installed over half-built packages; assets.poll installs it after)."""
+    from . import assets
+    return os.path.isfile(os.path.join(COMPAT_DIR, "Audio", "Audio_Banks_doppelganger.pck")) and not assets.busy() and not assets.restart_needed
 
 
 def ready() -> bool:
@@ -83,6 +91,9 @@ def ready() -> bool:
     """
     if not DEFER_LOADS_UNTIL_INSTALL:
         return True
+    from . import assets
+    if assets.busy():
+        return False                      # the files are still being built
     return _installed or not installed_on_disk()
 
 
@@ -108,11 +119,13 @@ def _fire_installed(where: str) -> None:
 
 
 def package_file(name: str) -> str | None:
-    """Absolute path of one of our packages by bare name (with or without the _SF suffix), if it is in our folder."""
-    for candidate in (f"{name}.upk", f"{name}_SF.upk"):
-        path = os.path.join(CONTENT_DIR, candidate)
-        if os.path.isfile(path):
-            return path
+    """Absolute path of one of our packages by bare name (with or without the _SF suffix), in our folder
+    or Tulip's (install_dlc.py keeps the by-name packages there)."""
+    for folder in (CONTENT_DIR, TULIP_CONTENT_DIR, os.path.join(_GAME_ROOT, "WillowGame", "CookedPCConsole")):   # the UI package lives with the cooked files
+        for candidate in (f"{name}.upk", f"{name}_SF.upk"):
+            path = os.path.join(folder, candidate)
+            if os.path.isfile(path) and os.path.basename(path).startswith(("GD_Doppelganger_", "Doppelganger_", "CD_Doppelganger_")):
+                return path
     return None
 
 
@@ -124,15 +137,22 @@ def load_package(name: str):
     behave exactly like unrealsdk.load_package.
     """
     path = package_file(name)
-    if path is not None and not ready():
+    if (name[:-3] if name.endswith("_SF") else name) in BANKED_PACKAGES and not ready():
         raise ValueError(f"{name}: deferred until the Doppelganger bundle is installed (its Wwise banks would load empty)")
-    try:
-        pkg = unrealsdk.load_package(name)
-        if pkg is not None or path is None:
+    # The engine's own loader opens cooked character packages as <name>_SF.upk (the streaming file is
+    # GD_Doppelganger_Streaming_SF.upk since 2026-09-17, so clients' pawn data manager can load it),
+    # so a bare name is tried both ways before the path fallback.
+    for attempt in (name, name + "_SF") if not name.endswith("_SF") else (name,):
+        try:
+            pkg = unrealsdk.load_package(attempt)
+        except Exception:
+            if path is None:
+                raise
+            pkg = None
+        if pkg is not None:
             return pkg
-    except Exception:
-        if path is None:
-            raise
+    if path is None:
+        return None
     pkg = unrealsdk.load_package(path)
     unrealsdk.logging.info(f"{_LOG} loaded {name} by path ({path}) -> {pkg}")
     return pkg
@@ -356,7 +376,29 @@ def _on_frontend(obj: UObject, args: WrappedStruct, ret: None, func: BoundFuncti
     ensure_installed("FrontendGFxMovie:Start")
 
 
-ALL_HOOKS = (_on_install_all, _on_install_all_dev, _after_install_all, _after_install_all_dev, _on_frontend)
+# The pawn data manager names a character package's Wwise banks after the file it loads
+# (<file>_SFX / _Voice) and loads them right there. Since the streaming file carries the _SF suffix
+# (2026-09-17, so clients can load it for a Jack host), the manager can open it itself, and does so at
+# the main menu for the last-played Jack: before our bundle is installed, so the pck is not mapped
+# yet and the SFX bank stays empty for the session (voice lines played, no skill sounds). Until the
+# install the request is refused, as it failed by itself while the file had no suffix; the character
+# load after the install makes the banks properly.
+_STREAMING_PACKAGE = "GD_Doppelganger_Streaming"
+_refused_loads = 0
+
+
+@hook("WillowGame.WillowPlayerPawnDataManager:LoadDataPackage", Type.PRE)
+def _hold_streaming_until_installed(obj: UObject, args: WrappedStruct, ret: bool, func: BoundFunction):
+    global _refused_loads
+    if _installed or str(args.PackageName) != _STREAMING_PACKAGE:
+        return None
+    _refused_loads += 1
+    if _refused_loads <= 3:
+        unrealsdk.logging.info(f"{_LOG} LoadDataPackage({_STREAMING_PACKAGE}) refused before the install (#{_refused_loads})")
+    return Block, False
+
+
+ALL_HOOKS = (_on_install_all, _on_install_all_dev, _after_install_all, _after_install_all_dev, _on_frontend, _hold_streaming_until_installed)
 
 
 # ---------------------------------------------------------------- doppeldlc

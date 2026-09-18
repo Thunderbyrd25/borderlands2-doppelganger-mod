@@ -694,6 +694,7 @@ def reset_session() -> None:
     _merger_socket_backup.clear()
     _tracked_projectiles.clear()
     _merger_hit_dist.clear()
+    reset_commitment_loop()
     unrealsdk.logging.info(f"{TAG} session caches reset (level change)")
 
 
@@ -1637,9 +1638,11 @@ def _on_merger_beam(obj: UObject, args: WrappedStruct, ret, func: BoundFunction)
             return
         _merger_beams_until = time.monotonic() + 5.0
         _merger_beam_sockets.clear()
-        global _merger_motion_lines
+        global _merger_motion_lines, _merger_draw_lines
         _merger_motion_lines = 0
+        _merger_draw_lines = 0
         _merger_prev_origin.clear()
+        _merger_draw_sample.clear()
         if _fired.get("merger:fire", 0) < 3:
             unrealsdk.logging.info(f"{TAG} Merger beam node {obj.Name} on {args.ContextObject}")
         _fired["merger:fire"] = _fired.get("merger:fire", 0) + 1
@@ -1884,6 +1887,8 @@ _merger_hit_dist: dict = {}              # beam index -> distance from the camer
 MERGER_CONVERGE_RATE = 12.0              # 1/s: easing rate of the shared aim distance
 MERGER_LEAD = 1.0                        # frames of pawn velocity the origin is led by (`doppelskill beamlead x`). Measured 2026-09-15: PlayerTick runs before the pawn's move, the beam manager samples the socket before it too, the camera after; one frame of motion
 _merger_motion_lines = 0                 # per activation: lag measurement lines while moving
+_merger_draw_lines = 0                   # per activation: rendered-camera mismatch lines
+_merger_draw_sample: dict[str, tuple] = {}
 _merger_prev_origin: dict[str, tuple] = {}
 _last_dt = 1.0 / 60.0
 _last_view_yaw: int | None = None
@@ -2125,7 +2130,7 @@ def _merger_tick_body(now: float) -> None:
                     _log_once("merger:attprobe", "Merger attachment probe failed: " + traceback.format_exc().splitlines()[-1])
             # lag measurement while moving: where the engine's start point sits against the origin
             # we asked for last tick and this tick, along the velocity (in frames) and across it
-            global _merger_motion_lines
+            global _merger_motion_lines, _merger_draw_lines
             try:
                 vel = pawn.Velocity
                 speed = math.sqrt(vel.X * vel.X + vel.Y * vel.Y + vel.Z * vel.Z)
@@ -2153,6 +2158,37 @@ def _merger_tick_body(now: float) -> None:
                     _merger_motion_lines += 1
                 if fp is not None:
                     _merger_prev_origin[socket] = (fp.X, fp.Y, fp.Z)
+                # the drawn mismatch: CameraCache.POV is the camera the LAST frame was rendered with,
+                # so last frame's engine start point is compared with where that camera put the wrist
+                # (the socket's camera-frame offset carried over), along the velocity in frames
+                if fp is not None and speed > 150.0:
+                    last = _merger_draw_sample.get(socket)
+                    pov = pc.PlayerCamera.CameraCache.POV
+                    if last is not None and _merger_draw_lines < 40:
+                        (ox, oy, oz), (sx, sy_, sz), lvh, lspeed, ldt = last
+                        pr, py = pov.Rotation.Pitch * math.pi / 32768.0, pov.Rotation.Yaw * math.pi / 32768.0
+                        Fc = (math.cos(pr) * math.cos(py), math.cos(pr) * math.sin(py), math.sin(pr))
+                        Rc = (-math.sin(py), math.cos(py), 0.0)
+                        Uc = (-math.sin(pr) * math.cos(py), -math.sin(pr) * math.sin(py), math.cos(pr))
+                        drawn = (pov.Location.X + ox * Fc[0] + oy * Rc[0] + oz * Uc[0], pov.Location.Y + ox * Fc[1] + oy * Rc[1] + oz * Uc[1], pov.Location.Z + ox * Fc[2] + oy * Rc[2] + oz * Uc[2])
+                        dd = (sx - drawn[0], sy_ - drawn[1], sz - drawn[2])
+                        along = _dot(dd, lvh)
+                        perp = math.sqrt(max(0.0, _dot(dd, dd) - along * along))
+                        unrealsdk.logging.info(f"{TAG} Merger draw {socket}: last frame's beam start vs the wrist as rendered: {along / (lspeed * ldt):+.2f} frames along the motion ({along:+.1f} u), {perp:.1f} u across; lead {MERGER_LEAD} speed {lspeed:.0f} dt {ldt * 1000:.1f}ms")
+                        _merger_draw_lines += 1
+                    # this frame's sample: the socket offset in the view frame the origin was built in
+                    cam_now = pawn.GetPawnViewLocation()
+                    vr = pc.Rotation
+                    pr, py = vr.Pitch * math.pi / 32768.0, vr.Yaw * math.pi / 32768.0
+                    Fv = (math.cos(pr) * math.cos(py), math.cos(pr) * math.sin(py), math.sin(pr))
+                    Rv = (-math.sin(py), math.cos(py), 0.0)
+                    Uv = (-math.sin(pr) * math.cos(py), -math.sin(pr) * math.sin(py), math.cos(pr))
+                    lead_v = MERGER_LEAD * _last_dt
+                    dv = (fp.X - cam_now.X - vel.X * lead_v, fp.Y - cam_now.Y - vel.Y * lead_v, fp.Z - cam_now.Z - vel.Z * lead_v)   # the un-led offset
+                    sp = b.CurrentStartPoint
+                    _merger_draw_sample[socket] = ((_dot(dv, Fv), _dot(dv, Rv), _dot(dv, Uv)), (sp.X, sp.Y, sp.Z), (vel.X / speed, vel.Y / speed, vel.Z / speed), speed, _last_dt)
+                elif speed <= 150.0:
+                    _merger_draw_sample.pop(socket, None)
             except Exception:
                 _log_once("merger:lagprobe", "Merger lag probe failed: " + traceback.format_exc().splitlines()[-1])
     except Exception:
@@ -2423,6 +2459,10 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
     global _last_dt
     if 0.0 < dt < 0.5:
         _last_dt = dt
+    # the imported particles' runtime materials, from the first tick on any instance: a Gaige client
+    # draws a remote Jack's Potential nova and barrage comet from the same package (2026-09-17: the
+    # tick existed but nothing called it; the nova's crackle sheets drew the package stand-in)
+    _fx_materials_tick()
     if not ours:
         return
     t = time.perf_counter()
@@ -2452,6 +2492,7 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         _laser_surplus_census()
         t = perf.section("skills.tick laser_surplus_census", t)
         _disillusion_tick(obj)
+        _ally_tick(obj)
         _screen_fx_bar_tick(obj)
         _skill_key_hold_tick(obj)
         t = perf.section("skills.tick disillusion+fxbar+keyhold", t)
@@ -3032,6 +3073,8 @@ FX_PARTICLE_EMITTERS = {
     # keys are EmitterName OR the emitter object's name (three of this system's emitters are unnamed)
     "Quince_FX.Particles.Part_BadassShot_Fire": {"ribbon_dark": "MortarTrail", "ParticleSpriteEmitter_11": "MortarFlare", "ParticleSpriteEmitter_12": "MortarEmbers",
                                                  "ParticleSpriteEmitter_2": "MortarBurst", "ParticleSpriteEmitter_3": "MortarBolts"},
+    # v88: Potential's spawn nova; its two crackle sheets are TPS's Mat_EridianBolts_Omni_INST, the comet's bolt material
+    "Quince_FX.Particles.PS_DigiJack_Potential": {"ParticleSpriteEmitter_7": "MortarBolts", "Flat": "MortarBolts"},
 }
 FX_PACKAGE_MATERIALS = {"SadJack": "MI_FX_SadJackBL2"}      # v60 clone names that differ from the runtime names
 FX_MATERIAL_MODE = "runtime"                     # "runtime" (built here) or "package" (the v60 clones); `doppelskill fxmat x`
@@ -3716,6 +3759,160 @@ def _on_my_mark(pc: UObject, force: bool = False) -> str:
     return how
 
 
+# --- allies (co-op, 2026-09-17) ---------------------------------------------------------------------
+#
+# TPS's native raisers for the friendly events covered players as well as Digi-Jacks. The clone
+# side is bridged above (on_clone_damaged, on_clone_died); this is the player side, from the
+# host's view of the other players' pawns: OzOnFriendlyEnterInjuredState (Teamwork, Commitment;
+# params SkillInstigator, DamagedFriendly) when an ally goes into Fight For Your Life, and
+# OzOnFriendlyDamaged (Accountability) for every hit an ally takes, as for a clone.
+_ally_injured: dict[str, bool] = {}
+_ally_next = 0.0
+_ally_logged = 0
+
+
+def _ally_pawns(pc: UObject) -> list:
+    out = []
+    try:
+        me = pc.Pawn
+        team = pc.PlayerReplicationInfo.Team if pc.PlayerReplicationInfo is not None else None
+        for pri in pc.WorldInfo.GRI.PRIArray:
+            if pri is None or pc.PlayerReplicationInfo is None or pri.Name == pc.PlayerReplicationInfo.Name:
+                continue
+            if team is not None and pri.Team is not None and pri.Team.Name != team.Name:
+                continue
+            pawn = None
+            for p in unrealsdk.find_all("WillowPlayerPawn"):
+                try:
+                    if not p.Name.startswith("Default__") and p.PlayerReplicationInfo is not None and p.PlayerReplicationInfo.Name == pri.Name and p != me:
+                        pawn = p
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+            if pawn is not None:
+                out.append(pawn)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _ally_tick(pc: UObject) -> None:
+    """10 Hz: an ally entering Fight For Your Life raises the friendly-injured event on Teamwork and
+    Commitment (only while another player is in the game)."""
+    global _ally_next, _ally_logged
+    now = time.monotonic()
+    if now < _ally_next:
+        return
+    _ally_next = now + 0.1
+    try:
+        if int(pc.WorldInfo.NetMode) == 0:            # NM_Standalone
+            return
+    except Exception:  # noqa: BLE001
+        return
+    current: dict[str, bool] = {}
+    for pawn in _ally_pawns(pc):
+        try:
+            injured = bool(pawn.bIsInjured) and not pawn.IsDead()
+        except Exception:  # noqa: BLE001
+            continue
+        was = _ally_injured.get(pawn.Name, False)
+        current[pawn.Name] = injured
+        if injured and not was:
+            fired = fire("Teamwork", "OzOnFriendlyEnterInjuredState", other=pawn, params=event_params(pc, pawn))
+            if _ally_logged < 10:
+                _ally_logged += 1
+                unrealsdk.logging.info(f"{TAG} ally {pawn.Name} entered Fight For Your Life: OzOnFriendlyEnterInjuredState -> Teamwork {fired}")
+    _ally_injured.clear()
+    _ally_injured.update(current)                 # a pawn that died or respawned drops out with its flag
+    _commitment_tick(pc, now)
+
+
+# Commitment while an ally is down. The graph's own route (OzOnFriendlyEnterInjuredState ->
+# Commitment_DownState -> CE_StartAddingStacks) walks the player list with TPS's OzBehavior_ArrayAt
+# (stubbed here) to count AlliesInDownState, then CE_AddCommitmentStack adds THAT MANY stacks and
+# CE_RemoveAllCommitmentStacks takes the same number back one every 0.1 s; with the walk dead the
+# count stays 0, so both events run and change nothing (probed 2026-09-17: stacks 0 -> 0). The two
+# events the clone route uses take a plain 1: CE_AddCommitmentStackFromClone (stacks < 999 -> +1) and
+# CE_RemoveCommitmentStack (stacks > 0 -> -1). So the loop is run here with those: one stack per
+# downed ally a second (TPS's cadence, Behavior_Delay's default 1 s), and once nobody is down the
+# stacks this loop added come off one every 0.1 s, the graph's own decay rate.
+COMMITMENT_STACK_PERIOD = 1.0
+COMMITMENT_DECAY_PERIOD = 0.1
+COMMITMENT_STACK_CAP = 999
+_commitment_down = False
+_commitment_next_stack = 0.0
+_commitment_next_decay = 0.0
+_commitment_ally_stacks = 0                       # stacks this loop put on (the clone route's have their own 6 s timers)
+
+
+def _commitment_tick(pc: UObject, now: float) -> None:
+    global _commitment_down, _commitment_next_stack, _commitment_next_decay, _commitment_ally_stacks
+    downed = sum(1 for v in _ally_injured.values() if v)
+    down = downed > 0
+    if down and not _commitment_down:
+        _commitment_next_stack = now                   # the first stack at once, like CE_StartAddingStacks
+    if down:
+        if now >= _commitment_next_stack and grade("Commitment", pc) > 0:
+            _commitment_next_stack = now + COMMITMENT_STACK_PERIOD
+            for _ in range(downed):
+                if _commitment_ally_stacks >= COMMITMENT_STACK_CAP:
+                    break
+                if fire("Commitment", "CE_AddCommitmentStackFromClone", pc=pc):
+                    _commitment_ally_stacks += 1
+    elif _commitment_ally_stacks > 0:
+        if _commitment_down:
+            _commitment_next_decay = now + COMMITMENT_DECAY_PERIOD
+        elif now >= _commitment_next_decay:
+            _commitment_next_decay = now + COMMITMENT_DECAY_PERIOD
+            _commitment_ally_stacks -= 1
+            fire("Commitment", "CE_RemoveCommitmentStack", pc=pc)
+    _commitment_down = down
+
+
+def reset_commitment_loop() -> None:
+    """Map change / respec: the graph's OnActivated zeroes the stacks, so the loop's count goes too."""
+    global _commitment_down, _commitment_ally_stacks
+    _commitment_down = False
+    _commitment_ally_stacks = 0
+    _ally_injured.clear()
+
+
+def on_ally_damaged(pawn: UObject, damage: float, instigator: UObject | None) -> None:
+    """Accountability: an ally taking damage is a friendly taking damage (TPS's raiser covered players)."""
+    if damage <= 0.0:
+        return
+    pc = _pc()
+    if pc is None or pawn == pc.Pawn or grade("Accountability", pc) <= 0:
+        return
+    enemy = None
+    try:
+        enemy = instigator.Pawn if instigator is not None and hasattr(instigator, "Pawn") else instigator
+    except Exception:  # noqa: BLE001
+        enemy = None
+    try:
+        if enemy is not None and enemy == pc.Pawn:
+            return
+        health, max_health = float(pawn.GetHealth()), float(pawn.GetMaxHealth())
+    except Exception:  # noqa: BLE001
+        health, max_health = 0.0, 0.0
+    fire("Accountability", "OzOnFriendlyDamaged", other=pawn,
+         params=event_params(pc, None, pawn, enemy, float(damage), health, max_health))
+
+
+@hook("WillowGame.WillowPlayerPawn:TakeDamage", Type.PRE, hook_identifier="doppel_ally_damage")
+def _on_player_pawn_damaged(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """Every player pawn's hits reach the host; the other players' are Jack's allies' (same team)."""
+    try:
+        if int(obj.Role) != 3:                            # only the authority sees real damage
+            return
+        pc = _pc()
+        if pc is None or obj == pc.Pawn or not _ours(pc):
+            return
+        on_ally_damaged(obj, float(args.Damage), args.InstigatedBy)
+    except Exception:  # noqa: BLE001
+        _log_once("ally:damage", "ally damage bridge failed: " + traceback.format_exc().splitlines()[-1])
+
+
 # --- Inspire diagnostic --------------------------------------------------------------------------
 _inspire_logged = 0
 _dialog_probe: dict = {}
@@ -3875,6 +4072,39 @@ def _on_dialog_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction
         pass
 
 
+INSPIRE_TAGS = {"VOBD_Gen_Start_Inspiration": "inspired", "VOBD_Gen_React_Disappointment": "disillusioned"}
+_remote_inspire_logged = 0
+
+
+@hook("GearboxFramework.GearboxDialogComponent:TalkReplicated", Type.PRE, hook_identifier="doppel_remote_inspire")
+def _on_remote_inspire(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """Another player's Jack inspires (or is disillusioned): his line arrives here on every other
+    machine with its event tag, and TPS showed the screen effect and played the sting for the
+    whole party. The local player's own lines go through _on_dialog_event instead (co-op, 2026-09-17)."""
+    global _remote_inspire_logged
+    try:
+        data = args.NewDialogData
+        tag = data.EventTag
+        which = INSPIRE_TAGS.get(str(tag.Name)) if tag is not None else None
+        if which is None:
+            return
+        # the component's owner is a WillowDialogEchoActor, not the speaker: Jack's lines are told
+        # apart by their event (Ake_Quince_VOBD.Dlc_Quince_VOBD_PL_Doppelganger.*)
+        event = data.TalkAkEvent
+        if event is None or "Doppelganger" not in event._path_name():
+            return
+        pc = _pc()
+        if pc is None or pc.Pawn is None or _ours(pc):
+            return                                # the local Jack's own lines: _on_dialog_event / _disillusion_tick
+        if _remote_inspire_logged < 6:
+            _remote_inspire_logged += 1
+            unrealsdk.logging.info(f"{TAG} remote Inspire ({which}): {event.Name}")
+        _play_ak(pc.Pawn, INSPIRE_AK["rainbow" if which == "inspired" else "disillusioned"])
+        _inspire_screen(pc, which)
+    except Exception:  # noqa: BLE001
+        _log_once("inspire:remote", "remote Inspire failed: " + traceback.format_exc().splitlines()[-1])
+
+
 _disillusion_next = 0.0
 
 
@@ -3981,7 +4211,7 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
         _log_once("ffyl:cast", "Potential FFYL cast failed: " + traceback.format_exc().splitlines()[-1])
 
 
-ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event) + ((_on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act) if DIALOG_PROBE else ())
+ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire) + ((_on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act) if DIALOG_PROBE else ())
 
 
 # --- console -----------------------------------------------------------------------------------------------------------------
@@ -4161,6 +4391,34 @@ def _command(line: str, cmd_len: int) -> None:
             if len(parts) >= 2:
                 MERGER_BEAM_SCALE = float(parts[1])
             out(f"{TAG} Merger beam particle scale {MERGER_BEAM_SCALE}")
+        elif parts[0] == "beams":
+            # every light-projectile manager's live beams, on any instance: who owns it, where each beam
+            # starts / points / ends and what its source and target data say (co-op: does a client mirror
+            # the host's Merger beams, and from which socket?)
+            from .netdiag import replicated
+            replicated("WillowLightProjectileManager")
+            n = 0
+            for mgr in unrealsdk.find_all("WillowLightProjectileManager", exact=False):
+                try:
+                    owner = mgr.PawnOwner
+                    if mgr.Name.startswith("Default__") or owner is None:
+                        continue
+                    beams = []
+                    for i, b in enumerate(mgr.MyBeams):
+                        core = b.CoreBeamState
+                        if not core.bEnabled:
+                            continue
+                        src, tgt = core.SourceData, core.TargetData
+                        beams.append(f"[{i}] src {src.Actor.Name if src.Actor is not None else None}:{src.Socket} weapon={bool(src.bUseWeapon)} off {_v(src.Offset)}"
+                                     f" tgt {tgt.Actor.Name if tgt.Actor is not None else None}:{tgt.Socket} locked={bool(core.bLocked)}"
+                                     f" start {_v(b.CurrentStartPoint)} dir {_v(b.CurrentDirection)} end {_v(b.CurrentEndPoint)} part {b.PartRef.Name if b.PartRef is not None else None}")
+                    n += 1
+                    out(f"{TAG} {mgr.Name} owner {owner.Name} (role {int(owner.Role)}, remote role {int(owner.RemoteRole)}): {len(beams)} live beam(s)")
+                    for line in beams:
+                        out(f"{TAG}    {line}")
+                except Exception:  # noqa: BLE001
+                    out(f"{TAG} beam probe: " + traceback.format_exc().splitlines()[-1])
+            out(f"{TAG} {n} manager(s) with an owner")
         elif parts[0] == "beamlead":
             if len(parts) >= 2:
                 MERGER_LEAD = float(parts[1])
@@ -4224,6 +4482,58 @@ def _command(line: str, cmd_len: int) -> None:
             out(f"{TAG} LoadDataPackage -> {r}; LoadSkillTreeDefinition now -> {t}")
         elif parts[0] == "tree":
             out(f"{TAG} " + tree_report(pc))
+        elif parts[0] == "commitment":
+            # one-shot probe of the stack pipeline: the live Commitment / Feedback instances, the stack
+            # attribute before and after one CE_AddCommitmentStack (the graph's SimpleMath runs inside
+            # the kernel call), then the removal event; `doppelskill commitment` in any game mode
+            stacks_path = "Quince_Doppel_GreaterGood.Misc.Att_Commitment_CurrentStacks"
+            states = {0: "Deactivated", 1: "Active", 2: "Paused"}
+            for leaf in ("Commitment", "Commitment_Feedback"):
+                sk = active_skill(leaf, pc)
+                out(f"{TAG} {leaf}: " + ("no live instance" if sk is None else f"state {states.get(int(sk.SkillState), sk.SkillState)}, grade {sk.Grade}, instigator {sk.SkillInstigator.Name if sk.SkillInstigator is not None else '-'}"))
+            for ctx, label in ((pc, "pc"), (pc.Pawn, "pawn")):
+                out(f"{TAG} stacks before ({label}): {attr_value(stacks_path, ctx)}")
+            ok = fire("Commitment", "CE_AddCommitmentStackFromClone", pc=pc)
+            out(f"{TAG} CE_AddCommitmentStackFromClone -> {ok}; stacks now pc={attr_value(stacks_path, pc)} pawn={attr_value(stacks_path, pc.Pawn)}")
+            if len(parts) > 1 and parts[1] == "clear":
+                ok = fire("Commitment", "CE_RemoveCommitmentStack", pc=pc)
+                out(f"{TAG} CE_RemoveCommitmentStack -> {ok}; stacks now pc={attr_value(stacks_path, pc)}")
+        elif parts[0] == "regen":
+            # Supply and Demand: every player's live health regen (HP/s) next to their health. The ally
+            # entry evaluates in Jack's context (as Maya's Elated does), so it is 0 while Jack is at full
+            # health whatever the ally's own health is. Pawns come from the live controllers only:
+            # find_all("WillowPlayerPawn") also lists torn-down pawns, and a native call on one is a crash.
+            regen_path = "D_Attributes.HealthResourcePool.HealthPassiveRegenerationRate"
+            for pri in pc.WorldInfo.GRI.PRIArray:
+                try:
+                    ctrl = pri.Owner if pri is not None else None
+                    pawn = ctrl.Pawn if ctrl is not None else None
+                    if pawn is None:
+                        out(f"{TAG} {pri.PlayerName if pri is not None else '?'}: no pawn")
+                        continue
+                    hp = attr_value("D_Attributes.HealthResourcePool.HealthCurrentValue", pawn)
+                    mx = attr_value("D_Attributes.HealthResourcePool.HealthMaxValue", pawn)
+                    name_id = pri.CharacterNameIdDef
+                    who = str(name_id.CharacterName) if name_id is not None else "?"
+                    out(f"{TAG} {pri.PlayerName} ({who}, {pawn.Name}): health {hp}/{mx}, regen {attr_value(regen_path, pawn)} HP/s")
+                except Exception:  # noqa: BLE001
+                    out(f"{TAG} regen probe: " + traceback.format_exc().splitlines()[-1])
+        elif parts[0] == "instdata":
+            # Integrity's first-hit memory: the 'DamagedBy' instance data its graph writes on each enemy
+            # Jack has hit. Lists every live AI pawn carrying instance data.
+            found = 0
+            for pawn in unrealsdk.find_all("WillowAIPawn"):
+                try:
+                    if pawn.Name.startswith("Default__") or pawn.IsDead():
+                        continue
+                    data = list(pawn.InstanceData)
+                except Exception:  # noqa: BLE001
+                    continue
+                if not data:
+                    continue
+                found += 1
+                out(f"{TAG} {pawn.Name} ({pawn.Class.Name}): " + "; ".join(str(d) for d in data))
+            out(f"{TAG} {found} AI pawn(s) carry instance data")
         elif parts[0] == "starttime":
             from . import digijack
             att = attr_value("GD_Doppelganger_Skills.Skills_Misc.Att_DigiJack_StartTime", pc)

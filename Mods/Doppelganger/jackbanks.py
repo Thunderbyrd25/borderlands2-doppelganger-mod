@@ -5,7 +5,7 @@ A seek-free package's banks (<file>_SFX from Audio_Banks_<dlc>.pck, <file>_Voice
 from <language>/Audio_Banks_<dlc>.pck) are loaded by the engine when IT loads
 the package as the player's pawn data; not when the SDK loads it at import.
 Measured 2026-09-12: no bank objects exist after the import-time load; the
-engine creates Transient.GD_Doppelganger_Streaming_SFX / _Voice at the
+engine creates Transient.GD_Doppelganger_Streaming_SF_SFX / _Voice at the
 character load (~20 s after our DLC bundle is installed, even when the menu is
 clicked through as fast as possible) and, at the same time, sets
 AkEvent.RequiredBank on the package's events to those bank objects. Since the
@@ -30,7 +30,7 @@ from unrealsdk.commands import add_command
 from . import dlcbundle
 from .wwise_bank_tool import Bank, Pck, fnv1_32
 
-BANK_BASE = "GD_Doppelganger_Streaming"     # engine-made AkBank objects: Transient.<base>_SFX / _Voice
+BANK_BASE = "GD_Doppelganger_Streaming_SF"  # engine-made AkBank objects: Transient.<file>_SFX / _Voice (the file is the _SF one)
 _LOG = "[Doppelganger] banks:"
 
 _event_kind: dict[int, str] | None = None   # Wwise event id -> "SFX" | "Voice"

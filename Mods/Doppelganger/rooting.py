@@ -69,6 +69,7 @@ def _streaming_file() -> str:
     """The .upk on disk: DLC/Tulip/Compat/Content (where install_dlc.py puts it; a folder the
     engine installs at startup, so by-name loads work), else our own folder or CookedPCConsole."""
     candidates = [
+        os.path.join(dlcbundle._GAME_ROOT, "DLC", "Tulip", "Compat", "Content", STREAMING + "_SF.upk"),
         os.path.join(dlcbundle._GAME_ROOT, "DLC", "Tulip", "Compat", "Content", STREAMING + ".upk"),
         dlcbundle.package_file(STREAMING),
         os.path.join(dlcbundle._GAME_ROOT, "WillowGame", "CookedPCConsole", STREAMING + ".upk"),

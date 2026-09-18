@@ -136,6 +136,23 @@ def ensure_our_packages_loaded() -> None:
             unrealsdk.logging.info(f"[Doppelganger] loaded package {package}")
         except Exception as e:  # noqa: BLE001; a package we haven't created yet is fine
             unrealsdk.logging.info(f"[Doppelganger] load_package({package}) failed: {e!r}")
+    # Rooted right away: unrooted, the package was purged at the menu-to-map transition and reloaded
+    # with cooked values, and everything written to its objects at the menu (dialog groups, the
+    # cooldown attribute) was gone with it (2026-09-17).
+    try:
+        rooting.refresh("post-install load")
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.info(f"[Doppelganger] rooting after the install failed: {e!r}")
+    # The menu built Jack's cliff stand-in while the pawn package was still held back (dlcbundle refuses
+    # the engine's early load of it); now that it is resident, build the stand-in again.
+    try:
+        from mods_base import get_pc
+        pc = get_pc()
+        if pc is not None and pc.WorldInfo is not None and pc.WorldInfo.IsMenuLevel():
+            pc.RefreshPlayerStandIn()
+            unrealsdk.logging.info("[Doppelganger] menu stand-in refreshed after the install")
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.info(f"[Doppelganger] stand-in refresh skipped: {e!r}")
 
 
 def _find_doppelganger_skill_tree():
@@ -324,26 +341,38 @@ def _safe_find_object(cls: str, name: str) -> UObject | None:
         return None
 
 
+_RF_ROOTSET = 0x4000
+
+
+def _roster_object(cls: str, leaf: str, template: UObject | None = None) -> UObject:
+    """One of the roster objects from GD_Doppelganger_Package, the cooked package inside
+    GD_Doppelganger_UI.upk (build_roster.py, 2026-09-17). Cooked objects have a NetIndex, so a
+    host's PlayerReplicationInfo.CharacterNameIdDef reaches joining clients; the runtime-constructed
+    ones never did. Rooted so no map transition's garbage collection takes them. Falls back to
+    constructing (an older UI package) with a warning."""
+    obj = _safe_find_object(cls, f"{_PACKAGE_NAME}.{leaf}")
+    if obj is None:
+        unrealsdk.logging.warning(f"[Doppelganger] {_PACKAGE_NAME}.{leaf} is not in the UI package; constructing it (not replicable)")
+        pkg = _safe_find_object("Package", _PACKAGE_NAME) or construct_object("Package", None, _PACKAGE_NAME)
+        obj = construct_object(cls, pkg, leaf, template_obj=template) if template is not None else construct_object(cls, pkg, leaf)
+    try:
+        if not int(obj.ObjectFlags) & _RF_ROOTSET:
+            obj.ObjectFlags = int(obj.ObjectFlags) | _RF_ROOTSET
+    except Exception:  # noqa: BLE001
+        pass
+    return obj
+
+
 def register_doppelganger_slot() -> None:
     """
     Idempotent: safe to call more than once (e.g. mod disable/re-enable, or any of the
     re-registration hooks below firing repeatedly). Checks for our own objects by name
     before constructing/registering anything new.
     """
-    if not dlcbundle.ready():
-        # Registration needs our packages (Jack's class def is built from the
-        # objects in the streaming file), and loading them before the bundle
-        # is installed leaves their Wwise banks empty for the session. At
-        # import the engine is still starting up and installing is unsafe, so
-        # bail out untouched (a half-registered slot would never be redone;
-        # see the early return below); the hooks ask for the install first.
-        if _import_phase:
-            unrealsdk.logging.info("[Doppelganger] roster registration deferred until the Doppelganger bundle is installed")
-            return
-        dlcbundle.ensure_installed("roster registration")
-        if not dlcbundle.ready():
-            unrealsdk.logging.warning("[Doppelganger] bundle still not installed; roster registration skipped for now")
-            return
+    # Registration runs at import whatever the bundle's state: the roster objects come from the UI
+    # package (no banks), and the menu's save check happens before any hook of ours fires
+    # ("Unloadable Save Data" when the slot is missing). Only the streaming file waits for the
+    # install (dlcbundle.BANKED_PACKAGES); what needs it here is retried by the re-registration hooks.
     willow_globals = _get_willow_globals()
     dlc_manager = _get_dlc_manager()
 
@@ -361,9 +390,18 @@ def register_doppelganger_slot() -> None:
     if existing is not None:
         return
 
-    pkg = construct_object("Package", None, _PACKAGE_NAME)
+    # The roster objects are cooked into GD_Doppelganger_UI.upk (build_roster.py); load it first.
+    try:
+        dlcbundle.load_package("GD_Doppelganger_UI")
+    except ValueError:
+        unrealsdk.logging.warning("[Doppelganger] could not load GD_Doppelganger_UI; the roster will be constructed at runtime")
 
-    package_def = construct_object("DownloadablePackageDefinition", pkg, _PACKAGE_DEF_NAME)
+    # Every roster object is rooted here, the two fetched later included: a cooked object nothing
+    # references yet is garbage-collected at the first map change, and the cooldown pool was gone by
+    # the time _ensure_cooldown_pool looked for it (client instance, 2026-09-17).
+    _roster_object("ResourcePoolDefinition", "Pool_DigiJackCoolDown")
+    _roster_object("DownloadableItemSetDefinition", "CustomItemSetDef_Doppelganger")
+    package_def = _roster_object("DownloadablePackageDefinition", _PACKAGE_DEF_NAME)
     # PackageId 26 = the id in DLC/Doppelganger/Compat/Config/WillowDlc.ini (official packages
     # stop at 24). Licensing checks against it are bypassed by the hooks below; what needs the
     # real value is the save file, which packs the owning package id of every item definition in
@@ -375,20 +413,20 @@ def register_doppelganger_slot() -> None:
     package_def.DLCName = "Doppelganger"
     package_def.SeasonPassId = 0
 
-    character_def = construct_object("DownloadableCharacterDefinition", pkg, _CHARACTER_DEF_NAME)
+    character_def = _roster_object("DownloadableCharacterDefinition", _CHARACTER_DEF_NAME)
     character_def.PackageDef = package_def
     character_def.ContentId = 1
     character_def.LicenseMask = 1
     character_def.ContentDisplayName = "Doppelganger"
 
-    class_id_def = construct_object("PlayerClassIdentifierDefinition", pkg, _CLASS_ID_NAME)
+    class_id_def = _roster_object("PlayerClassIdentifierDefinition", _CLASS_ID_NAME)
     class_id_def.ClassName = "Doppelganger"
     class_id_def.LocalizedClassName = "DOPPELGANGER"
     class_id_def.LocalizedClassNameNonCaps = "Doppelganger"
     class_id_def.StatPlayerFirstSkillPoint = "STAT_PLAYER_FIRST_SKILL_POINT_CLASS_DOPPELGANGER"
     class_id_def.DlcCharacterDef = character_def
 
-    name_id_def = construct_object("PlayerNameIdentifierDefinition", pkg, _NAME_ID_NAME)
+    name_id_def = _roster_object("PlayerNameIdentifierDefinition", _NAME_ID_NAME)
 
     name_id_def.CharacterName = "Jack"
     name_id_def.LocalizedCharacterName = "Jack"
@@ -548,9 +586,7 @@ def register_doppelganger_slot() -> None:
             unrealsdk.logging.warning("[Doppelganger] Gaige's CharacterNameId unreadable; HUD bar will be missing")
 
     if gaige_class_def is not None:
-        player_class_def = construct_object(
-            "PlayerClassDefinition", pkg, "Doppelganger", template_obj=gaige_class_def
-        )
+        player_class_def = _roster_object("PlayerClassDefinition", _PLAYER_CLASS_DEF_NAME, gaige_class_def)
         player_class_def.CharacterNameId = name_id_def
 
 
@@ -616,9 +652,7 @@ def register_doppelganger_slot() -> None:
             )
 
         if gaige_save_game is not None:
-            default_save_game = construct_object(
-                "PlayerSaveGame", pkg, "Profile_Doppelganger", template_obj=gaige_save_game
-            )
+            default_save_game = _roster_object("PlayerSaveGame", "Profile_Doppelganger", gaige_save_game)
             default_save_game.PlayerClassDefinition = player_class_def
             name_id_def.DefaultSaveGame = default_save_game
         else:
@@ -835,6 +869,29 @@ _logged_mesh_lookup_failure = False
 _swapped_pawn_names: set[str] = set()
 
 
+_jack_elsewhere_cache: tuple[float, bool] = (0.0, False)
+
+
+def _jack_elsewhere(pc: UObject) -> bool:
+    """Another player in this game is Jack (their PRI's name id replicates). Read once a second."""
+    global _jack_elsewhere_cache
+    now = time.monotonic()
+    if now - _jack_elsewhere_cache[0] < 1.0:
+        return _jack_elsewhere_cache[1]
+    found = False
+    try:
+        if int(pc.WorldInfo.NetMode) != 0:              # NM_Standalone: nobody else
+            for pri in pc.WorldInfo.GRI.PRIArray:
+                name_id = pri.CharacterNameIdDef if pri is not None else None
+                if name_id is not None and str(name_id.CharacterName) == _CHARACTER_NAME:
+                    found = True
+                    break
+    except Exception:  # noqa: BLE001
+        pass
+    _jack_elsewhere_cache = (now, found)
+    return found
+
+
 def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
     """From playertick (was its own POST PlayerTick hook): Jack's body/head swap once per pawn,
     the rooting and class-mod probes while Jack is in play."""
@@ -844,6 +901,12 @@ def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
     if pawn is None:
         return
     if not ours:
+        if _jack_elsewhere(obj):
+            # a co-op game with a Jack in it: his content stays rooted here too, or the clone archetype
+            # nothing referenced between two casts was purged and the next badass never spawned on this
+            # machine (2026-09-17); probe like a Jack session does
+            rooting.tick(True)
+            return
         if pawn.Name not in _released_for_pawns:          # another character: let the content go (once per pawn)
             try:
                 pri = pawn.PlayerReplicationInfo
@@ -1025,7 +1088,7 @@ def _ensure_cooldown_pool() -> None:
         if str(gaige_pool.Name) == "Pool_DigiJackCoolDown":
             _cooldown_pool_done = True
             return
-        jack_pool = construct_object("ResourcePoolDefinition", class_def.Outer, "Pool_DigiJackCoolDown", template_obj=gaige_pool)
+        jack_pool = _roster_object("ResourcePoolDefinition", "Pool_DigiJackCoolDown", gaige_pool)
         base_max = jack_pool.BaseMaxValue
         base_max.BaseValueAttribute = attr
         jack_pool.BaseMaxValue = base_max

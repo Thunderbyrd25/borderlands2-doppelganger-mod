@@ -43,7 +43,7 @@ QUINCE = r"D:\Steam\steamapps\common\BorderlandsPreSequel\DLC\Quince\Compat\Audi
 GAME = r"D:\Steam\steamapps\common\Borderlands 2\DLC\Tulip\Compat\Audio"
 OUT = os.path.join(ROOT, "Mods", "upk backups", "DLC_Tulip_Audio")
 
-OUR_FILE = "GD_Doppelganger_Streaming"      # the streaming file the mod loads -> bank names
+OUR_FILE = "GD_Doppelganger_Streaming_SF"   # the streaming file (with its _SF suffix) -> bank names <file>_SFX / _Voice
 INIT_BANK = 1355168291
 TULIP_SFX, TULIP_VOICE = 3022348129, 537379898
 QUINCE_SFX, QUINCE_VOICE = 2610852712, 849631031
