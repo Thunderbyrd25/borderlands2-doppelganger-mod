@@ -11089,7 +11089,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BlackA_SF.upk",
    "size": 337003,
-   "sha1": "f04d0d0b82b00dd6b1d86303aa498a42fd19251a",
+   "sha1": "b89037fcae516a88614502de6cb2221f7066edc1",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BlackA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_YellowC_SF.upk",
@@ -15293,7 +15293,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_GreenC_SF.upk",
    "size": 269302,
-   "sha1": "ccb156565f15d56eb28e7e352f7e89d042653cd7",
+   "sha1": "32b41b8865ae79a670de5c90b842983227b38f95",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_GreenC_SF.upk.delta",
    "sources": [
     "tps:DLC/Crocus/Compat/Content/CD_Doppel_Skin_BHarvest_SF.upk",
@@ -21047,7 +21047,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_OrangeC_SF.upk",
    "size": 269412,
-   "sha1": "0779cf6f9d72aa850315f5d49287649b934cf96f",
+   "sha1": "5dd25020537af2e102ee96d058b46f99d5c79373",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_OrangeC_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_HyperionB_SF.upk",

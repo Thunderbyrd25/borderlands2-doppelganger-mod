@@ -2720,3 +2720,19 @@ player's machine from their own TPS / BL2 files.
   shows a training dialog "Jack's files are ready. Restart Borderlands 2". Updates that replace
   files in place need no restart. Verified: fresh folder -> first launch builds -> dialog ->
   second launch normal, files identical to the originals.
+
+### Unlock-all setting and the negative emissive skins (2026-09-17)
+
+- **MODS menu option "Unlock all cosmetics"** (`customs.make_option`, a mods_base BoolOption): on,
+  every head and skin is unlocked for the profile when flipped and again each session; off changes
+  nothing (`doppelcustom lockall` resets a profile).
+- **Juicy / Dark Machinations / The Monster left the head unlit** (tester report). The skin's head
+  material instance carries `p_EmissiveColor`, which the game copies onto whichever head is worn;
+  TPS gave those three NEGATIVE colours ((-5,-2,-2), (-3,-3,-3), (-7,-5,0)) and every other skin a
+  positive one. Master_Player's surviving parameter expressions are identical in TPS and BL2 (same
+  master, same defaults), and BL2 lights Jack's heads fine with a positive value
+  (`doppelcustom emissive r g b [masks <Texture>]` sets it on the live head and on the skins'
+  asset instances); TPS shows the master's DEFAULT emissive, (0.023, 9.047, 1.309) green, for those
+  skins (the tester's TPS shot), so its engine drops the negative override. The three head
+  instances now carry the default (`upk_set_vector_param.py`, in place). Deltas regenerated,
+  0.9.2 rebuilt.

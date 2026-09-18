@@ -65,6 +65,7 @@ build_mod(
     # inside it, so digijack's hooks were silently never enabled. Must list
     # every hook explicitly once any of them live outside this file.
     hooks=HOOKS,
+    options=[customs.make_option()],
 )
 
 # Registers the 7th character slot (WillowGlobals/WillowDownloadableContentManager

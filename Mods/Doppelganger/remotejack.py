@@ -126,8 +126,9 @@ def _signal_tick(pc: UObject, now: float) -> None:
     except Exception:  # noqa: BLE001
         players = 0
     pawns = []
-    if pc.Pawn is not None and _is_jack(pc.Pawn):
-        pawns.append(pc.Pawn)
+    own = characterslot.character_pawn(pc)              # the driver when in a vehicle, never the vehicle
+    if own is not None and _is_jack(own):
+        pawns.append(own)
     pawns += _remote_jacks(pc)
     for pawn in pawns:
         try:

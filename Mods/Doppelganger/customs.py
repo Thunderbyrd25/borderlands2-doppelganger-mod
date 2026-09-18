@@ -661,6 +661,52 @@ def ensure_defaults_unlocked(pc: UObject) -> None:
         _log(f"defaults unlocked ({n} of {len(paths)} were locked)")
 
 
+# --- the "unlock all cosmetics" mod setting (MODS menu, 2026-09-17) ---------------------------------
+# On: every head and skin of Jack's is unlocked for the profile, re-applied each session (a newly
+# added one included). Off: nothing is re-locked (earned and unlocked look the same to us);
+# `doppelcustom lockall` resets a profile to the defaults on request.
+_unlock_all_option = None
+_unlock_all_applied = False
+
+
+def make_option():
+    """The BoolOption for build_mod(options=...)."""
+    global _unlock_all_option
+    from mods_base import BoolOption
+
+    def changed(option, value):
+        global _unlock_all_applied
+        _unlock_all_applied = False
+        if value:
+            try:
+                from mods_base import get_pc
+                pc = get_pc()
+                if pc is not None and _manager() is not None and _made:
+                    _log("unlock all cosmetics: " + unlock_all(pc))
+                    _unlock_all_applied = True
+            except Exception:
+                _log("unlock all cosmetics failed: " + traceback.format_exc().splitlines()[-1])
+        else:
+            _log("unlock all cosmetics: off (what is unlocked stays; doppelcustom lockall resets a profile)")
+
+    _unlock_all_option = BoolOption(
+        "Unlock all cosmetics", False, "On", "Off",
+        description="Every one of Jack's heads and skins available without finding them. Off leaves what is unlocked as it is.",
+        on_change_anytime=changed)
+    return _unlock_all_option
+
+
+def ensure_unlock_all(pc: UObject) -> None:
+    """Once per session when the setting is on: everything unlocked (from the same tick as the defaults)."""
+    global _unlock_all_applied
+    if _unlock_all_applied or _unlock_all_option is None or not _unlock_all_option.value or pc is None:
+        return
+    if _manager() is None or not _made:
+        return
+    _unlock_all_applied = True
+    _log("unlock all cosmetics (setting on): " + unlock_all(pc))
+
+
 def unlock_all(pc: UObject) -> str:
     """Every one of ours unlocked for this profile (testing / until the unlock items exist)."""
     m = _manager()
@@ -821,6 +867,76 @@ def probe_headmesh(pc: UObject, x: str) -> str:
         return "SetSkeletalMesh failed: " + traceback.format_exc().splitlines()[-1]
 
 
+def probe_emissive(pc: UObject, values=None, masks=None) -> str:
+    """`doppelcustom emissive [r g b]`: the live head's material instances (the pawn's HeadMesh and
+    the menu stand-in's) and their p_EmissiveColor; with values, set it on all of them (a render test:
+    TPS's Juicy / Dark Machinations / The Monster skins carry NEGATIVE emissive colours the BL2
+    master shader does not light, 2026-09-17)."""
+    from . import characterslot
+    comps = []
+    pawn = characterslot.character_pawn(pc)
+    if pawn is not None and pawn.HeadMesh is not None:
+        comps.append(("pawn", pawn.HeadMesh))
+    try:
+        for si in unrealsdk.find_all("PlayerStandIn"):
+            try:
+                if si.Name.startswith("Default__"):
+                    continue
+                for attr in ("PlayerHeadMeshComp", "HeadMeshComp", "PlayerMeshComp"):
+                    comp = getattr(si, attr, None)
+                    if comp is not None:
+                        comps.append((f"{si.Name}.{attr}", comp))
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    lines = []
+    targets = []
+    for who, comp in comps:
+        try:
+            mats = list(comp.Materials) or []
+            if not mats:
+                mats = [comp.GetMaterial(0)]
+        except Exception:  # noqa: BLE001
+            mats = []
+        targets += [(who, k, m) for k, m in enumerate(mats) if m is not None]
+    # the skins' own head instances too: the live one is a copy the game remakes on every change, so a
+    # value set only there is gone at the next re-apply; on the asset it survives the re-apply
+    for m in unrealsdk.find_all("MaterialInstanceConstant"):
+        try:
+            path = m._path_name()
+            if "CD_Skins_Doppel" in path and m.Name.endswith("_Head"):
+                targets.append(("asset", 0, m))
+        except Exception:  # noqa: BLE001
+            continue
+    for who, k, m in targets:
+        if True:
+            try:
+                r = m.GetVectorParameterValue(ParameterName="p_EmissiveColor", OutValue=unrealsdk.make_struct("LinearColor", R=0, G=0, B=0, A=0))
+                cur = r[1] if isinstance(r, tuple) else None
+                cur_txt = f"({cur.R:.2f},{cur.G:.2f},{cur.B:.2f})" if cur is not None else "?"
+            except Exception:  # noqa: BLE001
+                cur_txt = "unreadable"
+            if values is not None:
+                try:
+                    m.SetVectorParameterValue(ParameterName="p_EmissiveColor", Value=unrealsdk.make_struct("LinearColor", R=values[0], G=values[1], B=values[2], A=1.0))
+                    cur_txt += f" -> {values}"
+                except Exception:  # noqa: BLE001
+                    cur_txt += " (set failed: " + traceback.format_exc().splitlines()[-1] + ")"
+            if masks is not None:
+                try:
+                    tex = next((t for t in unrealsdk.find_all("Texture2D") if t.Name == masks), None)
+                    if tex is None:
+                        cur_txt += f" (texture {masks} not resident)"
+                    else:
+                        m.SetTextureParameterValue(ParameterName="p_Masks", Value=tex)
+                        cur_txt += f" p_Masks -> {tex._path_name()}"
+                except Exception:  # noqa: BLE001
+                    cur_txt += " (masks failed: " + traceback.format_exc().splitlines()[-1] + ")"
+            lines.append(f"{who} material[{k}] {m._path_name()} ({m.Class.Name}) p_EmissiveColor {cur_txt}")
+    return chr(10).join(lines) if lines else "no head material found"
+
+
 def _command(line: str, cmd_len: int) -> None:
     global ALLOW_APPLY
     parts = line[cmd_len:].split()
@@ -855,6 +971,12 @@ def _command(line: str, cmd_len: int) -> None:
             out(f"{TAG} {bind_unlocks()}; {join_item_libraries()}; {patch_slot_machine()}")
         elif parts[0] == "give":
             out(f"{TAG} {give(pc, parts[1], int(parts[2]) if len(parts) > 2 else 1)}")
+        elif parts[0] == "emissive":
+            # doppelcustom emissive [r g b] [masks <TextureLeaf>]: the head materials' emissive colour, and
+            # optionally another mask texture (which channel BL2's master reads the glow from)
+            vals = [float(x) for x in parts[1:4]] if len(parts) >= 4 and parts[1] != "masks" else None
+            masks = parts[parts.index("masks") + 1] if "masks" in parts and parts.index("masks") + 1 < len(parts) else None
+            out(f"{TAG} {probe_emissive(pc, vals, masks)}")
         else:
             out(f"{TAG} doppelcustom status | unlocks | pools | bind | give <Leaf|pool:<RewardLeaf>> [level] | register | unlockall | lockall | load <X> | headmesh <X> | apply <Leaf> | allow [0|1] | usage")
     except Exception:
