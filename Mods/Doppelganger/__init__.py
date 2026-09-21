@@ -29,7 +29,7 @@ from . import customs  # noqa: F401  Jack's heads and skins (doppelcustom)
 from . import netdiag  # noqa: F401  multiplayer join trace (doppelnet)
 
 __author__ = "Isaac"
-__version__ = "0.0.1"
+__version__ = "0.9.2"
 
 HOOKS = (
     digijack._on_started,
@@ -76,6 +76,10 @@ if assets.restart_needed:
     # the engine's package cache only knows files present at startup: the roster package was just
     # written, so registering now would leave a class the game cannot load. Next launch.
     _unrealsdk.logging.info("[Doppelganger] assets: new game files this launch; the character slot registers on the next start")
+elif not assets.import_files_present():
+    # TPS not found or the build failed: the roster package is not there, and a runtime-built roster
+    # would list a Jack nothing can load
+    _unrealsdk.logging.info("[Doppelganger] assets: Jack's files are not built; the character slot stays off (doppelsetup status)")
 else:
     characterslot.register_doppelganger_slot()
 characterslot._import_phase = False

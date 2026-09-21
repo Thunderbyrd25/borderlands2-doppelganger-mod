@@ -506,6 +506,32 @@ restart_needed = False           # a file the engine did not see at startup was 
 RESTART_TEXT = "Jack's files are ready. Restart Borderlands 2 to play the Doppelganger."
 
 
+def import_files_present() -> bool:
+    """The files registration reads are on disk and current (a development install without a
+    manifest counts as present)."""
+    if not os.path.isfile(MANIFEST):
+        return True
+    stamps = _stamps()
+    return all(target_ok(e, stamps) for e in manifest()["targets"] if e["path"] in IMPORT_TIME)
+
+
+# files older versions put in the game folder that the manifest no longer names: two files of one
+# package is an ambiguous package to the engine (0.9.0's streaming file next to 0.9.1's)
+LEFTOVERS = ("DLC/Tulip/Compat/Content/GD_Doppelganger_Streaming.upk", "DLC/Tulip/Compat/Content/AAIcon-HandsomeJackAA.swf",
+             "DLC/Tulip/Compat/Config/WillowDlc.ini.backup_before_doppelganger", "DLC/Doppelganger/Compat/Content/README.txt")
+
+
+def remove_leftovers() -> None:
+    for rel in LEFTOVERS:
+        p = os.path.join(OUT_ROOT, *rel.split("/"))
+        if os.path.isfile(p):
+            try:
+                os.remove(p)
+                _log(f"removed an older version's file: {rel}")
+            except OSError as e:
+                _log(f"could not remove {rel}: {e}")
+
+
 def _show_dialog(title: str, message: str) -> None:
     try:
         from mods_base import get_pc
@@ -522,6 +548,7 @@ def startup() -> str:
     if not os.path.isfile(MANIFEST):
         _startup_note = "no assets manifest (development install)"
         return _startup_note
+    remove_leftovers()
     ok, todo = plan()
     if not todo:
         _startup_note = f"all {len(ok)} game files present"

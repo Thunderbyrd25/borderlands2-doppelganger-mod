@@ -72,6 +72,10 @@ NOTES
   Peak, the Headhunter packs) need that DLC.
 - Saves made with the Doppelganger need the mod installed. Without it the game shows them as
   unloadable save data. Put the mod back and they load again.
+- Co-op works, and everyone in the session needs the mod installed and built (a player without it
+  cannot join a game with a Doppelganger in it, and cannot see one).
+- The MODS menu has an "Unlock all cosmetics" setting for players who do not want to farm the
+  heads and skins.
 
 CREDITS
 
