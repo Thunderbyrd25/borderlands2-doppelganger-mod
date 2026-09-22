@@ -2471,28 +2471,6 @@
     ]
    ]
   },
-  "tps:DLC/Petunia/Compat/Content/CD_Doppel_Head_JackPet_SF.upk": {
-   "store": "tps",
-   "paths": [
-    "DLC/Petunia/Compat/Content/CD_Doppel_Head_JackPet_SF.upk",
-    "DLC/Petunia/Lic/Content/CD_Doppel_Head_JackPet_SF.upk"
-   ],
-   "kind": "package",
-   "size": 216307,
-   "sha1": "f1903c43b8d70e65532091982138a1486eae7a6d",
-   "inflated": 561401
-  },
-  "tps:DLC/Petunia/Compat/Content/CD_Doppel_Skin_JackPet_SF.upk": {
-   "store": "tps",
-   "paths": [
-    "DLC/Petunia/Compat/Content/CD_Doppel_Skin_JackPet_SF.upk",
-    "DLC/Petunia/Lic/Content/CD_Doppel_Skin_JackPet_SF.upk"
-   ],
-   "kind": "package",
-   "size": 127645,
-   "sha1": "ac1c636e37067227f92661cf4e8ce0eaeb5a3996",
-   "inflated": 450832
-  },
   "tps:DLC/Petunia/Compat/Textures/CharTextures_petunia.tfc": {
    "store": "tps",
    "paths": [
@@ -7847,8 +7825,6 @@
    "sha1": "d9e77333bff4cd7a9e68384b1b8b560c6a6e3efa",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_JackPet_SF.upk.delta",
    "sources": [
-    "tps:DLC/Petunia/Compat/Content/CD_Doppel_Head_JackPet_SF.upk",
-    "tps:DLC/Petunia/Compat/Content/CD_Doppel_Skin_JackPet_SF.upk",
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro001_SF.upk",
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro008_SF.upk",
@@ -7861,30 +7837,6 @@
     "tps:DLC/Petunia/Compat/Textures/CharTextures_petunia.tfc"
    ],
    "ranges": {
-    "tps:DLC/Petunia/Compat/Content/CD_Doppel_Head_JackPet_SF.upk": [
-     [
-      419303,
-      27696
-     ],
-     [
-      447002,
-      98297
-     ],
-     [
-      551292,
-      2069
-     ],
-     [
-      555056,
-      2069
-     ]
-    ],
-    "tps:DLC/Petunia/Compat/Content/CD_Doppel_Skin_JackPet_SF.upk": [
-     [
-      426108,
-      2069
-     ]
-    ],
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro001_SF.upk": [
      [
       2151,

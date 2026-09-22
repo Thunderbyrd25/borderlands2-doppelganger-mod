@@ -3685,3 +3685,27 @@ All of it checks: the 144 files build, the mod enables itself, the slot is there
 present at their defaults, and the ported Inspire shader survives a build from scratch rather than
 only an in-place patch. That last one is the thing in-place updates never exercised, since a problem
 in the delta rather than in the package would show nowhere else.
+
+### A Pre-Sequel DLC package that is not the same on every install (2026-09-22)
+
+A player on Discord, before 0.9.4:
+
+    1 of Jack's files could not be built: DLC/Tulip/Compat/Content/CD_Doppelganger_Head_JackPet_SF.upk
+    (ValueError: tps:DLC/Petunia/Compat/Content/CD_Doppel_Head_JackPet_SF.upk: not the expected file (hash))
+
+The same shape as the Tulip audio pack before it: a source file that differs between installs. Both
+copies here, `DLC/Petunia/Compat/Content` and `DLC/Petunia/Lic/Content`, are byte-identical, so it
+is their build of the DLC that differs rather than which of the two paths resolved.
+
+Those two Petunia content packages contributed 132 KB between them, so they are out of the source
+list and travel as literal bytes instead. Removing them from `tps_cd` alone was not enough: that
+only moved them into `main_pkgs`, and `Doppelganger_Customs.upk` went on reading the very file that
+had failed, so they are excluded from both groups. The Petunia texture cache stays, being 8.4 MB,
+matched chunk by chunk, and those chunks did match for that player, which is the useful clue: the
+content of the DLC is stable across builds and the package metadata around it is not.
+
+144 targets, deltas 3.6 -> 3.7 MB, 162 sources rather than 164.
+
+Worth remembering for the next one of these: nothing about this stopped Jack working. The head is
+not in SLOT_NEEDS, so the slot still registers, `customs._with_packages` drops the one customization
+whose package is missing, and the player keeps everything else. The dialog says so badly.

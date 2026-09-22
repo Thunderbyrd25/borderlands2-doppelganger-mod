@@ -33,7 +33,7 @@ from . import diag
 from . import progression  # noqa: F401  TPS or BL2 skill progression rules (three settings)
 
 __author__ = "Isaac"
-__version__ = "0.9.4"
+__version__ = "0.9.5"
 
 HOOKS = (
     digijack._on_started,

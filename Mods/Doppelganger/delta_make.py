@@ -279,7 +279,15 @@ def encode(ops, t, src_ids):
 def groups():
     """(name, target predicate, source ids): one index per group keeps memory sane (a single index
     over every source is ~7M blocks)."""
-    tps_cd = sorted((sid for sid in SOURCES if "/CD_Doppel_" in sid), key=lambda sid: "/Lic/" in sid)   # licensed-only files last
+    # The Pre-Sequel's Petunia content packages are out, the same way BL2's Tulip audio pack is: a
+    # player's CD_Doppel_Head_JackPet_SF.upk failed its hash and took the whole head with it, and
+    # both copies of it here, Compat and Lic, are byte-identical, so it is their build of the DLC
+    # that differs rather than which path resolved (Discord, 2026-09-22). The two of them together
+    # only contributed 132 KB, which now travels as literal bytes. The Petunia texture cache stays:
+    # it is matched chunk by chunk, those chunks did match for that player, and it is 8.4 MB.
+    petunia = {sid for sid in SOURCES if "/Petunia/" in sid and sid.endswith(".upk")}
+    tps_cd = sorted((sid for sid in SOURCES if "/CD_Doppel_" in sid and sid not in petunia),
+                    key=lambda sid: "/Lic/" in sid)   # licensed-only files last
     bl2_cd = [sid for sid in SOURCES if "/CD_Mechro_" in sid or "/CD_Soldier_" in sid]
     # caches: Jack's own DLC first (every TPS install has its Compat content), then the base game's,
     # then the other DLCs' (a chunk found in several is credited to the first)
@@ -291,7 +299,10 @@ def groups():
     # alike, while the English(US) pair matched), so the Init-bank bytes it contributed travel as
     # literal bytes instead (2026-09-21).
     audio_sfx = [sid for sid in audio if sid != "bl2:DLC/Tulip/Compat/Audio/Audio_Banks_tulip.pck"]
-    main_pkgs = [sid for sid, v in SOURCES.items() if v[2] == "package" and sid not in tps_cd and sid not in bl2_cd]
+    # petunia has to come out here too: dropping it from tps_cd alone only moved it into this group,
+    # and Doppelganger_Customs.upk went on reading the very file that failed
+    main_pkgs = [sid for sid, v in SOURCES.items()
+                 if v[2] == "package" and sid not in tps_cd and sid not in bl2_cd and sid not in petunia]
     return [
         ("audio-sfx", lambda rel: rel == "DLC/Doppelganger/Compat/Audio/Audio_Banks_doppelganger.pck", audio_sfx),
         ("audio", lambda rel: rel.endswith(".pck"), audio),
