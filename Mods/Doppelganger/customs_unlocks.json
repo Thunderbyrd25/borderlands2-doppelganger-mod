@@ -535,10 +535,40 @@
    "key": 1802,
    "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumEasterHeads"
   },
-  "Head_HeadOfHyperion": {
+  "Head_HeadCase": {
    "pool": "GD_CustomItemPools_Nasturtium.Rewards.NasturtiumVdayHeads",
    "key": 1803,
    "ours": "GD_CustomItemPools_Doppelganger.Doppel.NasturtiumVdayHeads"
+  },
+  "BL2_Head4": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Head4",
+   "key": 369,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head5"
+  },
+  "BL2_Head10": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Head10",
+   "key": 378,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head9"
+  },
+  "BL2_MinecraftHeads": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.MinecraftHeads",
+   "key": 379,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head9"
+  },
+  "BL2_Gearbox": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Gearbox",
+   "key": 317,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Gray"
+  },
+  "BL2_DigitalEdHeads": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.DigitalEdHeads",
+   "key": 381,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head1"
+  },
+  "BL2_Borderlands1Head": {
+   "pool": "GD_CustomItemPools_MainGame.Rewards.Borderlands1Head",
+   "key": 382,
+   "ours": "GD_CustomItemPools_Doppelganger.Doppel.Head1"
   }
  },
  "items": {
@@ -649,7 +679,7 @@
   "Skin_Ma_Jack20": "GD_Doppelganger_Items.Doppel.Skin_Ma_Jack20",
   "Head_Pumpkin": "GD_Doppelganger_Items.Doppel.Head_Pumpkin",
   "Head_Crustacean": "GD_Doppelganger_Items.Doppel.Head_Crustacean",
-  "Head_HeadOfHyperion": "GD_Doppelganger_Items.Doppel.Head_HeadOfHyperion"
+  "Head_HeadCase": "GD_Doppelganger_Items.Doppel.Head_HeadCase"
  },
  "balances": {
   "Skin_BanditA": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_BanditA",
@@ -759,7 +789,7 @@
   "Skin_Ma_Jack20": "GD_Doppelganger_Items.BalanceDefs.Doppel_Skin_Ma_Jack20",
   "Head_Pumpkin": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Pumpkin",
   "Head_Crustacean": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_Crustacean",
-  "Head_HeadOfHyperion": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_HeadOfHyperion"
+  "Head_HeadCase": "GD_Doppelganger_Items.BalanceDefs.Doppel_Head_HeadCase"
  },
  "slot_machine": [
   "GD_CustomItemPools_Doppelganger.Doppel.CyanBoldAccent",

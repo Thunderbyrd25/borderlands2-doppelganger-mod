@@ -1151,13 +1151,13 @@
   "index": 919,
   "def": "GD_AllCustoms_Doppelganger.Doppel.Head_Crustacean"
  },
- "Head_HeadOfHyperion": {
-  "leaf": "Head_HeadOfHyperion",
+ "Head_HeadCase": {
+  "leaf": "Head_HeadCase",
   "kind": "head",
-  "package": "CD_Doppelganger_Head_HeadOfHyperion",
-  "data": "SoldHP01b",
+  "package": "CD_Doppelganger_Head_HeadCase",
+  "data": "SoldierVday",
   "name": "Head of Hyperion",
-  "index": 920,
-  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_HeadOfHyperion"
+  "index": 1028,
+  "def": "GD_AllCustoms_Doppelganger.Doppel.Head_HeadCase"
  }
 }

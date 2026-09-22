@@ -2736,3 +2736,881 @@ player's machine from their own TPS / BL2 files.
   skins (the tester's TPS shot), so its engine drops the negative override. The three head
   instances now carry the default (`upk_set_vector_param.py`, in place). Deltas regenerated,
   0.9.2 rebuilt.
+
+### Head Case replaces Head of Hyperion; one profile index space (2026-09-21)
+
+- **"Lock all" left Head of Hyperion unlocked.** Not Axton's unlock criteria: the head's profile
+  index was 920, the same bit as Skin_BL1's, and the BL1 loyalty reward re-lit it every session.
+  `profile_index` handed heads the next index of their own kind from 900 and skins from 920, so the
+  twenty-first head ran into the skins. Now a new entry takes the next free index over both kinds
+  (Head Case is 1028); existing indices are untouched.
+- **Head Case** (Axton's Wedding Day Massacre skull, `CD_Soldier_Head_SoldierVday_SF`, Nasturtium
+  Compat) replaces the Gardenia01 head on the NasturtiumVdayHeads key, keeping the name Head of
+  Hyperion (user); leaf `HeadCase`. Lowered 4 units like the old one, textures mirrored as BL2
+  streams them (`build_v90_customs.py --only HeadCase`), the old package in `assets.LEFTOVERS`.
+- **Its neck** (user: "space between the head and body", then "neck in his mouth"). Slicing the
+  meshes: the skull is a wide bowl at z 147-153 with a 2.5-radius throat stub down to 144 at x 7.5,
+  the mouth is wide open with no floor (front rays at |y| 4 pass into it from z 146 up; at y 0
+  the tongue hangs to 150 and the chin's bottom is at 148), and Jack's body ends in a neck ring at
+  z 144-145 that his own head's neck ring matches vertex for vertex, the throat sloping from the
+  chin (x 9.5, z 150) back to the seam (x 3, z 144). Lowering alone leaves the jaw floating over
+  the collar. `upk_skelmesh_merge_neck.py` copies Jack's neck (r 6.5 about x 3.2, z <= 152) into
+  the skull's ONE section (bones by name, soft vertices appended, UVs re-mapped onto a plain patch
+  of Axton's peeled-skin texture, mirrored cylindrical so no seam; the second-section graft of
+  2026-09-16 is what broke textures), then (a) pushes every copied vertex under the skull's lowest
+  surface at its x, y (`--clip`), (b) caps everything forward of x 5 at z 145 (`--cap`), the jaw's
+  bottom edge at the mouth's corners, because with an open mouth anything higher shows between the
+  teeth, and (c) drops the skull's own stub triangles (`--drop`), which poked out of the new
+  throat. Checked without launching: `upk_skelmesh_render.py`, a small numpy z-buffer render of
+  the head on the body from eight angles (the front / from-below views reproduced the in-game
+  "neck in the mouth" exactly; per-|y| caps that let the throat rise under the chin's centre made
+  a lumpy tower and were rejected). +117 vertices, +183 -156 triangles.
+
+### Voice lines in a non-English game (2026-09-21)
+
+- A tester reported no voice lines. The engine fetches a package's `_Voice` bank from
+  `Audio\<language>\Audio_Banks_<dlc>.pck`, `<language>` being the Wwise folder of the game's
+  `Language=` (WillowEngine.ini `[Wwise] WwiseLanguageEquivalent_INT=English(US)`, `_FRA=French(France)`,
+  `_DEU=German`, `_ITA=Italian`, `_JPN=Japanese`, `_ESN=Spanish(Spain)`); the SFX bank comes from the
+  root pck. Jack's voice pair existed in `English(US)` only, so any other game language gets his
+  sound effects and no lines. `assets.ensure_voice_mirrors()` now hard-links (or copies) the
+  English pair into every language folder BL2's Tulip DLC carries (all six on Steam), after every
+  build and at startup, and `dlcbundle.content_files()` lists them in the bundle as a real DLC lists
+  its languages; `doppelsetup remove` deletes them. Jack speaks English in a localised game; his
+  TPS lines in the other languages would need deltas against Tulip's other-language voice pcks,
+  which this machine does not have (Steam installs only the chosen languages' audio).
+
+### A silent Jack after an update: the restart gate had a hole (2026-09-21)
+
+- The English tester's log: 136 of 144 files were current (a 0.9.1 install), the other 8 (the
+  DLC/Doppelganger folder: contver.bin, WillowDlc.ini, WillowGame.int, the four audio pcks, the
+  tfc) were built this launch, `restart_needed` was set and the "restart" dialog shown at 13:26:51;
+  the tester played on for 45 minutes in that session. The import-time registration was skipped as
+  designed, but `NotifyMatchStarted` and the other re-registration hooks call
+  `register_doppelganger_slot()` unconditionally, and `dlcbundle.ready()` returned True (the folder
+  did not count as "installed on disk" while a restart was pending, so there was "nothing to wait
+  for"), so the streaming file loaded at 13:27:23 with no pck mapped: AkBank objects present, empty
+  (`banks: {'SFX': 3, 'Voice': 0, 'kept': 102}`), no bundle install line in the whole log. Jack was
+  playable and mute; the tester noticed the lines.
+- Fix: `characterslot.files_ready_this_launch()` is checked inside `register_doppelganger_slot()`
+  (every path), `dlcbundle.ready()` is False while `assets.restart_needed`, so in such a launch Jack
+  is not in the character list at all, and the next launch is normal. For the tester: restart.
+- **Photo mode orphaned the clones** (user, 2026-09-21). The SDK photo mode toggles with
+  `Unpossess()` + `ServerSpectate()` + `bPlayersOnly`, `Possess()` on the way out; the tick's
+  "no pawn = left gameplay" test then reset everything, `_clones` included, so the clones outlived
+  the skill untracked: no decay, no death, no cleanup. Now an unpossessed tick with a tracked clone
+  still resolving in the same world just returns (`_clones_still_present`); the reset stays for the
+  menu and level changes, where the clone paths no longer resolve. Screenshots: `shot` / `tiledshot`
+  write to `WillowGame\ScreenShots` under the game folder (`ScreenShotPath` in WillowEngine.ini).
+- **Enabled on a fresh install** (user question, 2026-09-21: "is it on by default?"). It was not:
+  mods_base enables a mod at launch only when its settings file says so, and a new install has no
+  settings file, so a first launch imported and built Jack's files with every hook off (no restart
+  dialog, no DLC install) until the player opened MODS. `__init__` now calls `enable()` when the
+  settings file does not exist; a player who turns the mod off later stays off. One restart total.
+- **Removal from inside the game** (user's uninstall test, 2026-09-21): `doppelsetup remove` got
+  WinError 32 on ten files, the packages the engine had loaded this session and the audio pcks the
+  bundle mapped. Now it deletes what it can, writes `assets/removed.txt` ("pending"), and the next
+  launch finishes the job at import, before the DLC scan and our loads (marker "done"); a removed
+  install builds nothing and registers nothing until the folder is deleted or `doppelsetup build`
+  clears the marker (and, adding files mid-session, asks for the restart). The zip readme carried
+  BEL characters where `ssetsssets_manifest.json` had been written in a plain string; the path
+  now uses forward slashes there.
+- **First report after release** (2026-09-21): a player with the Handsome Collection version of
+  the Pre-Sequel. Store records can point at a bundle folder with the game in a subfolder, and the
+  detection only tested each candidate folder itself. `assets._tps_under` now looks up to two
+  folders below every candidate (Steam libraries, Epic manifests, GOG keys, the usual paths) and
+  `doppelsetup path` accepts a parent folder too. Whether the Epic build's files hash the same as
+  Steam's is the other half of that report; the log will say.
+- **Two more reports the same day.** (1) Two players, Steam and Epic, failed the hash check on
+  BL2's `Tulip\Compat\Audio\Audio_Banks_tulip.pck`: that file is not the same on every install
+  (this machine's, with no `Tulip\Lic`, is the base-game copy; theirs is probably the DLC depot's).
+  The SFX pack's delta no longer uses it: the ~150 KB it contributed (BL2's Init bank and the kept
+  Deathtrap objects) is literal in the delta, and the pack rebuilds from the Quince pack alone
+  (verified byte-identical). Nothing else used that source. (2) The Spanish tester had no voice
+  lines: the per-language mirrors were byte copies of the English pack, and a Wwise file package
+  carries its own language map ({0: 'sfx', 1: '<language>'}, lowercase, sorted by name, UTF-16LE,
+  padded to 4); the engine looks the voice bank up under the current language's name, so a pack
+  that says 'english(us)' is silent in a Spanish game. `assets._langmap` reproduces BL2's own maps
+  byte for byte for all six languages, and each mirror is now the English pack re-languaged (the
+  streaming pack too, 12 MB per language, no longer hard links). A mirror is current when it names
+  its language in its map and is no older than the English file, so the old copies are replaced.
+
+### Progression settings and localised voice (2026-09-21)
+
+- **Three MODS settings** (`progression.py`): the single-point row (`Tiers[2].PointsToUnlockNextTier`
+  of each tree, 1 in the TPS data, written to 1 or 5 on every branch once per session and on
+  change), the action skill level (3 or 5) and the Pre-Sequel total (68). BL2's skill points come
+  from `GD_Globals.Skills.INI_SkillPointsPerLevelUp` (one per level from 5; TPS's from 3, and TPS
+  has `GlobalsDefinition.UnlockActionSkillAtLevel = 3`, a property BL2 lacks), shared by every
+  class, so Jack's points are corrected on `WillowPlayerController.OnExpLevelChange` (PRE records
+  the points, POST compares the engine's award with Jack's rules and adjusts). The tier rule is
+  per tier (`PointsSpentInTier` against `PointsToUnlockNextTier`); Gaige's own BFF tree also has a
+  1 on its third tier. Whether the action skill itself unlocks at 3 from the point alone is the
+  thing to test.
+- **Localised voice.** TPS carries Jack's lines in six languages under `DLC\Quince\Compat\Audio`
+  (every Steam install; the main game's Audio folder has only the installed language). The voice
+  bank differs per language (same object ids, different streamed media ids), so the English bank
+  cannot be reused: `assets._write_voice_from_tps` takes that language's Quince voice bank, applies
+  the two bus re-parents, renames it to `GD_Doppelganger_Streaming_SF_Voice`, and fills the
+  streaming pack with the 588 of 594 referenced lines the language's pack has (six are in no TPS
+  pack for any language, silent there too). A stamp (`doppelganger_voice.json`) records the
+  inputs' sizes and mtimes; 0.7 s for five languages, a no-op after. Without TPS files for a
+  language the English pair is written re-languaged, as before.
+
+### Fewer shipped modules (2026-09-22)
+
+The release carried 19 Python files; four of them did not earn one. `pylzo` (the plain-Python LZO
+decompressor) only ever had one caller and is now the top of `upkinflate`. `perf` (the stopwatch
+behind `doppelperf`) joined `diag`, which was already the mod's other instrumentation; callers use
+`diag.section` / `diag.frame` / `diag.instrument`. `jackbanks` folded into `dlcbundle`, whose
+subject it shared (our DLC folder's audio and keeping `AkEvent.RequiredBank` pointed at it);
+`status` became `bank_status` there, the console command is unchanged. `netdiag`, the Nucleus join
+trace, is a development tool and no longer ships; `__init__` imports it only if the file is there.
+15 modules now. The merge left one `dlcbundle.` self-reference in what is now its own body, which
+an ast pass for names a module loads but never binds caught before it could raise in
+`doppelbankfix`; worth keeping that check for any future merge.
+
+## 0.9.3: the release-day reports (2026-09-22)
+
+- **Cosmetics never saved** (several players; proved by decoding the saves: every Jack save on this
+  machine, including one written today, held `GD_DefaultCustoms_Doppelganger.Doppel.Head_Default`).
+  The save stores applied customizations as object paths in protobuf field 35, written by
+  `WillowPlayerController.SaveAppliedCustomizationData` from `PRI.RemoteCustomizations`. Ours were
+  being overwritten at the other end: `customs.seed_default_profile` rewrote the template's head and
+  skin slots whenever they were "not the default", and `characterslot._force_default_save_game`
+  hands the engine that same PlayerSaveGame object, so every pass of `register()` (level load, roster
+  read, the class mods' 10 s check) put the defaults back over the player's choice. The pawn kept
+  the look it had already applied, which is why it only showed after a save and quit. Now a slot
+  holding any of Jack's own customizations is left alone, and only the slots that need seeding are
+  written. A save decoder lives in the scratchpad notes: SHA1 + LZO + WSG + Huffman + protobuf,
+  field 1 the class, 2 the level, 35 the customizations.
+- **No recoil on some guns** (two players, one on a clean install; "the second I add him"). The
+  streaming file is seek-free, so it carries its own copy of every shared object it touches, and
+  whichever package loads first is the copy the game uses. Ours loads at import, and a build step
+  had mis-linked one object index in its copy of
+  `GD_PlayerShared.WeaponHolds1st.WeaponHold_Player_Default`: the `BWA_FireRecoil` action came out
+  with `Expression -> GD_Doppelganger_DeathTrap.AI.Targeting_DeathTrap_Friendly.FlagExpressionEvaluator_3`
+  where the real one has none. An Action whose Expression does not pass is skipped, so the
+  fire-recoil animation never played, for every character, from the moment the mod was installed.
+  Found by diffing every shared export against Gaige's package: 4542 shared paths, one non-bulk
+  difference, two bytes. Fixed in the package (`upk_clear_stray_refs.py`, offset 164 -> 0) and at
+  runtime (`characterslot.fix_fire_recoil_action`, after our packages load and once per level) so an
+  install with the old file is repaired either way. `upk_diff_shared.py` is the guard: run it against
+  `GD_Tulip_Mechro_Streaming_SF.upk` after any rebuild of the streaming file; it exits non-zero when
+  a shared object differs. The first attempt at this bug (re-resolving the weapons' cached AnimNode
+  slots after the body swap) was wrong but harmless, and stays as `doppelanim` / `doppelanim fix`.
+- **The action skill could only be cancelled on F.** One binding carries both halves of the command
+  ("StartActionSkill | OnRelease StopActionSkill") and the key scan skipped any command mentioning
+  Stop, so it found nothing and fell back to BL2's defaults, which are right only for a player still
+  on F. The scan now matches on StartActionSkill alone and is re-read when a menu closes.
+- **Collaborate did not reach the clones already standing.** Effect [2] of
+  `Skill_DigiJack_DamageBonuses` takes its value from `Init_Collaborate_DamageBonus_Calc` when the
+  skill is applied, and it is applied once, as the clone spawns: a stack gained afterwards did
+  nothing until that clone was replaced, so one Digi-Jack hit harder than the other.
+  `skills.refresh_clone_skill_effects` calls `SkillEffectManager.RefreshSkillsForInstigator` on the
+  live clones when one dies.
+- **Jack's Cache drew over Sponsored By**: both ship with `TrackedSkillHUDSlot` unset, so both sat in
+  slot 0. Jack's other tracked skills hold 1..10 and Gaige's Typecast Iconoclast proves 11 renders,
+  so Jack's Cache is moved there at runtime (`skills.HUD_SLOTS`).
+- **Source hash failures on other installs.** After the Tulip audio pack, an Epic Handsome Collection
+  player failed on `GD_Siren_Streaming_SF.upk`. Every base-game source is out of the deltas now
+  (seven packages worth 0.43 MB and the two base texture caches worth 0.65 MB, all literal instead):
+  the build depends only on DLC-folder files of both games, which have matched on every store so
+  far. 3.3 -> 3.5 MB of deltas, outputs unchanged.
+- **Never-ending loading screens.** Two contributing causes fixed. `LoadDataPackage` for the
+  streaming file was refused for as long as the bundle was not installed, so a session where the
+  install never happened could never finish loading a map with Jack in it (the level came up empty
+  and the screen stayed); it now gives up refusing after four tries. And a customization whose CD
+  package failed to build was still offered in the Quick Change, so picking it asked the engine for
+  a file that was not there; `customs._with_packages` drops those rows and says so.
+- **"I/O failure operating on CD_Doppelganger_Head_Default_SF"** right after the recoil fix, and a
+  self-inflicted revert alongside it. Two separate things, both about the asset builder.
+  (1) `installed_on_disk()` waited for the *whole* background build, so an update that changed any
+  file at all pushed the DLC install past the engine's own `InstallAllDLC` and onto the late
+  `InstallNamedDLC` route, which does not register our Content folder for by-name loads; the
+  engine's own load of the head package then threw. It now waits only for the files the bundle
+  actually maps (`dlcbundle.BUNDLE_TARGETS`, checked against `assets.rebuilding_any`), and
+  `customs.preload_default_packages` pulls the two default CD packages in by path so the by-name
+  load is never reached. (2) The hand-patched streaming file came back on the next launch: the
+  deltas had been regenerated but not copied into the game's `sdk_mods/Doppelganger/assets`, so the
+  builder compared the patched file against the old manifest and rebuilt it back to the old bytes.
+  `deploy_dev.py` now copies the modules, the data files and the assets folder together and then
+  says what the game will rebuild; `--check` reports without copying.
+
+### What the first fixes got wrong, and what `doppelcheck` said (2026-09-22)
+
+Four of the release-day fixes did not work, and guessing a second time would have been three more.
+`doppelcheck` (in skills.py) dumps the runtime state behind all four at once; one run settled three
+of them and the save decoder settled the fourth.
+
+- **Cosmetics do save.** The dump showed the PRI holding `Head_Ma_Jack08` and
+  `GeneratePlayerSaveGame()` producing a save game that contained it, so the write path was already
+  right; the save the verdict had been based on was written by a session that started before the fix
+  was deployed. The save on disk now reads
+  `GD_AllCustoms_Doppelganger.Doppel.Head_Ma_Jack08` / `Skin_CyanH` where every Jack save before it
+  read the two defaults. Decoding the file, rather than looking at the character, is what settled it.
+- **The action-skill key: `PlayerInput.Bindings` is empty in this build**, 0 entries, so every
+  version of the scan found nothing and fell through to the defaults, which are right only for a
+  player still on F. BL2 remaps named input actions instead
+  (`GD_Input.Actions.InputAction_ActionSkill`, `ActionName = 'ActionSkill'`), and
+  `WillowPlayerInput.GetKeyForAction(ActionName, bOnlyKeyboardMouse, bNoRemapping)` answers for the
+  current key; asked for both keyboard and controller, with the old routes left as fallbacks.
+- **Collaborate never reached the clones at all**, rather than going stale: with 5 points and 2
+  stacks the clone's `Att_DigiJack_DamageBonusFromSkills` read exactly 1.0.
+  `Init_Collaborate_DamageBonus_Calc` works the share out from two DASCOPE_Local attributes on the
+  clone, `Att_Collaborate_Stacks` and `Att_Collaborate_DamagePerStack`, which TPS's native action
+  skill wrote and nothing in BL2 does, so both read 0. `skills.push_collaborate_to_clones` writes the
+  player's stack count and 0.01 per point (`Att_Collaborate_DmgPerStackPerLevel`) onto each live
+  clone at spawn, on a clone death and on a one-second check, then recomputes.
+- **The buff tray**: Jack's Cache had moved to slot 11 but `JacksCache_Feedback` was still on 0 with
+  Sponsored By, and the feedback half is the one the tray draws (every other tracked skill keeps its
+  pair on one slot). Both halves are on 11.
+- **Skill points** (user): correcting only the level-up left an existing character on whatever the
+  old rule gave, so changing a setting looked like it did nothing. `progression.recount_points` sets
+  the unspent count to `earned_points(level) - spent` when a setting changes and once per session,
+  where `earned_points` is `level - first + 1` capped at the chosen total. No respec needed. The
+  single-point row genuinely does need a save and quit (the tree's per-tier state is instantiated
+  per save), and the three descriptions now say which is which.
+
+### The cosmetics were being reset by this mod (2026-09-22)
+
+The save on disk held `Head_Ma_Jack08` and `Skin_CyanH` and the character still came back in the
+defaults, so the loss was somewhere on the load side. The last session's log had already said where:
+
+    customs: WillowPlayerPawn_0 had no Head_Default/Skin_Default: defaults requested
+    customs: WillowPlayerPawn_1 had no Head_Default/Skin_Default: defaults requested
+
+`customs.ensure_pawn_customized`, from the 3 s tick in classmods, read `pawn.HeadCustomizationData
+is None` and asked for the defaults through `PRI.InitiateCustomizationRequest`, which is the same
+path as picking a head at a Quick Change station. The pawn exists well before a loaded save's
+customizations reach it, so on every load the tick got there first, and the next save wrote the
+defaults to disk. It fired on every pawn of the session, which is why the character looked right
+until a save and quit and why the save file kept looking like the culprit.
+
+The pawn is now left alone for its first 30 seconds, and the defaults are the last resort rather
+than the only answer: `customs._wanted_customizations` takes what the replication info already
+holds, then what the loaded save asked for, then the defaults.
+`characterslot._block_customization_for_doppelganger` records the incoming array so the second of
+those exists, and logs the first eight applies with the save object it was handed and what that
+carried, alongside every `InitiateCustomizationRequest` and `ClearCustomizations`. Both pawn slots
+were still `None` half a minute in, so whether the engine's own load-side apply works for Jack at
+all is still open; the save-carried fallback covers it either way.
+
+### Other characters' heads from BL2's reward pools (2026-09-22)
+
+A player who killed Midge-Mong was given a Gaige head. BL2's `Rewards.*` pools are
+`KeyedItemPoolDefinition`s: when one is rolled the engine looks for the entry of the player's
+`PlayerClassIdentifierDefinition.CharacterCustomizations` whose `ItemPoolKey` matches, and rolls
+that instead. With no matching entry it rolls the pool's own contents, which are the base classes'
+items. `bind_unlocks` clears the array it inherited from Gaige's class id and writes the 94 keys
+`customs_unlocks.json` names, so every key Jack has no item for was a pool handing out someone
+else's cosmetic: 317, 369, 378, 379, 381, 382 among the documented ones, and 368, which no table
+here lists at all. 378 is "any badass enemy", which is why this showed up on an early boss.
+
+`build_customs.EXTRA_KEYS` claims the six documented gaps, each pointing at the nearest pool Jack
+does have, and the same rows went straight into the shipped `customs_unlocks.json` so no package
+needed rebuilding. `customs._fallback_entries` then covers whatever is left: after the table's keys
+are bound it walks every resident `KeyedItemPoolDefinition` and gives each unclaimed key a
+duplicate of Jack's Head1 or Gray pool, chosen on whether the pool's name says head, and logs the
+keys it covered. That closes undocumented keys and any a future DLC adds. A roll now produces a
+duplicate of one of Jack's own, which unlocks nothing and reads as ordinary bad luck.
+
+### Athena and Nisha: what actually overlaps (2026-09-22)
+
+Both other BL2 custom characters were checked against the manifest, file by file.
+
+**No file collides.** Jack writes 144 files, Athena ships 145 and Nisha 67, and the three sets are
+disjoint. Athena lives in `WillowGame/CookedPCConsole`, `DLC/Sage` and `DLC/Gladiolus`; Nisha in
+`DLC/Tulip/Compat/Audio` plus one streaming package; Jack's packages are all
+`CD_Doppelganger_*` / `Doppelganger_*` under `DLC/Tulip/Compat/Content`, with his audio in
+`DLC/Doppelganger/Compat/Audio` and one new file, `GD_Doppelganger_UI.upk`, in the cooked folder.
+Nisha does replace `Audio_Banks_tulip.pck`, but Jack's banks are his own and none of his 164 delta
+sources is a BL2 audio file, so that is not shared either.
+
+| | Jack | Athena | Nisha |
+|---|---|---|---|
+| DLC PackageId | 26 | 25 | 25 |
+| DLCName | Doppelganger | Gladiator | (Tulip character def) |
+| UISortOrder | 6 (12 for the level 30 slot) | 5 | 6 |
+| customization usage | ExtraPlayerC | Siren (`customs: false` in the release build, though the code has ExtraPlayerC behind it) | ExtraPlayerC |
+
+So the only overlaps with Jack are the roster sort order against Nisha, which decides nothing but
+the order of two adjacent entries, and the ExtraPlayerC usage class against Nisha, which would make
+each character's heads visible to the other rather than hide anything. Athena and Nisha share
+PackageId 25 with each other, which is the pairing worth warning about.
+
+Athena replaces `WillowGame/CookedPCConsole/RefShaderCache-PC-D3D-SM3.upk`. Jack's materials carry
+their own per-package `SeekFreeShaderCache` and no delta source reads the reference cache, so
+nothing in the build depends on it, but it is the one file of hers that could plausibly affect his
+shaders and is worth remembering if a report mentions both mods and black or missing materials.
+
+None of this explains the "only one head and skin" report. `customs._with_packages` drops any
+customization whose CD package is not on disk, which leaves exactly the two defaults, and those are
+preloaded by path so they survive: that is the reported symptom precisely. The line saying so was
+behind the diagnostic-logging option, which the players who need it have off, so it is now an
+always-on warning naming the count and the first few leaves.
+
+### The single-point row needed a save and quit because the tree keeps its own copy (2026-09-22)
+
+`doppelcheck tree`, printing each live tier in full rather than truncated:
+
+    Tiers[3]  {SkillIndices: [6, 7], BranchPointsToUnlockTier: 10, Index: 3, TierNumber: 2,
+               ParentBranchIndex: 1, PrevTierIndex: 2, NextTierIndex: 4, bUnlocked: True, ...}
+
+The controller's `PlayerSkillTree` holds its own thresholds. Each entry of its `Tiers` array carries
+`BranchPointsToUnlockTier`, and against a branch definition of `[5, 5, 5, 5, 5, 0]` the six tiers of
+a tree read 0, 5, 10, 15, 20, 25: the running total of the definition's `PointsToUnlockNextTier` up
+to that tier. It is worked out when the tree is initialised and nothing recomputes it, so
+`apply_tiers` writing the definition changed nothing the tree screen enforced until the next load
+re-initialised it. Each tier names its own branch and its number within it
+(`ParentBranchIndex`, `TierNumber`), so `progression.sync_live_tree` can walk the array, write the
+total the definition now implies, and call `PlayerSkillTree.UpdateBranchProgression` to recompute
+`bUnlocked`.
+
+The same dump caught a second one. The option's `on_change` runs `apply_tiers` on the spot, and at
+the main menu that logged `single-point row -> 5 point(s) on 0 of 3 trees`: the branches are not
+resident yet, so the flip wrote nothing at all. The per-second tick was already retrying, so it
+healed itself, but the change now waits for the tick deliberately and the tick does the live tree
+straight after, once per choice.
+
+Three other things fell out of the same log and needed no further testing. The reward keys bind:
+`100 reward keys bound to PlayerClassId_Doppelganger (+1 unclaimed keys covered)`, up from 94, and
+the fallback named the undocumented one, `DigitalEdSkins[368]`. The cosmetics load: `customization
+apply #3: character=Jack allow=True blocked=False; Transient.PlayerSaveGame_15 carried
+0:Head_Jack004, 4:Skin_BlueG`, with nothing requesting a default afterwards; that also rules out the
+shared `Profile_Doppelganger` being handed to the apply, since the save object is a real per-
+character one. And no `left out, their package was not built` warning, so every definition built.
+
+The live-tree update works, and it exposed the thing the update alone does not solve: a build made
+under the Pre-Sequel's rule sits several rows further down than five points a row would have taken
+it, so tightening the setting leaves points in tiers the tree will no longer open and no way to move
+them (user, 2026-09-22). `progression.refund_tree` calls
+`ResetSkillTree(bIgnoreProficiencies=True, bIsCharacterLoad=False)`, the quick-change station's own
+path, reached here without the charge. It runs only when the rule is tightened, worked out from
+`_tiers_applied`, the choice the definitions are actually carrying, rather than from the option,
+whose value has often already moved by the time the callback runs. Loosening strands nothing, so it
+refunds nothing. The flag is one-shot and deliberately survives a level change, because the setting
+is usually changed at the main menu where there is no tree yet and the character loaded next is the
+one the change strands.
+
+Two things the first attempt at it got wrong, both from the log:
+
+    progression: single-point row tightened: 12 point(s) refunded, 64 unspent
+    progression: live tree ... progression refreshed: failed: TypeError:
+      UpdateBranchProgression() missing 1 required positional argument: 'GF...'
+
+`ResetSkillTree` clears the grades but does not hand the points back. A level 80 character with 12
+of 76 spent still read 64 unspent afterwards. It looked as though it worked the first time only
+because `recount_points` happened to run twenty seconds later and corrected it; the second refund of
+the session got nothing, since that recount runs once. `refund_tree` now calls `recount_points`
+itself with `force=True`, which is right by construction: nothing is spent, so the count is the
+whole earned total.
+
+And `UpdateBranchProgression` wants a GFx argument, so nothing was recomputing `bUnlocked`. The rule
+is simple enough to do directly: the thresholds run non-decreasing up a branch, so a tier is open
+exactly when the branch's spend, from `GetBranchState`, reaches its own. `sync_live_tree` writes
+both fields and reports how many tiers that opened and shut. It runs after the refund rather than
+before, because the refund empties the tree and the unlock states are worked out from what is spent.
+
+One consequence worth remembering rather than fixing: the action skill level and the point total are
+independent settings, so the Pre-Sequel's level 3 with no Pre-Sequel cap gives 78 points at level
+80, two more than Borderlands 2's 76. That is what the two settings say, and the recount message
+now prints `uncapped` rather than implying a 76 that is not being applied.
+
+### The Inspire language (2026-09-22)
+
+mopi's idea, via the user: Jack's Inspire barks in a language of the player's choosing while the
+rest of the game stays in theirs. The skill's graph triggers two dialog events,
+`Behavior_TriggerDialogEvent_393/394` in `Quince_Doppel_Hero.Skills.Inspire`, which reach the dialog
+act's `TalkAkEvent`. Their AkEvent exports give the Wwise ShortIds directly (`WwiseName` drops the
+`Ak_` prefix, and `fnv1_32` of it matches `ShortId`): `Play_Dlc_Quince_VOBD_Doppelganger_
+GEN_Start_Inspiration` is 1860133447 and `..._GEN_React_Disappointment` is -1363562979.
+
+What made this cheap was a property of the Pre-Sequel's own files. Each event fans out through one
+action to a random container of 20 recorded lines, and **the Sound objects behind those 40 lines
+carry the same object ids in every language; only the media ids under them differ.** Checked across
+English, Japanese and German: identical sound ids, forty different media ids each. So no event has
+to be added, nothing renamed and the bank is not touched at all. For each of the 40 sounds,
+`assets._apply_inspire` writes the chosen language's recording into our streaming pack under the id
+this language's bank already asks for.
+
+Walking the graph needed its own traversal. `Bank.subtree` scans every u32 in an object body for
+ids it recognises, which reaches the shared buses and from there the whole bank: it returned 968 of
+the bank's sounds for one event. `assets._inspire_lines` goes event to action to container and then
+takes only the container's children that are Sound objects, which gives exactly 20 each.
+
+Verified offline against a copy of the English pair, swapped to Japanese: `40 of 40 Inspire lines`,
+594 sounds before and after, every id unchanged, and the 40 changed blobs are exactly the Inspire
+lines and nothing else.
+
+The one wrinkle is that `DLC/Doppelganger/Compat/Audio/English(US)/Audio_Streaming_doppelganger.pck`
+is a manifest target, so a swapped file would fail `target_ok` and be rebuilt from its delta on
+every launch, undoing the setting. `assets.INSPIRE_OVERRIDES` records what the swap made and from
+which language, and `target_ok` accepts a file that matches a live override. Changing the setting
+makes the override stale, so the builder restores the base file and the swap re-applies with the new
+language; choosing "Match the game" clears the overrides and the next build puts everything back.
+The mirror stamp carries the choice too, so the other languages rebuild the same way.
+
+### doppelcompat (2026-09-22)
+
+The file-by-file comparison in the previous entry is worth having in the game rather than in a
+devlog, since another custom Vault Hunter is the first thing to suspect in a report and asking a
+player to list their `sdk_mods` gets a screenshot at best. `doppelcompat` (dlcbundle) says which of
+Athena and Nisha it can find on disk, lists every registered `DownloadablePackageDefinition` by id
+so two mods claiming one show up as a pair, says whether ours is still 26, and names every player
+class using `CustomizationUsage_ExtraPlayerC`, which is shared with Nisha and makes each
+character's heads visible to the other rather than hiding any.
+
+### The Inspire language bricked the character slot (2026-09-22)
+
+The setting worked on the second try and took the save list with it: every Jack save read
+"Unloadable Save Data" at the main menu. The log has the whole story in three lines, seconds apart:
+
+    19:24:33.512  assets: all 144 game files present
+    19:24:34.952  assets: Inspire language English(US): 40 of 40 Inspire line(s) in French(France)
+    19:24:34.957  character slot off this launch: Jack's files are not built
+
+`DLC/Doppelganger/Compat/Audio/English(US)/Audio_Streaming_doppelganger.pck` is in
+`assets.SLOT_NEEDS`, and the swap had just rewritten it. `target_ok` did have the override check
+added for exactly this, but it sat at the bottom of the function, under an early
+`if st.st_size != entry["size"]: return False` — and a French line is not the same number of bytes
+as an English one. So the file it had deliberately written stopped counting as built,
+`import_files_present()` went false, `characterslot.files_ready_this_launch` turned the slot off for
+the launch, and with no slot registered the engine calls a Jack save unloadable DLC content.
+
+Two changes. The override is consulted before the size test rather than after it. And it is matched
+on its recorded hash alone, not on what the setting currently says: `plan()` runs from `startup()` at
+import, long before mods_base has read the settings, so at that moment the setting says nothing and
+comparing against it would have failed the file again on the next launch for a different reason.
+
+Clearing the setting needed the same care. Dropping the records and waiting for the next build left
+files that matched neither the manifest nor an override, which is the same dead slot;
+`_restore_overridden` now rebuilds those targets from their deltas and rewrites the mirrors before
+the records go.
+
+Checked against the live install rather than by eye: `SLOT_NEEDS failing target_ok: none`,
+`import_files_present(): True`, `plan(): 144 ok, 0 to build`. `deploy_dev.py` reads the override file
+too, so its "will rebuild" report does not keep pointing at a file that is meant to differ.
+
+That fix was right and the save list still would not load, because the first one had hidden a
+second fault behind it. `""` meant two different things to `ensure_inspire_language`: the player
+chose "Match the game", or nobody has been asked yet. `startup()` runs at import, before
+`build_mod()` makes the option, so on a launch where the setting was already saved as
+French(France) the import-time call read its own override records against an empty setting, decided
+the player had cleared it, and started putting the files back. `build()` ends by calling
+`ensure_voice_mirrors()` and `ensure_inspire_language()`, so restoring from inside the latter
+re-entered it, and the log shows the same 12.3 MB audio pack rebuilt over and over until the game
+was killed. `build_mod()` never returned, which is why the MODS entry was missing from the main
+menu that time and why the saves were unloadable again: no mod object, no hooks, no character slot.
+
+So: until the option exists, this does nothing at all and says so; `_inspire_busy` refuses the
+re-entry; the override record is cleared before the restore rather than after it; and the restore
+rebuilds every affected target in one `build()` call instead of one call each.
+
+Simulated offline against the live install before shipping it, which is what should have happened
+the first time: import with no option (nothing changes), the settings load and fire the change
+(French applied, `plan(): 144 ok, 0 to build`), the player picks "Match the game" (files restored,
+0 overrides), and back to French. `import_files_present()` stays True at every step, so the slot
+never turns itself off.
+
+### The language of the language you are playing (2026-09-22)
+
+Set French, heard French; set Japanese, still heard French. The log says why:
+
+    Inspire language for English(US): [WinError 5] Access is denied:
+      '...English(US)\Audio_Streaming_doppelganger.pck.tmp' -> '...Audio_Streaming_doppelganger.pck'
+    Inspire language French(France): 40 of 40 Inspire line(s) in Japanese
+    Inspire language German: 40 of 40 ... (and Italian, Japanese, Spanish)
+
+The engine holds open the pack of the language it is playing in. A change made from the MODS menu
+rewrites every other language folder happily and cannot touch the only one that is being read, so
+the lines stay as they were until the next launch. That part is the documented restart.
+
+The dangerous part was the bookkeeping. The failed language fell out of the override record, which
+left a file matching neither the manifest nor a record: `target_ok` false, `import_files_present()`
+false, character slot off, every save "Unloadable Save Data" on the launch after. `_keep` carries
+the previous record forward when the write could not happen, but only when it still matches the
+file, so nothing claims a file we did not write. The half-written `.tmp` is removed rather than
+left beside the package it shadows, and the return value names the languages that are waiting.
+
+A file the background builder is about to write from its delta is skipped for the same reason, since
+`build()` calls back here when it has finished and applying first would only be undone.
+
+### The Inspire trail was drawing its whole sprite sheet (2026-09-22)
+
+The star and its rainbow tail came out as big hard-edged coloured quads. `Rainbow_Trail` and `Star`
+are the only two SubUV emitters in `Part_Inspire_Screen`: both declare `SubImages_Horizontal` and
+`SubImages_Vertical` of 2 on their Required module, `PSUVIM_Random` and `PSUVIM_Linear`. BL2 selects
+the frame in the material, through the SubUV master's `MaterialExpressionTextureSampleParameterSubUV`
+(the same fact, from the other side, as the note about `Emissive_GP` being ignored on that master),
+so on a plain additive master each particle samples the whole sheet at once. Both now use
+`FX_MASTER_SUBUV`; `Star` gets its own entry, `StarSpark`, because `Sparkle` is shared with four
+emitters that are not SubUV. `doppelskill fxmaster Rainbow add` puts either back for a comparison.
+The text emitters were right already and were left alone.
+
+### What the Inspire diagnostic actually said (2026-09-22)
+
+Three rounds of reasoning about the blocky Inspire effect were wrong, one after another: the
+materials matched TPS's own, the SubUV frame data was intact, the NULL distributions were just how
+cooked UE3 stores baked curves. `doppelskill inspirediag` reads the live objects instead, and the
+answer was in the emitter list:
+
+    emitter Inspired_ENG enabled=True material=Transient.MI_FX_Runtime_InspiredText_5 screenalign=1
+    emitter Inspired_DEU enabled=True material=None screenalign=1
+    emitter Inspired_ESN enabled=True material=None screenalign=1
+    emitter Inspired_FRA enabled=True material=None screenalign=1
+    emitter Inspired_ITA enabled=True material=None screenalign=1
+    emitter Inspired_RUS enabled=True material=None screenalign=1
+
+TPS ships one text emitter per language. Only the English one came through the import with a
+material; the other five are live with none, and an emitter with no material draws the engine's
+default, a flat screen-aligned quad tinted by its own colour modules. Five of those overlapping is
+what the screenshot shows. The package looked innocent because each one's burst count is gated on a
+particle parameter named after it (`Inspired_DEU` and so on, with no Constant, against `Inspired`
+= 1 for English), which is why this was dismissed the first time; the live objects say otherwise.
+Nothing here can give them the right word, since TPS's other-language text textures were never
+imported, so `_mute_materialless_emitters` switches off any emitter of ours whose Required module
+has no material, from the same pass that assigns the rest.
+
+The same dump cleared the other suspects for good: every texture is fully resident
+(`ResidentMips` 9, 10 and 1 for a single-mip 512x128), and the runtime instances carry the
+parameters they should, on the parents they should.
+
+It also answered the timing. `GearboxDialogComponent` has `IsTalking` and `StopTalking`, so the word
+no longer waits a fixed four seconds, which was wrong however it was chosen: the twenty recorded
+lines behind an event all run for different lengths, and the four came from `Behavior_Delay_30065`,
+which sits on the branch that iterates over the other players rather than on the line. The queue now
+watches `IsTalking` and fires when it goes quiet, with a twelve second timeout only so a line that
+never reports finishing cannot strand an entry.
+
+### Diffing the Inspire system against the Pre-Sequel's own copy (2026-09-22)
+
+Guessing at the blocky effect failed four times, so the emitters were compared field by field against
+`Quince_Doppel_Streaming_SF.upk` from the Pre-Sequel itself. Delays, durations and enabled flags are
+identical. The materials are not:
+
+| emitter | the Pre-Sequel | ours |
+|---|---|---|
+| Star | `MI_FX_LuckyCharms` | MI_FX_Sparkle |
+| Rainbow_Trail | `M_FX_Inspire_Rainbow` | MI_FX_Rainbow |
+| GeneratorBody, the three sparks | `M__FX_Sparkles` | MI_FX_Sparkle |
+| Inspired_ENG | `M_FX_Inspired` | MI_FX_InspiredText |
+
+Three of those are `Material` objects, not instances: custom shader graphs. Their textures, resolved
+from the export bytes against the count in `ReferencedTextureGuids`, are `M__FX_Sparkles` ->
+Round_Flare_Sun_Dif (one, exactly what we use, so the sparks are right), `M_FX_Inspired` ->
+T_FX_Inspired (one, also what we use) and `M_FX_Inspire_Rainbow` -> T_FX_Rainbow_D plus
+`FX_Shared_CubeMaps.CubeMaps.SphericalSpots_Cube` and `Snow_Splash_UV_Dif` (three). So the rainbow
+wave is a three-texture graph with a cube map and what is almost certainly a UV warp, and we draw
+its diffuse alone on a stock additive master: a full-bleed rainbow with no falloff on a square
+sprite is a hard-edged coloured square, which is what the screenshot shows.
+
+The same explains the other two complaints. The word appears at once because `M_FX_Inspired`'s graph
+reveals it and a flat translucent instance does not, and both emitters carry `EmitterDelay = 0` in
+the Pre-Sequel too, so no amount of sequencing on our side will do it. And the Star is not a flare
+at all: `MI_FX_LuckyCharms` is the translucent master over
+`FX_CO_Env_Magic.Textures.ButtStallionImpact`, a texture that exists in the Pre-Sequel's package and
+was never imported into ours.
+
+The sting was a separate question and has a clean answer: `Ak_Play_Dlc_Quince_FX_Jack_Inspire_Rainbow`
+is `bVoice = True`, so it lives in the Voice bank rather than the SFX bank that was searched first.
+Ours has it, with both of its sounds embedded in the bank, for English. The German bank references
+878475905 for the second sound and carries it nowhere, which is one of the six lines the Pre-Sequel
+itself has no media for.
+
+### Scoping the shader port for the Inspire materials (2026-09-22)
+
+Reconnaissance before committing to rebuilding `M_FX_Inspire_Rainbow`, `M_FX_Inspired` and
+`M__FX_Sparkles` as BL2 shaders.
+
+The Pre-Sequel has **no RefShaderCache at all**, only `GlobalShaderCache-PC-D3D-SM3.bin` (engine
+shaders). Every material shader ships inside its own package, so everything there is to have is in
+`Quince_Doppel_Streaming_SF`'s `SeekFreeShaderCache`: 470 shader entries, 83 material maps,
+1,132,669 bytes, of which 62 carry compiled pixel bytecode (41 of them
+`TBasePassPixelShaderFNoLightMapPolicySkyLight`, the base pass an unlit particle material compiles
+into). `d3d9shader.disassemble` reads them fine.
+
+What is not yet solved is tying a material map to its shader. Walking the blob the way
+`upk_import_shadercache.Remapper.walk` does gives the shader list and the map regions, and the maps
+carry a readable friendly name, so the rainbow's map is found immediately (1381 bytes). Its shader
+references are `(FName type, GUID, FName type)` triples and the window scan used here matches only
+uncoded entries, so the map-to-code link needs parsing properly rather than by scanning.
+
+Worth being clear about the size of the job even once that is done. The glyph shaders, the precedent
+for this, were 17-instruction shaders that already existed in BL2 and needed two `def` constants
+changed. These are graphs BL2 has no equivalent of, so the work is: read the algorithm out of the
+Pre-Sequel's bytecode, re-implement it in BL2 shader bytecode, assemble it, key a shader map to our
+material's Id and lay out a uniform expression set to match. Nothing about that is blocked, and it
+is days rather than hours.
+
+### The Star and the rainbow, rebuilt from the Pre-Sequel's own materials (2026-09-22)
+
+Both fixed without touching a package, because of where the assets turned out to live.
+
+**Star.** The Pre-Sequel draws it with `MI_FX_LuckyCharms`, the translucent master over
+`FX_CO_Env_Magic.Textures.ButtStallionImpact`, which is why it reads as a star and our round flare
+read as a blob. That texture is streamed from a TFC there, so importing it looked like a package job
+until its `SourceFilePath` gave it away: `SourceContent\DLC\Aster\Effects\Textures\
+ButtStallionImpact.tga`, a Borderlands 2 asset to begin with. Borderlands 2 has it in the Aster and
+Anemone startup packages, and Anemone is the Commander Lilith DLC every copy of the game ships with
+and which the level 30 slot already depends on. Its own instance,
+`FX_Anem_ButtStallion.Materials.Mati_ButtStallionImpact`, is the same master with the same single
+`Emissive_GP`, so `StarCharm` is the Pre-Sequel's material rebuilt exactly, from BL2's own texture,
+at runtime.
+
+**Rainbow.** `M_FX_Inspire_Rainbow` is a custom graph and stays unported, but the diff said what it
+was buying: opacity. `T_FX_Rainbow_D` is a full-bleed sheet with no falloff, and drawing it
+additively on a square sprite is a hard-edged coloured square, which is exactly what was reported.
+The translucent master takes a separate opacity texture, so the round flare's falloff now shapes the
+particle and the rainbow supplies the colour. Not the Pre-Sequel's warp, but soft-edged.
+
+`_mute_materialless_emitters` also reports what it saw rather than a bare count: it returned 0 on a
+run where `inspirediag` had just listed five live emitters with no material, and silent `continue`s
+in its loops hid the reason.
+
+### Looking at the textures (2026-09-22)
+
+Several rounds of reasoning about how these particles should render ended when the textures were
+decoded out of the packages and looked at (`texlook.py`: walks the Texture2D trailer, takes the
+largest in-package mip, decodes DXT1 to PNG).
+
+`ButtStallionImpact` is a **2x2 sheet**: butterfly, heart, star, horseshoe. Lucky charms, as the
+material name says. The Pre-Sequel draws it on the plain translucent master and still gets one charm
+per particle, so its renderer hands the sprite its sub-UVs; Borderlands 2's does not, and all four
+appeared at once. It is on the SubUV master now, which is what does frame selection here.
+
+`T_FX_Rainbow_D` is a **plain vertical rainbow gradient**: no shapes, no alpha, nothing sprite-like.
+It is a colour lookup, not a particle texture. That settles the rainbow trail for good:
+`M_FX_Inspire_Rainbow` samples the ramp for colour and gets its shape elsewhere, so no arrangement
+of stock masters reproduces it, and drawing the ramp as a sprite is a rainbow-coloured square by
+construction. The trail's own colour modules are no help either, `ParticleModuleColor_1` being a
+flat 0.5 grey with a 0 -> 1.2 -> 0 fade over life. The stock-master version is soft-edged and
+tinted, and that is as close as it gets without the shader port.
+
+The same fact explains the word. `M_FX_Inspired` reveals it as the wave crosses, which is shader
+work, and both games' emitters carry `EmitterDelay = 0`. So the emitter is simply held back instead:
+Rainbow_Trail starts at 0.1 and runs 2.2, and `INSPIRE_TEXT_DELAY` (1.8 by default, retunable live
+with `doppelskill inspiredelay <seconds>`) puts the word under the middle of the sweep.
+
+### The restore path could strand a file too (2026-09-22)
+
+`import_files_present()` went false again and would have taken the character slot with it. Same
+shape as the apply-side bug, on the other side: `_restore_overridden` rebuilds a target from its
+delta, and that write is refused for the pack of the language being played exactly as the swap is,
+leaving a file that matches neither the manifest nor an override record. It now checks `target_ok`
+on each target afterwards and keeps a record for anything it could not put back, so the file stays
+valid until a launch where it can be. Live state repaired the same way: `SLOT_NEEDS failing: none`,
+`import_files_present(): True`, `plan(): 144 ok, 0 to build`.
+
+### StopTalking, and giving up on the ramp as a sprite (2026-09-22)
+
+`IsTalking` alone released the effect about a quarter of a second in: it goes true and false again
+while the dialog act is still starting, so "spoke, then quiet" was satisfied immediately and the
+effect landed on top of the line it was meant to follow.
+`GearboxDialogComponent.StopTalking` is the event that actually ends a line, so a POST hook on it
+drains the queue; the poll survives only as a backstop, held off by `INSPIRE_SCREEN_FLOOR` so the
+flicker cannot trip it, with the timeout still catching a line that never reports at all. The hook
+had to be added to `skills.ALL_HOOKS` by hand, as every hook outside `__init__` does.
+
+The rainbow trail is now the sparkle sprite. Every attempt to draw `T_FX_Rainbow_D` as the particle
+produced what the texture is, a plain vertical gradient with no shape and no alpha: additively a
+rainbow rectangle, and masked on the translucent master a green transparent one, green being the
+middle of the ramp. A stock master cannot sample a ramp for colour and a sprite for shape at once,
+which is precisely what `M_FX_Inspire_Rainbow` does, so the honest stock-master version is sparks
+and per-particle rainbow is the thing the shader port would buy.
+
+### The white squares were the master, not the texture (2026-09-22)
+
+Round_Flare_Sun_Dif on the additive master gave Rainbow_Trail white squares while the four spark
+emitters, on that exact material, looked right. The difference is in the emitter: Rainbow_Trail and
+Star are the only two here declaring `SubImages 2x2` with `PSA_Square` alignment, every other
+emitter being 1x1 and `PSA_Rectangle`. On any master but the SubUV one a sub-UV sprite comes out
+untextured, which is what had been read as "the texture is wrong" for four rounds; the SubUV master
+is exactly what had just fixed Star, and the same answer applies here. The trail now samples
+`T_World_MuzzleFlashSubUV_GP_01`, a real 2x2 sheet of soft flash frames that the laser impact
+already uses with a 2x2 emitter of its own, so the frames line up.
+
+That leaves the colour, which the ramp can never supply through a stock master.
+`skills._rainbow_tick` sweeps the trail material's `p_color` around the hue wheel for
+`RAINBOW_SWEEP_SECONDS` (2.4, `doppelskill rainbowsweep <seconds|off>`) from the moment the effect
+starts. Every live particle shares the colour at any instant, so it reads as a sweep through the
+spectrum rather than a spread across it: the half of `M_FX_Inspire_Rainbow` a stock master can
+reach, and the remaining half is what the shader port would buy.
+
+### The shader port is unblocked (2026-09-22)
+
+Two parsing mistakes had been making the Pre-Sequel's cache look far less readable than it is, and
+both are fixed in `upk_shadermap.py`.
+
+A material map's body is two ints, then the reference count, then that many 32-byte
+`(FName shaderType, GUID shaderId, FName shaderType)` triples, then the friendly name. Scanning the
+region for GUID-shaped windows, which is what had been done, only ever matched references whose
+shader carried no code.
+
+And the version token inside a shader body is the D3D9 one written little endian: ps_3_0 is the
+bytes `00 03 ff ff`, not `ff ff 03 00`. Searching for the latter matches part of the constant table,
+which is why 66 of 470 shaders looked compiled. **All 470 carry bytecode** and disassemble.
+
+`M_FX_Inspire_Rainbow`'s base pass pixel shader is 636 bytes, 20 instructions, 14 slots:
+
+    samplerCUBE PixelTextureCube_0;    s2      float4 UniformPixelVector_0;   c8
+    sampler2D   PixelUE_Texture2D_0;   s0
+    sampler2D   PixelUE_Texture2D_1;   s1
+
+    texld  r0, v0, s1            ; the mask, at the sprite's own UV
+    add_sat r0.x, r0.x, r0.x     ; doubled and saturated
+    mul_pp oC0.w, r0.x, v1.w     ; alpha = that x the particle's alpha
+    nrm    r0.xyz, v2            ; normalise the interpolated direction on texcoord3
+    mad    r0.xyz, r0.z, c0.xxyw, -r0
+    texld  r0, r0, s2            ; the cube map, by that direction: this is the rainbow
+    mul    r1.xy, c0.zyzw, v0    ; UV with V doubled
+    texld  r1, r1, s0            ; the ramp
+    mad    r0.xyz, r0, v1, r1    ; cube x particle colour + ramp
+    add_pp r0.xyz, r0, c8
+    min_pp r1.xyz, r0, c0.w      ; clamp at 4
+    mad_pp oC0.xyz, r1, v3.w, v3 ; fog
+
+So the spread of colour is a cube map sampled by direction, which is exactly why the screenshots
+show the hue varying across the sweep rather than over time, and why no stock master reproduces it:
+nothing in Borderlands 2's set samples a cube map for a particle's colour. Twenty instructions and
+three samplers is a small shader, and `d3d9shader` reassembles.
+
+What remains: import the three materials and the textures they sample (`T_FX_Rainbow_D` is already
+ours, `SphericalSpots_Cube` and `Snow_Splash_UV_Dif` are not, and a cube map is a new asset type for
+this pipeline), wrap the bytecode in a Borderlands 2 shader body, and key a material map to each
+imported material with a uniform expression set laid out for s0/s1/s2/c8.
+
+### Both of the rainbow shader's other textures are in Borderlands 2 (2026-09-22)
+
+Reading the disassembly paid for itself twice over. Sampler s1 is what gives each particle its
+shape: `texld r0, v0, s1` at the sprite's own UV, doubled and saturated into `oC0.w`. That sampler
+is `Snow_Splash_UV_Dif`, a sub-UV sheet of splash fragments, which is why the Pre-Sequel's trail is
+made of pieces and every soft round or flash sprite tried here came out as mist.
+
+Both textures that shader samples beyond the ramp exist in Borderlands 2, found through
+`Anemone_Startup_SF`'s import table:
+
+    FX_Fast_Travel.Textures.Snow_Splash_UV_Dif        Texture2D
+    FX_Shared_CubeMaps.CubeMaps.SphericalSpots_Cube   TextureCube
+
+So the trail now draws with the Pre-Sequel's own shape texture on the SubUV master, which is the
+shape half of the effect without any shader work. And the port needs no texture imported: the three
+materials still have to be brought over and their shader bodies rebuilt, but every texture they
+sample is already in the game, which takes the cube map, the one genuinely new asset type, off the
+list entirely.
+
+### A donor shader with the Pre-Sequel's exact signature (2026-09-22)
+
+The port turns on one question: a shader body is `head, code length, code, tail`, and the tail is the
+parameter map the engine binds registers through, so dropping the Pre-Sequel's bytecode into a
+Borderlands 2 body only works if the two agree on which register is what. Searching the reference
+cache answers it generously. Of its 83,026 shaders, 68,702 are pixel shaders, 5,393 bind a cube
+sampler and 2,499 of those are base pass. Narrowing to the Pre-Sequel's own type with exactly two 2D
+samplers and one cube leaves a set whose smallest member is an exact match:
+
+    donor  dd3db4b810ca264f90e90a8bbc0e2974  TBasePassPixelShaderFNoLightMapPolicySkyLight  668 B
+    UniformPixelVector_0 c8   PixelUE_Texture2D_0 s0   PixelUE_Texture2D_1 s1   PixelTextureCube_0 s2
+
+which is register for register what `M_FX_Inspire_Rainbow` declares, down to the input
+declarations (`dcl_texcoord v0.xy`, `dcl_texcoord1 v1`, `dcl_texcoord3 v2.xyz`, `dcl_texcoord7 v3`).
+Its tail can therefore be reused as it stands, which is the same move the `$` and coin glyphs made,
+and recorded in `inspire_shader_donor.json` so it is not re-derived.
+
+Remaining, and none of it is now unknown: bring the three `Material` objects into
+`GD_Doppelganger_Streaming_SF` so the maps have a cooked Id to key on, build each body as the
+donor's head and tail around the Pre-Sequel's code with a fresh GUID (`finish_body` already rebases
+the one absolute offset a tail carries), add a material map per material with a uniform expression
+set feeding s0 the ramp, s1 the mask, s2 the cube and c8 the vector, and regenerate the deltas.
+
+### The three materials are in, and they carry the right Ids (2026-09-22)
+
+Keying the maps to the material instances we already ship looked like it would save the import, and
+it will not: `MI_FX_Rainbow` and `MI_FX_Sparkle` have byte-identical static parameter sets under the
+same `BaseMaterialId` (`6ed84783e057b3409e1df7514679c3e7`, their shared `Mat_FX_Unlit_Add_MS`
+parent), so a map keyed there could not tell them apart and would answer for every instance of that
+master, Borderlands 2's own included. The Pre-Sequel's materials have Ids of their own, and
+importing one is the proven route here: `M_DigiJack_Master` is already an imported TPS `Material`.
+
+`upk_copy_exports` took all three cleanly, native tails and all:
+
+    M_FX_Inspire_Rainbow  615 B (tail 112)      M_FX_Inspired  497 B (tail 88)
+    M__FX_Sparkles        509 B (tail 88)
+    added import FX_Fast_Travel.Textures.Snow_Splash_UV_Dif
+    upk_stale_refs: 0 STALE, 0 SHARED
+
+It resolved `Snow_Splash_UV_Dif` to a Borderlands 2 import by itself, which is the earlier finding
+confirmed from the other direction. One note to keep: `M_FX_Inspired.Expressions[8]` pointed at a
+`MaterialExpressionTextureSampleParameter2D` that is cooked away, so it came across as None; the
+expression graph is not what renders, the compiled shader is.
+
+Each copied material carries, inside its export data, exactly the `BaseMaterialId` its shader map is
+keyed on, which is the thing the whole approach depends on:
+
+    M_FX_Inspire_Rainbow  59c9eed79cf60e44a2e3f10d4948eaa2   at +515 of 615
+    M_FX_Inspired         b87392dea930e2498770d7313e32033b   at +421 of 497
+    M__FX_Sparkles        f53f7b749915ed4c8cedb9328f713e7a   at +433 of 509
+
+`inspire_shader_maps.json` holds those Ids and all nine shader references per material with their
+GUIDs, kinds and code sizes; `inspire_shader_donor.json` holds the donor. What is left is building
+the bodies (donor head and tail around the Pre-Sequel's code, fresh GUID, `finish_body` for the
+offset), the maps with their uniform expression sets, appending them to the package cache, and then
+the live rebuild and deltas.
+
+### The maps decoded: the port is now specification, not investigation (2026-09-22)
+
+`shadercache_maps.decode_map_body`, the decoder written for the glyph work, reads the Pre-Sequel's
+material maps as they stand, which gives the whole blueprint:
+
+    M_FX_Inspire_Rainbow  59c9eed79cf60e44a2e3f10d4948eaa2
+      vertex factories: FParticlePointSprite, FParticle, FParticleSubUV, FLocal (9 shaders each)
+      uniform: vector [SelectionColor]  scalar []  tex2d [Tex#0, Tex#2]  texcube [Tex#1]
+    M_FX_Inspired         b87392dea930e2498770d7313e32033b
+      vertex factories: FParticleDynamicParameter, FLocal
+      uniform: vector [SelectionColor]  tex2d [TexParam[Text]#0]
+    M__FX_Sparkles        f53f7b749915ed4c8cedb9328f713e7a
+      vertex factories: the four particle ones plus FParticleBeamTrail, and FLocal
+      uniform: vector [SelectionColor]  tex2d [Tex#0]
+
+The fourth uniform set is texture cubes, so the rainbow's three samplers land exactly where the
+disassembly said: `Tex#0` and `Tex#2` are s0 and s1, `Tex#1` the cube at s2, and the material's own
+referenced-texture array supplies them. None of the three carries a static parameter, so each map's
+key is just its Id and four empty arrays, the `sset` shape the glyph maps already use.
+
+The best news is the count. Across the rainbow's four vertex factories there are only **two**
+distinct base pass pixel shaders: the three particle factories share `f2f4bfcc`, the 636-byte one
+disassembled earlier, and `FLocalVertexFactory` has its own. A pixel shader is the material's logic
+and is not per factory, so the new bodies to build are two, not thirty-six. Everything else in each
+map is generic and can reference Borderlands 2's own GUIDs for the matching (factory, type), which
+is what `patched_bodies` already does for the shaders it does not touch.
+
+So the remaining work is: pick a Borderlands 2 particle material map out of the reference cache to
+borrow the generic GUIDs from, build two bodies per material as the donor's head and tail around the
+Pre-Sequel's code, write the three maps, append, rebuild and regenerate the deltas.
+
+### A structural twin in Borderlands 2's own cache (2026-09-22)
+
+Borrowing the generic shader GUIDs from a Borderlands 2 map turned up a real engine difference
+first: where the Pre-Sequel has one `TBasePassVertexShaderFNoLightMapPolicy`, Borderlands 2 splits it
+into four density-policy variants (`FSphere`, `FLinearHalfspace`, `FConstant`, `FNoDensityPolicy`),
+so twelve shaders per factory against the Pre-Sequel's nine. The map we write has to use
+Borderlands 2's set, because that is what its engine asks for, which means only the base pass pixel
+shader is ours to replace and the Pre-Sequel's vertex shaders are not needed at all. The two games
+agree on the pixel shader's name and, as the disassembly showed, on its inputs.
+
+Searching the reference cache for a map whose base pass pixel shader carries the Pre-Sequel's
+register signature, per vertex factory, produced better than a donor:
+
+    M_FX_WaterSplash_Droplets  (map 790)  base 7c67730e1be27d4a833e7fce9a91e863
+      FParticlePointSprite, FParticle, FParticleSubUV, FLocal    12 shaders each, no statics
+      base pass PS fe034fdfb667514fa177271ae1f9d9f4, shared across the three particle factories
+      uniform: vector [SelectionColor]  scalar []  tex2d [Tex#0, Tex#2]  texcube [Tex#1]
+
+That uniform layout is `M_FX_Inspire_Rainbow`'s, exactly, and one pixel shader shared across the
+particle factories is how the Pre-Sequel's map is built too. So Borderlands 2 already contains a
+structural twin of the material being ported, and the rainbow's map is map 790 with four changes:
+the base material Id, the friendly name, the base pass pixel shader GUID, and that shader's body
+rebuilt as map 790's head and tail around the Pre-Sequel's 636 bytes of code. `Mat_JellySplatter`
+(map 20) covers `FLocalVertexFactory` the same way.
+
+Saved: `inspire_generic_guids.json` (map 790's full GUID set per factory) and
+`inspire_tail_donors.json` (the per-factory tail donors and their spans in the reference cache).

@@ -1,0 +1,90 @@
+"""
+Copy the mod into the live install: the runtime modules, the data files and the whole assets folder.
+
+    python deploy_dev.py            copy, then report what the game will rebuild on the next launch
+    python deploy_dev.py --check    report only
+
+The assets folder is the part that is easy to forget, and forgetting it is worse than doing nothing:
+the game compares each built file against the manifest it has, so a stale manifest makes it rebuild
+the file it already has back to the old bytes. That is how a hand-patched streaming file was silently
+reverted on the next launch (2026-09-22).
+"""
+import filecmp
+import hashlib
+import json
+import os
+import shutil
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from build_release import GAME, RUNTIME  # noqa: E402
+
+LIVE_MOD = os.path.join(GAME, "sdk_mods", "Doppelganger")
+
+
+def sha1(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main(check=False):
+    if not os.path.isdir(LIVE_MOD):
+        raise SystemExit(f"{LIVE_MOD} is not there; nothing to deploy to")
+    copied = []
+    for name in RUNTIME:
+        src, dst = os.path.join(HERE, name), os.path.join(LIVE_MOD, name)
+        if os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False):
+            continue
+        copied.append(name)
+        if not check:
+            shutil.copyfile(src, dst)
+    src_assets, dst_assets = os.path.join(HERE, "assets"), os.path.join(LIVE_MOD, "assets")
+    os.makedirs(dst_assets, exist_ok=True)
+    keep = set()
+    for name in sorted(os.listdir(src_assets)):
+        if not (name.endswith(".delta") or name == "assets_manifest.json" or name.startswith("DLC__")):
+            continue
+        keep.add(name)
+        src, dst = os.path.join(src_assets, name), os.path.join(dst_assets, name)
+        if os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False):
+            continue
+        copied.append("assets/" + name)
+        if not check:
+            shutil.copyfile(src, dst)
+    for name in sorted(os.listdir(dst_assets)):       # deltas of files the release no longer ships
+        if name.endswith(".delta") and name not in keep:
+            copied.append("assets/" + name + " (removed)")
+            if not check:
+                os.remove(os.path.join(dst_assets, name))
+    print(f"{len(copied)} file(s) {'would be ' if check else ''}copied" + (": " + ", ".join(copied[:8]) + ("..." if len(copied) > 8 else "") if copied else ""))
+
+    manifest = json.load(open(os.path.join(src_assets, "assets_manifest.json")))
+    try:            # files the Inspire-language setting deliberately rewrote are not stale
+        overrides = json.load(open(os.path.join(dst_assets, "inspire_overrides.json")))
+        overrides = overrides.get("files", overrides)      # the record grew a "want" beside them
+    except (OSError, ValueError):
+        overrides = {}
+    stale = []
+    for e in manifest["targets"]:
+        p = os.path.join(GAME, *e["path"].split("/"))
+        if not os.path.isfile(p):
+            stale.append((e["path"], "missing"))
+        elif os.path.getsize(p) != e["size"] or sha1(p) != e["sha1"]:
+            over = overrides.get(e["path"])
+            if not (over and over.get("sha1") == sha1(p)):
+                stale.append((e["path"], "differs"))
+    if stale:
+        print(f"the game will rebuild {len(stale)} file(s) on the next launch:")
+        for path, why in stale[:10]:
+            print(f"   {why:8} {path}")
+    else:
+        print("every built file in the install matches the manifest; nothing to rebuild")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main("--check" in sys.argv))

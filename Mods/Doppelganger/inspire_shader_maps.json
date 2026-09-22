@@ -1,0 +1,669 @@
+{
+ "M_FX_Inspire_Rainbow": {
+  "base_id": "59c9eed79cf60e44a2e3f10d4948eaa2",
+  "friendly": "M_FX_Inspire_Rainbow",
+  "uniform": {
+   "vector": [
+    "Vec[SelectionColor]"
+   ],
+   "scalar": [],
+   "tex2d": [
+    "Tex#0",
+    "Tex#2"
+   ],
+   "texcube": [
+    "Tex#1"
+   ]
+  },
+  "vertex_factories": {
+   "FParticlePointSpriteVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "f2f4bfccc7f1d443a07727eebd6961a1",
+     "kind": "ps_3_0",
+     "code_bytes": 636
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "3d27f23fa18f9549912219e711041159",
+     "kind": "vs_3_0",
+     "code_bytes": 3752
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "2b6c547ade66fc40b8d9b0fa3ffb29e4",
+     "kind": "vs_3_0",
+     "code_bytes": 2108
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "d88006034f63fb4ca815cce3d4c1d269",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "1fea7257db5bdb498f024e504629a109",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "7a10b7873992484bba18bc132ef468f0",
+     "kind": "vs_3_0",
+     "code_bytes": 1972
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "b43f1488d27969429a0c1136bd7a966e",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "21d1ec400d789e4aa4885f70ad0e57a8",
+     "kind": "vs_3_0",
+     "code_bytes": 2716
+    }
+   ],
+   "FParticleVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "f2f4bfccc7f1d443a07727eebd6961a1",
+     "kind": "ps_3_0",
+     "code_bytes": 636
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "3d27f23fa18f9549912219e711041159",
+     "kind": "vs_3_0",
+     "code_bytes": 3752
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "2b6c547ade66fc40b8d9b0fa3ffb29e4",
+     "kind": "vs_3_0",
+     "code_bytes": 2108
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "d88006034f63fb4ca815cce3d4c1d269",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "1fea7257db5bdb498f024e504629a109",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "7a10b7873992484bba18bc132ef468f0",
+     "kind": "vs_3_0",
+     "code_bytes": 1972
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "b43f1488d27969429a0c1136bd7a966e",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "21d1ec400d789e4aa4885f70ad0e57a8",
+     "kind": "vs_3_0",
+     "code_bytes": 2716
+    }
+   ],
+   "FParticleSubUVVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "f2f4bfccc7f1d443a07727eebd6961a1",
+     "kind": "ps_3_0",
+     "code_bytes": 636
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "ea0cc0f14b359349aab93042ff179aec",
+     "kind": "vs_3_0",
+     "code_bytes": 3788
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "09f9690eb04b3041b1f5b7e625ddda49",
+     "kind": "vs_3_0",
+     "code_bytes": 2144
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "d88006034f63fb4ca815cce3d4c1d269",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "1fea7257db5bdb498f024e504629a109",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "b5dea1a4ea1c7047aaf26a5394e801f2",
+     "kind": "vs_3_0",
+     "code_bytes": 2008
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "b43f1488d27969429a0c1136bd7a966e",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "de877a055b142545a222f2e7377e1a6d",
+     "kind": "vs_3_0",
+     "code_bytes": 2712
+    }
+   ],
+   "FLocalVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "fd3bfbab9a42fd4c92384d8131296f4e",
+     "kind": "ps_3_0",
+     "code_bytes": 636
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "568ff3b5b224544a89191ee8ce6e1550",
+     "kind": "vs_3_0",
+     "code_bytes": 2416
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "a33de9cb1b615f449101c0527500aec5",
+     "kind": "vs_3_0",
+     "code_bytes": 856
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "f69f7542de7f5f4081d88d7eb7ce96df",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "75b61b511dc54c4ab564906b8361bbb5",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "a1a13f5459e4b047b081c55ac68e5a3c",
+     "kind": "vs_3_0",
+     "code_bytes": 644
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "b43f1488d27969429a0c1136bd7a966e",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "bf989a0a9d2f944ba5404589b14b59a9",
+     "kind": "vs_3_0",
+     "code_bytes": 1088
+    }
+   ]
+  }
+ },
+ "M_FX_Inspired": {
+  "base_id": "b87392dea930e2498770d7313e32033b",
+  "friendly": "M_FX_Inspired",
+  "uniform": {
+   "vector": [
+    "Vec[SelectionColor]"
+   ],
+   "scalar": [],
+   "tex2d": [
+    "TexParam[Text]#0"
+   ],
+   "texcube": []
+  },
+  "vertex_factories": {
+   "FParticleDynamicParameterVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "8f8678a368c21b4988b77cd0ac922602",
+     "kind": "ps_3_0",
+     "code_bytes": 496
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "a9debd73684867439e2ae904ba5dcdfe",
+     "kind": "vs_3_0",
+     "code_bytes": 3788
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "b9b1ba245d0bfe4994d8a831034b342e",
+     "kind": "vs_3_0",
+     "code_bytes": 2144
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "d88006034f63fb4ca815cce3d4c1d269",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "1fea7257db5bdb498f024e504629a109",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "d9d20a5be57b044faaac6e0868cd04aa",
+     "kind": "vs_3_0",
+     "code_bytes": 2008
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "b43f1488d27969429a0c1136bd7a966e",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "0686169a377c0a43ba8a9b97e45e10e0",
+     "kind": "vs_3_0",
+     "code_bytes": 2752
+    }
+   ],
+   "FLocalVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "239472587f83c14faf6de585c84293ba",
+     "kind": "ps_3_0",
+     "code_bytes": 468
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "568ff3b5b224544a89191ee8ce6e1550",
+     "kind": "vs_3_0",
+     "code_bytes": 2416
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "a33de9cb1b615f449101c0527500aec5",
+     "kind": "vs_3_0",
+     "code_bytes": 856
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "f69f7542de7f5f4081d88d7eb7ce96df",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "75b61b511dc54c4ab564906b8361bbb5",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "a1a13f5459e4b047b081c55ac68e5a3c",
+     "kind": "vs_3_0",
+     "code_bytes": 644
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "b43f1488d27969429a0c1136bd7a966e",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "bf989a0a9d2f944ba5404589b14b59a9",
+     "kind": "vs_3_0",
+     "code_bytes": 1088
+    }
+   ]
+  }
+ },
+ "M__FX_Sparkles": {
+  "base_id": "f53f7b749915ed4c8cedb9328f713e7a",
+  "friendly": "M__FX_Sparkles",
+  "uniform": {
+   "vector": [
+    "Vec[SelectionColor]"
+   ],
+   "scalar": [],
+   "tex2d": [
+    "Tex#0"
+   ],
+   "texcube": []
+  },
+  "vertex_factories": {
+   "FParticlePointSpriteVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "9e152f329e87ba42bde204e8991428e5",
+     "kind": "ps_3_0",
+     "code_bytes": 384
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "3d27f23fa18f9549912219e711041159",
+     "kind": "vs_3_0",
+     "code_bytes": 3752
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "2b6c547ade66fc40b8d9b0fa3ffb29e4",
+     "kind": "vs_3_0",
+     "code_bytes": 2108
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "d88006034f63fb4ca815cce3d4c1d269",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "1fea7257db5bdb498f024e504629a109",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "7a10b7873992484bba18bc132ef468f0",
+     "kind": "vs_3_0",
+     "code_bytes": 1972
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "176e1fb1e1ce3a4db17c96beccfb611e",
+     "kind": "ps_3_0",
+     "code_bytes": 384
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "21d1ec400d789e4aa4885f70ad0e57a8",
+     "kind": "vs_3_0",
+     "code_bytes": 2716
+    }
+   ],
+   "FParticleVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "9e152f329e87ba42bde204e8991428e5",
+     "kind": "ps_3_0",
+     "code_bytes": 384
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "3d27f23fa18f9549912219e711041159",
+     "kind": "vs_3_0",
+     "code_bytes": 3752
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "2b6c547ade66fc40b8d9b0fa3ffb29e4",
+     "kind": "vs_3_0",
+     "code_bytes": 2108
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "d88006034f63fb4ca815cce3d4c1d269",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "1fea7257db5bdb498f024e504629a109",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "7a10b7873992484bba18bc132ef468f0",
+     "kind": "vs_3_0",
+     "code_bytes": 1972
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "176e1fb1e1ce3a4db17c96beccfb611e",
+     "kind": "ps_3_0",
+     "code_bytes": 384
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "21d1ec400d789e4aa4885f70ad0e57a8",
+     "kind": "vs_3_0",
+     "code_bytes": 2716
+    }
+   ],
+   "FParticleSubUVVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "9e152f329e87ba42bde204e8991428e5",
+     "kind": "ps_3_0",
+     "code_bytes": 384
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "ea0cc0f14b359349aab93042ff179aec",
+     "kind": "vs_3_0",
+     "code_bytes": 3788
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "09f9690eb04b3041b1f5b7e625ddda49",
+     "kind": "vs_3_0",
+     "code_bytes": 2144
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "d88006034f63fb4ca815cce3d4c1d269",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "1fea7257db5bdb498f024e504629a109",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "b5dea1a4ea1c7047aaf26a5394e801f2",
+     "kind": "vs_3_0",
+     "code_bytes": 2008
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "176e1fb1e1ce3a4db17c96beccfb611e",
+     "kind": "ps_3_0",
+     "code_bytes": 384
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "de877a055b142545a222f2e7377e1a6d",
+     "kind": "vs_3_0",
+     "code_bytes": 2712
+    }
+   ],
+   "FParticleBeamTrailVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "9e152f329e87ba42bde204e8991428e5",
+     "kind": "ps_3_0",
+     "code_bytes": 384
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "ff5b2d6c36ed034fbb1a5f49704ca0d0",
+     "kind": "vs_3_0",
+     "code_bytes": 2768
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "b5278e82183c86438bee7092d0a808d8",
+     "kind": "vs_3_0",
+     "code_bytes": 736
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "d88006034f63fb4ca815cce3d4c1d269",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "1fea7257db5bdb498f024e504629a109",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "dafb2f4a4182784c96e30013eb8e0d6a",
+     "kind": "vs_3_0",
+     "code_bytes": 504
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "176e1fb1e1ce3a4db17c96beccfb611e",
+     "kind": "ps_3_0",
+     "code_bytes": 384
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "82e586ec2f92d54e98befb821521ce04",
+     "kind": "vs_3_0",
+     "code_bytes": 1676
+    }
+   ],
+   "FLocalVertexFactory": [
+    {
+     "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+     "guid": "d0190a2f46b5a545b3fa4cb5bdb6fa61",
+     "kind": "ps_3_0",
+     "code_bytes": 384
+    },
+    {
+     "type": "TBasePassVertexShaderFNoLightMapPolicy",
+     "guid": "568ff3b5b224544a89191ee8ce6e1550",
+     "kind": "vs_3_0",
+     "code_bytes": 2416
+    },
+    {
+     "type": "FVertexDensityPixelShader",
+     "guid": "5bceb34bca82b141a8482c74240f74e8",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FVertexDensityVertexShader",
+     "guid": "a33de9cb1b615f449101c0527500aec5",
+     "kind": "vs_3_0",
+     "code_bytes": 856
+    },
+    {
+     "type": "FSPHFluidThicknessPixelShader",
+     "guid": "f69f7542de7f5f4081d88d7eb7ce96df",
+     "kind": "ps_3_0",
+     "code_bytes": 26
+    },
+    {
+     "type": "FSPHFluidAttributePixelShader",
+     "guid": "75b61b511dc54c4ab564906b8361bbb5",
+     "kind": "ps_3_0",
+     "code_bytes": 408
+    },
+    {
+     "type": "FSPHFluidSpriteVertexShader",
+     "guid": "a1a13f5459e4b047b081c55ac68e5a3c",
+     "kind": "vs_3_0",
+     "code_bytes": 644
+    },
+    {
+     "type": "FNormalPreviewPixelShader",
+     "guid": "176e1fb1e1ce3a4db17c96beccfb611e",
+     "kind": "ps_3_0",
+     "code_bytes": 384
+    },
+    {
+     "type": "FNormalPreviewVertexShader",
+     "guid": "bf989a0a9d2f944ba5404589b14b59a9",
+     "kind": "vs_3_0",
+     "code_bytes": 1088
+    }
+   ]
+  }
+ }
+}

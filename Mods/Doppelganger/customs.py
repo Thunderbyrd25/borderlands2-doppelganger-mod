@@ -24,9 +24,11 @@ patch_slot_machine() adds the five items BL2 never drops to the slot machines' s
 ensure_defaults_unlocked() unlocks what TPS shipped unlocked (the F/G/H colours, Jacked Up, And
 Broke His Crown, Gearbox) with the default head/skin.
 """
+import time
 import traceback
 
 import unrealsdk
+from . import diag
 from unrealsdk import construct_object
 from unrealsdk.commands import add_command
 from unrealsdk.unreal import UObject
@@ -45,7 +47,7 @@ _made: dict = {}             # leaf -> path of the definitions constructed this 
 
 
 def _log(msg: str) -> None:
-    unrealsdk.logging.info(f"{TAG} {msg}")
+    diag.info(f"{TAG} {msg}")
 
 
 def _find(cls: str, path: str):
@@ -113,7 +115,35 @@ def _load_table() -> list:
         # Jack's defaults (the shipped CD_Doppelganger_*_Default packages), always unlocked (index 0)
         _table = [{"leaf": "Head_Default", "kind": "head", "package": "CD_Doppelganger_Head_Default", "data": "Default", "name": "Jack", "index": 0},
                   {"leaf": "Skin_Default", "kind": "skin", "package": "CD_Doppelganger_Skin_Default", "data": "Default", "name": "Jack's Regular Attire", "index": 0}] + _table
+        _table = _with_packages(_table)
     return _table
+
+
+def _with_packages(rows: list) -> list:
+    """Only the customizations whose CD package is actually on disk. A build that failed on one file
+    used to leave its definition in the list: the head was offered, the engine then asked for a
+    package that was not there, and the level after that never finished loading (players, 2026-09-22).
+    The rest of the wardrobe still works."""
+    import os
+    try:
+        have = {f[:-4] for f in os.listdir(TULIP_CONTENT) if f.lower().endswith(".upk")}
+    except OSError:
+        return rows                       # cannot read the folder: assume the build is fine
+    keep, gone = [], []
+    for row in rows:
+        if row["package"] + "_SF" in have or row["package"] in have:
+            keep.append(row)
+        else:
+            gone.append(row["leaf"])
+    if gone:
+        # always logged, not behind the diagnostic option: this is the one line that separates "the
+        # wardrobe is empty because another mod took it" from "the wardrobe is empty because the
+        # build failed", and the players who need it have diagnostics off (2026-09-22)
+        unrealsdk.logging.warning(
+            f"{TAG} {len(gone)} of {len(rows)} customization(s) left out, their package was not built: "
+            f"{sorted(gone)[:6]}" + ("..." if len(gone) > 6 else "") + "; run doppelsetup build"
+        )
+    return keep
 
 
 RF_ROOTSET = 0x4000
@@ -173,6 +203,33 @@ def _load_defs_package():
     return "NOT loadable"
 
 
+DEFAULT_CD_PACKAGES = ("CD_Doppelganger_Head_Default_SF", "CD_Doppelganger_Skin_Default_SF")
+
+
+def preload_default_packages() -> str:
+    """Pull the default head and skin packages in by path.
+
+    The engine loads a customization's package by name, which only works once the DLC bundle has
+    registered our Content folder; a launch where the install came late (an update rebuilding one of
+    the files the bundle maps) died on "I/O failure operating on 'CD_Doppelganger_Head_Default_SF'"
+    (user, 2026-09-22). Loading them ourselves makes the objects resident, so the engine's by-name
+    load is never reached."""
+    import os
+    done = []
+    for name in DEFAULT_CD_PACKAGES:
+        leaf = name[:-3]
+        if _find("CustomizationData_Head", f"{leaf}.Default") is not None or _find("CustomizationData_Skin", f"{leaf}.Default") is not None:
+            continue                          # already resident
+        for attempt in (name, os.path.join(TULIP_CONTENT, name + ".upk")):
+            try:
+                if unrealsdk.load_package(attempt) is not None:
+                    done.append(name)
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+    return f"preloaded {done}" if done else "defaults already resident"
+
+
 def register() -> str:
     """Jack's usage on his class definition, the definitions package loaded and every definition of
     the table rooted and in the manager's list. Idempotent; called after the slot registration and
@@ -181,6 +238,7 @@ def register() -> str:
     notes = [set_eligible_usage(), register_on_demand_names()]
     how = _load_defs_package()
     notes.append(f"definitions package {how}")
+    notes.append(preload_default_packages())
     m = _manager()
     if m is None:
         return "; ".join(notes) + "; no customization manager yet"
@@ -240,6 +298,7 @@ def register_on_demand_names() -> str:
 
 # ---------------------------------------------------------------- defaults for a new character
 PROFILE_PATH = "GD_Doppelganger_Package.Profile_Doppelganger"      # characterslot's PlayerSaveGame template
+BOOST_PROFILE_PATH = "GD_Doppelganger_Package.Profile_Doppelganger30"  # the level 30 one, when the Fight for Sanctuary DLC is there
 HEAD_SLOT, SKIN_SLOT = 0, 4        # PlayerSaveGame.AppliedCustomizations[5], indexed by CustomizationType.PRICustomizationIndex
 
 
@@ -249,22 +308,40 @@ def _default_defs():
 
 
 def _missing_defaults(save: UObject, head: UObject, skin: UObject) -> list:
-    """Which of the two defaults a save's applied slots lack."""
-    slots = save.AppliedCustomizations
+    """Which of the two defaults a save's applied slots lack.
+
+    A slot that already holds one of Jack's own customizations is left alone. It used to be
+    rewritten whenever it was not the default, and the engine hands back this same PlayerSaveGame
+    object for the character in play (characterslot._force_default_save_game), so every pass of
+    register() put the defaults back over whatever the player had picked: the head looked right
+    until they saved and quit, and the save on disk always read Head_Default / Skin_Default
+    (players on release day, and every Jack save on this machine, 2026-09-22)."""
+    ours = set(_made.values())
+    try:
+        slots = save.AppliedCustomizations
+    except Exception:  # noqa: BLE001
+        return []
     out = []
-    if slots[HEAD_SLOT] is None or slots[HEAD_SLOT].Name != head.Name:
-        out.append(head)
-    if slots[SKIN_SLOT] is None or slots[SKIN_SLOT].Name != skin.Name:
-        out.append(skin)
+    for slot, default in ((HEAD_SLOT, head), (SKIN_SLOT, skin)):
+        cur = slots[slot]
+        keep = False
+        if cur is not None:
+            try:
+                keep = cur._path_name() in ours or cur.Name == default.Name
+            except Exception:  # noqa: BLE001
+                keep = True                  # unreadable: never clobber what is there
+        if not keep:
+            out.append(default)
     return out
 
 
-def _set_applied_defaults(save: UObject, head: UObject, skin: UObject) -> None:
-    """AppliedCustomizations is a fixed array: the SDK reads it as a tuple and only takes a whole
+def _set_applied_defaults(save: UObject, need: list) -> None:
+    """Only the slots `need` names, so seeding a missing head cannot take the player's skin with it.
+    AppliedCustomizations is a fixed array: the SDK reads it as a tuple and only takes a whole
     sequence back (writing one slot raised TypeError, 2026-09-17)."""
     slots = list(save.AppliedCustomizations)
-    slots[HEAD_SLOT] = head
-    slots[SKIN_SLOT] = skin
+    for d in need:
+        slots[HEAD_SLOT if d.Name.startswith("Head") else SKIN_SLOT] = d
     save.AppliedCustomizations = tuple(slots)
 
 
@@ -280,10 +357,15 @@ def seed_default_profile() -> str:
     if head is None or skin is None:
         return "profile: default definitions not resident"
     try:
-        if not _missing_defaults(save, head, skin):
+        done = []
+        for label, s in (("", save), ("30", _find("PlayerSaveGame", BOOST_PROFILE_PATH))):
+            need = _missing_defaults(s, head, skin) if s is not None else []
+            if need:
+                _set_applied_defaults(s, need)
+                done.append(label)
+        if not done:
             return "profile: defaults already set"
-        _set_applied_defaults(save, head, skin)
-        return "profile: default head and skin set"
+        return "profile: default head and skin set" + (" (level 30 profile too)" if "30" in done else "")
     except Exception:
         return "profile: " + traceback.format_exc().splitlines()[-1][:120]
 
@@ -309,7 +391,7 @@ def ensure_standin_customized(standin: UObject) -> None:
         _standin_defaults_done.add(standin.Name)
         if not need:
             return
-        _set_applied_defaults(save, head, skin)
+        _set_applied_defaults(save, need)
         for d in need:
             pri.InitiateCustomizationRequest(NewCustomization=d)
         _log(f"{standin.Name} had no {'/'.join(d.Name for d in need)}: defaults set and requested")
@@ -323,31 +405,80 @@ def forget_standin(name: str) -> None:
 
 
 _pawn_defaults_done: set = set()
+_pawn_first_seen: dict = {}
+PAWN_GRACE = 30.0        # seconds a new pawn is left alone before anything is written to it
+
+
+def _kind(d) -> str:
+    return "Head" if d.Name.startswith("Head") else "Skin"
+
+
+def _wanted_customizations(pri: UObject) -> tuple:
+    """What this character should be wearing, best source first: whatever the replication info
+    already holds, then whatever the loaded save asked for, then the defaults. Only the last of
+    those is a guess, and it used to be the only one consulted."""
+    want, source = {}, {}
+
+    def offer(d, why):
+        if d is not None and _kind(d) not in want:
+            want[_kind(d)] = d
+            source[d.Name] = why
+
+    try:
+        for d in pri.RemoteCustomizations:
+            offer(d, "already on the character")
+    except Exception:  # noqa: BLE001
+        pass
+    from . import characterslot
+    for _slot, d in characterslot.loaded_customizations():
+        offer(d, "from the loaded save")
+    head, skin = _default_defs()
+    offer(head, "the default")
+    offer(skin, "the default")
+    return want, source
 
 
 def ensure_pawn_customized(pawn: UObject) -> None:
-    """A Jack pawn with no head or skin data (a character created before the profile carried the
-    defaults) asks for them through its PRI, which also records them in the save."""
+    """A Jack pawn that has ended up with no head or skin gets one, from the 3 s tick in classmods.
+
+    This used to read `pawn.HeadCustomizationData is None` and request the defaults on the spot. The
+    pawn exists well before a loaded save's customizations reach it, so on a load the tick could get
+    there first and ask for the default head and skin over the player's own; the next save then wrote
+    the defaults to disk, which is why a chosen head held until a save and quit and came back wrong
+    (players, 2026-09-22). So: nothing is written to a pawn for its first PAWN_GRACE seconds, longer
+    than any load takes, and the defaults are the last resort rather than the only answer, behind
+    what the character already has and what the save asked for (_wanted_customizations)."""
     if pawn is None or pawn.Name in _pawn_defaults_done:
+        return
+    if time.monotonic() - _pawn_first_seen.setdefault(pawn.Name, time.monotonic()) < PAWN_GRACE:
         return
     try:
         pri = pawn.PlayerReplicationInfo
         if pri is None:
             return
-        head, skin = _default_defs()
-        need = []
-        if pawn.HeadCustomizationData is None and head is not None:
-            need.append(head)
-        if pawn.SkinCustomizationData is None and skin is not None:
-            need.append(skin)
         _pawn_defaults_done.add(pawn.Name)
+        want, source = _wanted_customizations(pri)
+        need = [d for slot, d in (("HeadCustomizationData", want.get("Head")),
+                                  ("SkinCustomizationData", want.get("Skin")))
+                if d is not None and getattr(pawn, slot) is None]
         for d in need:
             pri.InitiateCustomizationRequest(NewCustomization=d)
         if need:
-            _log(f"{pawn.Name} had no {'/'.join(d.Name for d in need)}: defaults requested")
+            unrealsdk.logging.info(
+                f"{TAG} {pawn.Name} still had no "
+                + "/".join(("head" if d.Name.startswith("Head") else "skin") for d in need)
+                + f" {PAWN_GRACE:.0f}s in: requested "
+                + ", ".join(f"{d.Name} ({source[d.Name]})" for d in need)
+            )
     except Exception:
         _pawn_defaults_done.add(pawn.Name)
         _log("pawn defaults: " + traceback.format_exc().splitlines()[-1][:120])
+
+
+def forget_pawns() -> None:
+    """From a level change: the next level's pawn is a new one and gets its own grace period."""
+    _pawn_defaults_done.clear()
+    _pawn_first_seen.clear()
 
 
 def registered() -> bool:
@@ -445,7 +576,50 @@ def bind_unlocks() -> str:
     arr.clear()
     for path, key, pool in entries:
         arr.emplace_struct(ItemPoolKey=key, CustomizationItemPool=pool)
-    return f"unlocks: {len(entries)} reward keys bound to {cid.Name}" + (f" ({len(missing)} pools missing: {missing[:4]})" if missing else "")
+    spare = _fallback_entries({key for _p, key, _pool in entries})
+    for key, pool in spare:
+        arr.emplace_struct(ItemPoolKey=key, CustomizationItemPool=pool)
+    return (f"unlocks: {len(entries)} reward keys bound to {cid.Name}"
+            + (f" (+{len(spare)} unclaimed keys covered)" if spare else "")
+            + (f" ({len(missing)} pools missing: {missing[:4]})" if missing else ""))
+
+
+# Every reward pool Jack has no entry for hands out another character's cosmetic: the engine rolls
+# the keyed pool's own contents when the player's class id does not claim its key, which is how a
+# player killing Midge-Mong was given Gaige's head (2026-09-22). customs_unlocks.json names the keys
+# Jack has a real item for; this covers the rest, whatever the installed DLC happen to add, so the
+# roll produces a duplicate of one of his own instead of someone else's.
+FALLBACK_HEAD = "Head1"          # Frost, the challenge head
+FALLBACK_SKIN = "Gray"
+
+
+def _our_pool(leaf: str):
+    """One of the mod's own reward pools by leaf, found through the paths the table already holds
+    rather than by rebuilding the package name here."""
+    for e in _load_unlocks().get("pools", {}).values():
+        path = e.get("ours", "")
+        if path.rsplit(".", 1)[-1] == leaf:
+            return _find("ItemPoolDefinition", path)
+    return None
+
+
+def _fallback_entries(claimed: set) -> list:
+    head, skin = _our_pool(FALLBACK_HEAD), _our_pool(FALLBACK_SKIN)
+    if head is None or skin is None:
+        return []
+    out, named = [], []
+    for path, key in keyed_pools():
+        if key in claimed:
+            continue
+        claimed.add(key)                      # two pools can share a key
+        leaf = path.split(".")[-1]
+        pool = head if "Head" in leaf else skin
+        _root(pool)
+        out.append((key, pool))
+        named.append(f"{leaf}[{key}]")
+    if named:
+        unrealsdk.logging.info(f"{TAG} reward keys with no Jack item, covered with a duplicate: " + ", ".join(named))
+    return out
 
 
 def unlocks_bound() -> bool:

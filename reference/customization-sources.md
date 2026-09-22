@@ -30,8 +30,10 @@ Mined 2026-09-16 from the cooked packages (`upk_find_refs.py`, scratch `unlocks/
   Nasturtium's "Easter" content is Son of Crawmerax; Peony has keys but no maps in this install.
 - Other Vault Hunters' full-cover heads, re-used on Jack (same male head rig), each on the key every other class
   gets it from: O'-Lantern (Axton's Out of Your Gourd) -> FlaxPumpkinHeads 1601 ('The Bloody Harvest'), Crustacean
-  (Axton's To The Max) -> NasturtiumEasterHeads 1802 (Son of Crawmerax), Head of Hyperion (Axton's Ex-Axton, from the
-  Gardenia01 SHiFT head pack) -> NasturtiumVdayHeads 1803 (Wedding Day Massacre). Troll Face therefore -> AsterHead 1200 (Tina's dice chests).
+  (Axton's To The Max) -> NasturtiumEasterHeads 1802 (Son of Crawmerax), Head Case (Axton's own Wedding Day skull,
+  `CD_Soldier_Head_SoldierVday_SF`) -> NasturtiumVdayHeads 1803 (Wedding Day Massacre). Troll Face therefore -> AsterHead 1200 (Tina's dice chests).
+  Until 2026-09-21 the Wedding Day head was Head of Hyperion (Axton's Ex-Axton from the Gardenia01 SHiFT pack); the user
+  preferred the skull, and its profile index had collided with a skin's.
 - Revised 2026-09-16 (user): Beardy Double -> OrchidHeads 600 ('X Marks the Spot'), Mask of the Trickster ->
   IrisHeads 700 (Torgue token vendor), Rhys's Rage -> SageHead 800 ('The Fall of Nakayama').
 
@@ -124,6 +126,15 @@ Mined 2026-09-16 from the cooked packages (`upk_find_refs.py`, scratch `unlocks/
 | SnickitSkin | Snick-It Whites (Skin_Cricket) | mission 'The Don' | a DLC skin key |
 
 ## 3. BL2 keys with no Jack item yet
+
+These are claimed anyway. An unclaimed key is not harmless: with no entry for it on the player's
+class id the engine rolls the keyed pool's own contents, which are the base classes' items, so the
+player is handed another character's head (Midge-Mong gave a Gaige head, 2026-09-22).
+`build_customs.EXTRA_KEYS` points each of the six documented ones at the nearest pool Jack does
+have, and `customs._fallback_entries` covers anything else resident at runtime, including keys no
+table here lists (368 is one) and whatever an installed DLC adds. A roll then gives a duplicate of
+one of Jack's own, which unlocks nothing and looks like ordinary bad luck.
+
 
 | BL2 pool | key | BL2 source |
 |---|---|---|

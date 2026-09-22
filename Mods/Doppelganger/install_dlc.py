@@ -28,7 +28,7 @@ modified; every file below is an addition:
 Only English(US) voice is shipped; other languages get no Jack voice bank.
 The engine loads a package's banks when it loads the package as pawn data (at the
 character load, after our bundle is installed), not when the SDK loads it at import;
-jackbanks.py keeps AkEvent.RequiredBank pointed at them as a safety net.
+dlcbundle.py keeps AkEvent.RequiredBank pointed at them as a safety net.
 """
 import os
 import shutil

@@ -1,0 +1,15 @@
+{
+ "donor_guid": "dd3db4b810ca264f90e90a8bbc0e2974",
+ "donor_code_bytes": 668,
+ "donor_span": [
+  40978643,
+  40979665
+ ],
+ "type": "TBasePassPixelShaderFNoLightMapPolicySkyLight",
+ "registers": {
+  "PixelUE_Texture2D_0": "s0",
+  "PixelUE_Texture2D_1": "s1",
+  "PixelTextureCube_0": "s2",
+  "UniformPixelVector_0": "c8"
+ }
+}

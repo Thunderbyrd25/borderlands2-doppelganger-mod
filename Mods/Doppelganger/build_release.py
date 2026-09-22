@@ -19,9 +19,9 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAME = r"D:\Steam\steamapps\common\Borderlands 2"
-RUNTIME = ("__init__.py", "assets.py", "characterslot.py", "classmods.py", "customs.py", "digijack.py", "dlcbundle.py",
-           "jackbanks.py", "netdiag.py", "perf.py", "playertick.py", "pylzo.py", "remotejack.py", "rooting.py", "skills.py",
-           "upkinflate.py", "wwise_bank_tool.py", "customs_table.json", "customs_unlocks.json")
+RUNTIME = ("__init__.py", "assets.py", "characterslot.py", "classmods.py", "customs.py", "diag.py", "digijack.py", "dlcbundle.py",
+           "playertick.py", "progression.py", "remotejack.py", "rooting.py", "skills.py", "upkinflate.py", "wwise_bank_tool.py",
+           "customs_table.json", "customs_unlocks.json")
 ASSETS = os.path.join(HERE, "assets")
 
 README = """The Doppelganger (Handsome Jack) for Borderlands 2, version {version}
@@ -61,9 +61,11 @@ have are the same ones; the first launch just checks them.
 
 REMOVE
 
-From the main menu, open the console and type   doppelsetup remove   (deletes every built file),
-then delete sdk_mods\Doppelganger and DLC\Doppelganger. Or delete by hand: the built files are the
-ones listed in sdk_mods\Doppelgangerssetsssets_manifest.json ("path" entries), plus those two folders.
+From the main menu, open the console and type   doppelsetup remove   and close the game. The files
+the game has open at that moment are deleted at the next launch, before it loads anything (the
+console says how many). Then delete sdk_mods\Doppelganger and DLC\Doppelganger. Or delete by hand:
+the built files are the ones listed in sdk_mods/Doppelganger/assets/assets_manifest.json ("path"
+entries), plus those two folders.
 
 NOTES
 
@@ -76,6 +78,14 @@ NOTES
   cannot join a game with a Doppelganger in it, and cannot see one).
 - The MODS menu has an "Unlock all cosmetics" setting for players who do not want to farm the
   heads and skins.
+- Jack speaks the game's language when the Pre-Sequel has his lines in it (French, German,
+  Italian, Japanese, Spanish), English otherwise.
+- MODS menu settings: the one-point middle row of each tree (1 point as in TPS, 5 as in BL2), the
+  action skill level (3 or 5), and the Pre-Sequel's 68-point total instead of BL2's 76.
+- With Commander Lilith & the Fight for Sanctuary installed, Jack has a level 30 boost entry like
+  the other characters.
+- For a bug report: turn on "Diagnostic logging" in the MODS menu, reproduce the problem, and send
+  Binaries/Win32/Plugins/unrealsdk.log with the output of `doppelsetup status`.
 
 CREDITS
 

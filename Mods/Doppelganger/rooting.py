@@ -29,6 +29,7 @@ import unrealsdk
 from unrealsdk import construct_object
 
 from . import dlcbundle
+from . import diag
 
 _LOG = "[Doppelganger]"
 STREAMING = "GD_Doppelganger_Streaming"
@@ -54,7 +55,7 @@ _log_counts: dict = {}
 
 
 def _log(msg: str) -> None:
-    unrealsdk.logging.info(f"{_LOG} rooting: {msg}")
+    diag.info(f"{_LOG} rooting: {msg}")
 
 
 def _log_limited(key: str, msg: str, limit: int = 3) -> None:

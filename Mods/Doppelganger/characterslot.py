@@ -38,7 +38,7 @@ from mods_base import hook
 from . import dlcbundle
 from . import rooting
 from . import classmods
-from . import perf
+from . import diag
 
 _PACKAGE_NAME = "GD_Doppelganger_Package"
 # The PackageDef's id: 26, the id our WillowDlc.ini declares and the runtime asset-library set
@@ -127,22 +127,23 @@ def ensure_our_packages_loaded() -> None:
         # Loading the streaming file before its DLC bundle is installed leaves
         # its Wwise banks empty for the whole session (see dlcbundle.ready);
         # dlcbundle calls back here as soon as the install has happened.
-        unrealsdk.logging.info("[Doppelganger] our packages: deferred until the Doppelganger bundle is installed")
+        diag.info("[Doppelganger] our packages: deferred until the Doppelganger bundle is installed")
         return
     _loaded_our_packages = True
     for package in _OUR_PACKAGES:
         try:
             dlcbundle.load_package(package)
-            unrealsdk.logging.info(f"[Doppelganger] loaded package {package}")
+            diag.info(f"[Doppelganger] loaded package {package}")
         except Exception as e:  # noqa: BLE001; a package we haven't created yet is fine
-            unrealsdk.logging.info(f"[Doppelganger] load_package({package}) failed: {e!r}")
+            diag.info(f"[Doppelganger] load_package({package}) failed: {e!r}")
     # Rooted right away: unrooted, the package was purged at the menu-to-map transition and reloaded
     # with cooked values, and everything written to its objects at the menu (dialog groups, the
     # cooldown attribute) was gone with it (2026-09-17).
     try:
         rooting.refresh("post-install load")
     except Exception as e:  # noqa: BLE001
-        unrealsdk.logging.info(f"[Doppelganger] rooting after the install failed: {e!r}")
+        diag.info(f"[Doppelganger] rooting after the install failed: {e!r}")
+    fix_fire_recoil_action()
     # The menu built Jack's cliff stand-in while the pawn package was still held back (dlcbundle refuses
     # the engine's early load of it); now that it is resident, build the stand-in again.
     try:
@@ -150,9 +151,9 @@ def ensure_our_packages_loaded() -> None:
         pc = get_pc()
         if pc is not None and pc.WorldInfo is not None and pc.WorldInfo.IsMenuLevel():
             pc.RefreshPlayerStandIn()
-            unrealsdk.logging.info("[Doppelganger] menu stand-in refreshed after the install")
+            diag.info("[Doppelganger] menu stand-in refreshed after the install")
     except Exception as e:  # noqa: BLE001
-        unrealsdk.logging.info(f"[Doppelganger] stand-in refresh skipped: {e!r}")
+        diag.info(f"[Doppelganger] stand-in refresh skipped: {e!r}")
 
 
 def _find_doppelganger_skill_tree():
@@ -190,11 +191,11 @@ def _find_doppelganger_skill_tree():
         )
         if gaige_tree is not None:
             real_class = gaige_tree.Class.Name
-            unrealsdk.logging.info(f"[Doppelganger] a skill tree is a {real_class}")
+            diag.info(f"[Doppelganger] a skill tree is a {real_class}")
             if real_class not in class_names:
                 class_names.insert(0, real_class)
     except Exception as e:  # noqa: BLE001
-        unrealsdk.logging.info(f"[Doppelganger] couldn't read Gaige's tree class: {e!r}")
+        diag.info(f"[Doppelganger] couldn't read Gaige's tree class: {e!r}")
 
     candidates = []
     for class_name in class_names:
@@ -209,11 +210,11 @@ def _find_doppelganger_skill_tree():
         except Exception:
             continue
     if candidates:
-        unrealsdk.logging.info(
+        diag.info(
             "[Doppelganger] no known skill-tree path resolved, but these look like ours:"
         )
         for candidate in candidates:
-            unrealsdk.logging.info(f"[Doppelganger]    {candidate}")
+            diag.info(f"[Doppelganger]    {candidate}")
     else:
         # Nothing Doppelganger-named of that class exists. List EVERY skill
         # tree loaded instead; if Jack's tree survived the renames under some
@@ -225,9 +226,9 @@ def _find_doppelganger_skill_tree():
             except Exception:
                 continue
             if every:
-                unrealsdk.logging.info(f"[Doppelganger] all {class_name} objects loaded ({len(every)}):")
+                diag.info(f"[Doppelganger] all {class_name} objects loaded ({len(every)}):")
                 for path in every[:40]:
-                    unrealsdk.logging.info(f"[Doppelganger]    {path}")
+                    diag.info(f"[Doppelganger]    {path}")
     return None, None
 
 # Anything matching one of these object names is "ours"; used by the licensing-check
@@ -344,6 +345,131 @@ def _safe_find_object(cls: str, name: str) -> UObject | None:
 _RF_ROOTSET = 0x4000
 
 
+# --- Level 30 boost ---------------------------------------------------------------------------
+# Commander Lilith & the Fight for Sanctuary (Anemone) added a boosted start per class: a second
+# PlayerNameIdentifierDefinition (GD_Level30Character.<Class>.<Class>30, CharacterName "<Name>30",
+# DlcCharDef the DLC's own character def, so the entry shows only when the DLC is owned) whose
+# DefaultSaveGame is a level 30 profile: the story done through Where Angels Fear to Tread, The
+# Talon of God active, 25 skill points, 240k cash, five guns, shield, grenade mod, relic and a
+# class mod. Jack's pair is built from Gaige's at registration: her profile with our class
+# definition and package id and her class mod replaced by one of Jack's (the same generic part
+# slots), her name id with Jack's texts and art. Without the DLC's objects there is no boost, as
+# for everyone else (2026-09-21).
+_BOOST_NAME_ID_NAME = "PlayerNameId_Doppelganger30"
+_BOOST_SAVE_GAME_NAME = "Profile_Doppelganger30"
+_BOOST_CHARACTER_NAME = "Jack30"
+# one of Jack's own customizations, to tell "the save carried nothing" from "the save named
+# something we had not built yet" in the load logging below
+ONE_CUSTOMIZATION = "GD_AllCustoms_Doppelganger.Doppel.Head_Ma_Jack08"
+_BOOST_TEMPLATE_NAME_ID = "GD_Level30Character.Mechromancer.Mechromancer30"
+_BOOST_TEMPLATE_PROFILE = "GD_Level30Character.Mechromancer.Profile_Mechromancer30"
+_BOOST_DLC_CHAR_DEF = "GD_Level30Character.AnemoneDLCCharacterDef"
+_BOOST_UI_SORT_ORDER = 12                 # after the six boosted vanilla entries (6..11)
+_BOOST_CLASS_MOD = {                      # the class mod entry's definition fields; the part slots stay Gaige's generic ones
+    "ItemDefinition": ("ClassModDefinition", "GD_Quince_ClassMods.A_Item_Doppelganger.ClassMod_Doppelganger_CEO"),
+    "BalanceDefinition": ("ClassModBalanceDefinition", "GD_Quince_ItemGrades.ClassMods.BalDef_ClassMod_Doppelganger_02_Uncommon"),
+    "ManufacturerDefinition": ("ManufacturerDefinition", "GD_Manufacturers.Manufacturers.Hyperion"),
+    "PrefixItemNamePartDefinition": ("ItemNamePartDefinition", "GD_Quince_ClassMods.Prefix_Doppelganger.Prefix_CEO_01_Contemporary"),
+}
+_boost_state = ""
+
+
+def _quiet_find(cls: str, name: str):
+    try:
+        return unrealsdk.find_object(cls, name)
+    except ValueError:
+        return None
+
+
+def _runtime_object(cls: str, leaf: str, template: UObject):
+    """Our package's object of that name, or a rooted copy of the template (no cooked twin: these
+    two exist for the menu only, so nothing replicates them)."""
+    obj = _quiet_find(cls, f"{_PACKAGE_NAME}.{leaf}")
+    if obj is None:
+        pkg = _quiet_find("Package", _PACKAGE_NAME) or construct_object("Package", None, _PACKAGE_NAME)
+        obj = construct_object(cls, pkg, leaf, template_obj=template)
+    try:
+        if not int(obj.ObjectFlags) & _RF_ROOTSET:
+            obj.ObjectFlags = int(obj.ObjectFlags) | _RF_ROOTSET
+    except Exception:  # noqa: BLE001
+        pass
+    return obj
+
+
+def _build_boosted_profile(template: UObject, class_def: UObject) -> UObject:
+    prof = _runtime_object("PlayerSaveGame", _BOOST_SAVE_GAME_NAME, template)
+    prof.PlayerClassDefinition = class_def
+    prof.DLCPlayerClassPackageId = PACKAGE_DEF_ID
+    prof.bIsDlcPlayerClass = True
+    try:
+        ui = prof.UIPreferences
+        ui.CharacterName = _CHARACTER_NAME
+        prof.UIPreferences = ui
+    except Exception:  # noqa: BLE001
+        pass
+    # Gaige's class mod would be dead weight on Jack: his, or none
+    items = prof.ItemData
+    idx = None
+    for i in range(len(items)):
+        try:
+            d = items[i].DefinitionData.ItemDefinition
+            if d is not None and "ClassMod" in d._path_name():
+                idx = i
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if idx is not None:
+        resolved = {field: _quiet_find(cls, path) for field, (cls, path) in _BOOST_CLASS_MOD.items()}
+        if all(v is not None for v in resolved.values()):
+            entry = items[idx]
+            dd = entry.DefinitionData
+            for field, value in resolved.items():
+                setattr(dd, field, value)
+            entry.DefinitionData = dd
+            items[idx] = entry
+        else:
+            del items[idx]
+            unrealsdk.logging.warning("[Doppelganger] boost: Jack's class mod objects not resident; the boosted profile has no class mod")
+    return prof
+
+
+def _register_boosted_slot(willow_globals, name_id_def: UObject, class_id_def: UObject) -> None:
+    global _boost_state
+    if any(c is not None and c.Name == _BOOST_NAME_ID_NAME for c in willow_globals.PlayerNameIdentifiers):
+        return
+    template_id = _quiet_find("PlayerNameIdentifierDefinition", _BOOST_TEMPLATE_NAME_ID)
+    template_prof = _quiet_find("PlayerSaveGame", _BOOST_TEMPLATE_PROFILE)
+    dlc_char_def = _quiet_find("DownloadableCharacterDefinition", _BOOST_DLC_CHAR_DEF)
+    class_def = _quiet_find("PlayerClassDefinition", f"{_PACKAGE_NAME}.{_PLAYER_CLASS_DEF_NAME}")
+    if template_id is None or template_prof is None or dlc_char_def is None or class_def is None:
+        if _boost_state != "absent":
+            _boost_state = "absent"
+            diag.info("[Doppelganger] boost: the Fight for Sanctuary boosted profiles are not resident; no level 30 Jack")
+        return
+    prof = _build_boosted_profile(template_prof, class_def)
+    name30 = _runtime_object("PlayerNameIdentifierDefinition", _BOOST_NAME_ID_NAME, template_id)
+    copied = 0
+    for prop in dir(name_id_def):           # Jack's texts, icons, portrait and HUD wiring, as set on the normal entry above
+        if prop.startswith(("GFxActionSkill", "Scaleform", "Localized", "CharacterIcon", "CoopCharacterIcon", "StatusMenuGFx",
+                            "PlayerRegistrationPortrait", "CharacterSelectionGFx", "XlastCharacterIdOffset")):
+            try:
+                setattr(name30, prop, getattr(name_id_def, prop))
+                copied += 1
+            except Exception:  # noqa: BLE001
+                pass
+    name30.CharacterName = _BOOST_CHARACTER_NAME
+    name30.CharacterClassId = class_id_def
+    name30.UISortOrder = _BOOST_UI_SORT_ORDER
+    name30.bShouldOwnDLCToBeVisible = True
+    name30.DlcCharDef = dlc_char_def
+    name30.DefaultSaveGame = prof
+    willow_globals.PlayerNameIdentifiers.append(name30)
+    if _boost_state != "on":
+        _boost_state = "on"
+        diag.info(f"[Doppelganger] boost: level 30 Jack registered ({copied} name-id properties mirrored, "
+                  f"profile level {prof.ExpLevel}, {len(prof.ItemData)} items, {len(prof.WeaponData)} weapons)")
+
+
 def _roster_object(cls: str, leaf: str, template: UObject | None = None) -> UObject:
     """One of the roster objects from GD_Doppelganger_Package, the cooked package inside
     GD_Doppelganger_UI.upk (build_roster.py, 2026-09-17). Cooked objects have a NetIndex, so a
@@ -363,6 +489,31 @@ def _roster_object(cls: str, leaf: str, template: UObject | None = None) -> UObj
     return obj
 
 
+_off_logged = False
+_files_ready = False
+
+
+def files_ready_this_launch() -> bool:
+    """False while Jack cannot be played this launch: game files were created after startup (the
+    engine's package cache does not list them, and the DLC bundle is not installed, so the
+    streaming file would load with empty Wwise banks: a silent Jack) or were never built. Checked
+    on every registration path, not only the import-time one: a tester's 0.9.1 -> 0.9.2 update
+    (2026-09-21) went through the level-start re-registration hook, played a whole session as
+    Jack without a sound, and reported "no voice lines"."""
+    global _off_logged, _files_ready
+    if _files_ready:
+        return True
+    from . import assets
+    if not assets.restart_needed and assets.import_files_present():
+        _files_ready = True             # stays true for the launch; the check stats files, hooks are frequent
+        return True
+    if not _off_logged:
+        _off_logged = True
+        diag.info("[Doppelganger] character slot off this launch: "
+                               + ("new game files; restart Borderlands 2" if assets.restart_needed else "Jack's files are not built (doppelsetup status)"))
+    return False
+
+
 def register_doppelganger_slot() -> None:
     """
     Idempotent: safe to call more than once (e.g. mod disable/re-enable, or any of the
@@ -373,6 +524,8 @@ def register_doppelganger_slot() -> None:
     # package (no banks), and the menu's save check happens before any hook of ours fires
     # ("Unloadable Save Data" when the slot is missing). Only the streaming file waits for the
     # install (dlcbundle.BANKED_PACKAGES); what needs it here is retried by the re-registration hooks.
+    if not files_ready_this_launch():
+        return
     willow_globals = _get_willow_globals()
     dlc_manager = _get_dlc_manager()
 
@@ -388,6 +541,12 @@ def register_doppelganger_slot() -> None:
         None,
     )
     if existing is not None:
+        # the boosted entry needs the Fight for Sanctuary objects, which may load after the first
+        # registration of a launch: keep trying from every re-registration until it is in
+        try:
+            _register_boosted_slot(willow_globals, existing, existing.CharacterClassId)
+        except Exception:  # noqa: BLE001
+            unrealsdk.logging.error("[Doppelganger] boost: registration failed: " + traceback.format_exc().splitlines()[-1])
         return
 
     # The roster objects are cooked into GD_Doppelganger_UI.upk (build_roster.py); load it first.
@@ -537,7 +696,7 @@ def register_doppelganger_slot() -> None:
                         setattr(name_id_def, prop, value)
                     except Exception:
                         pass
-            unrealsdk.logging.info(
+            diag.info(
                 f"[Doppelganger] copied {copied} GFxActionSkill* HUD properties from {gaige_name_id}"
             )
             # Jack's own duration-bar art. From TPS's live name id (tpsdump):
@@ -566,7 +725,7 @@ def register_doppelganger_slot() -> None:
                         continue
                     if movie_path.endswith(".UI_HUD_Qu_JackAAMeter"):
                         jack_meter = movie
-                        unrealsdk.logging.info(f"[Doppelganger] JackAAMeter clip found at {movie_path}")
+                        diag.info(f"[Doppelganger] JackAAMeter clip found at {movie_path}")
                         break
             except Exception:
                 unrealsdk.logging.error("[Doppelganger] SwfMovie scan failed: " + traceback.format_exc())
@@ -575,11 +734,11 @@ def register_doppelganger_slot() -> None:
                     name_id_def.GFxActionSkillStartExternalClip = jack_meter
                     name_id_def.GFxActionSkillStartPath = "activeAbility"
                     name_id_def.GFxActionSkillStartString = "dlc"
-                    unrealsdk.logging.info(f"[Doppelganger] duration bar clip -> {jack_meter}")
+                    diag.info(f"[Doppelganger] duration bar clip -> {jack_meter}")
                 except Exception:
                     unrealsdk.logging.error("[Doppelganger] setting the bar clip failed: " + traceback.format_exc())
             else:
-                unrealsdk.logging.info(
+                diag.info(
                     "[Doppelganger] UI_HUD_Qu_JackAAMeter not in GD_Doppelganger_UI yet; using Gaige's bar clip"
                 )
         else:
@@ -639,17 +798,20 @@ def register_doppelganger_slot() -> None:
         _find_doppelganger_skill_tree()  # logs what is/isn't resident, for the record
         previous = player_class_def.SkillTreePath
         player_class_def.SkillTreePath = _SKILL_TREE_PATHS[0]
-        unrealsdk.logging.info(
+        diag.info(
             f"[Doppelganger] SkillTreePath: {previous} -> {player_class_def.SkillTreePath}"
         )
 
         try:
             dlcbundle.load_package("GD_Doppelganger_Streaming")
-        except ValueError:
-            unrealsdk.logging.warning(
-                "[Doppelganger] could not load GD_Doppelganger_Streaming; real mesh/"
-                "texture swap won't be available, Gaige's placeholder body will show instead."
-            )
+        except ValueError as e:
+            if "deferred" in str(e):
+                diag.info("[Doppelganger] GD_Doppelganger_Streaming: deferred until the bundle is installed")
+            else:
+                unrealsdk.logging.warning(
+                    "[Doppelganger] could not load GD_Doppelganger_Streaming; real mesh/"
+                    "texture swap won't be available, Gaige's placeholder body will show instead."
+                )
 
         if gaige_save_game is not None:
             default_save_game = _roster_object("PlayerSaveGame", "Profile_Doppelganger", gaige_save_game)
@@ -668,6 +830,10 @@ def register_doppelganger_slot() -> None:
 
     willow_globals.PlayerClassIdentifiers.append(class_id_def)
     willow_globals.PlayerNameIdentifiers.append(name_id_def)
+    try:
+        _register_boosted_slot(willow_globals, name_id_def, class_id_def)
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.error("[Doppelganger] boost: registration failed: " + traceback.format_exc().splitlines()[-1])
 
     dlc_manager.ContentPackages.append(package_def)
     dlc_manager.AllContent.append(character_def)
@@ -677,16 +843,16 @@ def register_doppelganger_slot() -> None:
     # back before the level's first chest is opened (2026-09-16: Jack's COMs stopped dropping
     # after the first map change of a session, every other class's still dropped).
     try:
-        unrealsdk.logging.info("[Doppelganger] class mods: " + classmods.bind_class_id())
+        diag.info("[Doppelganger] class mods: " + classmods.bind_class_id())
     except Exception:
         unrealsdk.logging.error("[Doppelganger] class mods: re-bind after registration failed: " + traceback.format_exc().splitlines()[-1])
     try:
         from . import customs
-        unrealsdk.logging.info("[Doppelganger] customs: " + customs.register())
+        diag.info("[Doppelganger] customs: " + customs.register())
     except Exception:
         unrealsdk.logging.error("[Doppelganger] customs: registration failed: " + traceback.format_exc().splitlines()[-1])
 
-    unrealsdk.logging.info("[Doppelganger] registered Doppelganger as a 7th character slot.")
+    diag.info("[Doppelganger] registered Doppelganger as a 7th character slot.")
 
 
 # --- Licensing-check overrides -----------------------------------------------------
@@ -823,8 +989,9 @@ def _force_default_save_game(
     ret: UObject,
     func: BoundFunction,
 ) -> tuple[type[Block], UObject] | None:
-    if args.CharacterName == _CHARACTER_NAME:
-        save_game = _safe_find_object("PlayerSaveGame", f"{_PACKAGE_NAME}.{_SAVE_GAME_NAME}")
+    leaf = {_CHARACTER_NAME: _SAVE_GAME_NAME, _BOOST_CHARACTER_NAME: _BOOST_SAVE_GAME_NAME}.get(str(args.CharacterName))
+    if leaf is not None:
+        save_game = _safe_find_object("PlayerSaveGame", f"{_PACKAGE_NAME}.{leaf}")
         if save_game is not None:
             return Block, save_game
     return None
@@ -892,6 +1059,111 @@ def _jack_elsewhere(pc: UObject) -> bool:
     return found
 
 
+# Every WillowWeapon caches the two AnimNodeSlots it plays through: WeaponAnimNodeSlot for the gun
+# itself and ArmAnimNodeSlot for the first-person arms. The swap below re-instances the mesh's
+# AnimTree (SetSkeletalMesh, then the detach/reattach the render proxy needs) and the arms come with
+# it, so a weapon that was already in a slot keeps pointing into the tree that has just been thrown
+# away: its fire animation plays into nothing and the gun has no recoil, while a gun picked up later
+# looks them up fresh and behaves (players on release day, 2026-09-22). Clearing the caches makes
+# GetWeaponAnimNodeSlot find them again, and PostInitAnimTree re-caches the pawn's own nodes.
+_anim_recache: dict[str, int] = {}          # pawn name -> ticks left to keep clearing (weapons arrive over a few frames)
+
+
+def _recache_weapon_anim_slots(pawn: UObject) -> int:
+    n = 0
+    try:
+        pawn.PostInitAnimTree(SkelComp=pawn.Mesh)
+    except Exception:
+        try:
+            pawn.PostInitAnimTree(pawn.Mesh)
+        except Exception:  # noqa: BLE001  not fatal: the slots below are what the gun plays through
+            pass
+    try:
+        inv = pawn.InvManager
+    except Exception:  # noqa: BLE001
+        inv = None
+    weapons = []
+    if inv is not None:
+        for slot in (1, 2, 3, 4):
+            try:
+                w = inv.GetWeaponInSlot(NewWeaponSlot=slot)
+            except Exception:
+                try:
+                    w = inv.GetWeaponInSlot(slot)
+                except Exception:  # noqa: BLE001
+                    w = None
+            if w is not None:
+                weapons.append(w)
+    try:
+        if pawn.Weapon is not None and pawn.Weapon not in weapons:
+            weapons.append(pawn.Weapon)
+    except Exception:  # noqa: BLE001
+        pass
+    for w in weapons:
+        for field in ("WeaponAnimNodeSlot", "ArmAnimNodeSlot"):
+            try:
+                if getattr(w, field) is not None:
+                    setattr(w, field, None)
+                    n += 1
+            except Exception:  # noqa: BLE001
+                pass
+    return n
+
+
+def _anim_recache_tick(pawn: UObject) -> None:
+    """For a few frames after the swap, because the weapons are equipped over several of them."""
+    left = _anim_recache.get(pawn.Name)
+    if not left:
+        return
+    _anim_recache[pawn.Name] = left - 1
+    cleared = _recache_weapon_anim_slots(pawn)
+    if cleared:
+        diag.info(f"[Doppelganger] weapon animation slots re-resolved after the body swap ({cleared} on {pawn.Name})")
+
+
+# Our streaming file is seek-free, so it carries its own copy of every shared object it touches,
+# GD_PlayerShared.WeaponHolds1st.WeaponHold_Player_Default among them: the first-person weapon hold
+# every class falls back to. A build step mis-linked one object index in that copy, and its
+# BWA_FireRecoil action came out with an Expression (a flag evaluator from the DeathTrap AI) where
+# the real one has none. An Action whose Expression does not pass is skipped, so the fire-recoil
+# animation never played, and because our package loads at import its copy is the one the game uses
+# for the rest of the session, whichever character is being played: guns stopped kicking the moment
+# the mod was installed (players, 2026-09-22). The package is fixed at source too; this repairs an
+# install that already has the old file, and covers whichever copy won the load.
+RECOIL_HOLD = "GD_PlayerShared.WeaponHolds1st.WeaponHold_Player_Default"
+_recoil_hold_checked = False
+
+
+def fix_fire_recoil_action(force: bool = False) -> str:
+    global _recoil_hold_checked
+    if _recoil_hold_checked and not force:
+        return "already checked"
+    hold = _safe_find_object("BodyWeaponHoldDefinition", RECOIL_HOLD)
+    if hold is None:
+        return "the shared weapon hold is not resident yet"
+    _recoil_hold_checked = True
+    cleared = 0
+    try:
+        for wa in hold.WeaponActions:
+            actions = wa.Actions
+            for k in range(len(actions)):
+                a = actions[k]
+                try:
+                    if str(a.Action) != "BWA_FireRecoil" or a.Expression is None:
+                        continue
+                except Exception:  # noqa: BLE001
+                    continue
+                a.Expression = None
+                actions[k] = a                 # nested struct arrays: write the element back
+                cleared += 1
+    except Exception:
+        _recoil_hold_checked = False
+        return "fire-recoil repair failed: " + traceback.format_exc().splitlines()[-1]
+    if cleared:
+        unrealsdk.logging.info(f"[Doppelganger] fire-recoil animation: cleared {cleared} stray condition(s) on {RECOIL_HOLD}")
+    return f"{cleared} stray condition(s) cleared"
+
+
 def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
     """From playertick (was its own POST PlayerTick hook): Jack's body/head swap once per pawn,
     the rooting and class-mod probes while Jack is in play."""
@@ -922,9 +1194,10 @@ def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
     _pt = time.perf_counter()
     rooting.tick(True)
     classmods.tick()
-    perf.section("characterslot.tick rooting+classmods", _pt)
+    diag.section("characterslot.tick rooting+classmods", _pt)
 
     if pawn.Name in _swapped_pawn_names:      # the common frame: swapped already, nothing to look up
+        _anim_recache_tick(pawn)
         return
     jack_pawn = _safe_find_object("WillowPlayerPawn", f"{_STREAMING_PACKAGE_NAME}.Pawn_Mechromancer")
     if jack_pawn is None:
@@ -998,7 +1271,38 @@ def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
         except Exception as e:  # noqa: BLE001
             unrealsdk.logging.warning(f"[Doppelganger] HeadMesh detach/reattach failed: {e}")
 
-    unrealsdk.logging.info("[Doppelganger] applied real Doppelganger mesh to spawned pawn.")
+    # the swap has just thrown away the AnimTree the weapons' cached slots pointed into
+    _anim_recache[pawn.Name] = 120            # ~2 s of frames: the backpack fills over several
+    _anim_recache_tick(pawn)
+    diag.info("[Doppelganger] applied real Doppelganger mesh to spawned pawn.")
+
+
+# ApplyPlayerCustomizationData(NewSaveGame) is the load half of the cosmetics: it reads a loaded
+# save's AppliedCustomizations and puts them on the player. A save on disk was decoded and does hold
+# the head and skin the player picked, and Jack still comes back in the defaults, so this call is
+# where they go missing; the first few of a session are logged with what the save handed over and
+# what we did with it (user, 2026-09-22). What the save asked for is kept for customs.py, which
+# would otherwise seed the defaults over it. The logging is behind the diagnostic option now that
+# the bug is found; turning it on is the first thing to ask for if cosmetics go missing again.
+_applies_logged = 0
+_loaded_customizations: list = []
+
+
+def loaded_customizations() -> list:
+    """The customization definitions the last loaded save carried, as (slot, definition). Empty
+    until the engine has applied a save this session."""
+    return list(_loaded_customizations)
+
+
+def _save_customizations(save: UObject) -> list:
+    out = []
+    try:
+        for i, c in enumerate(save.AppliedCustomizations):
+            if c is not None:
+                out.append((i, c))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 @hook("WillowGame.WillowPlayerController:ApplyPlayerCustomizationData", Type.PRE)
@@ -1008,16 +1312,81 @@ def _block_customization_for_doppelganger(
     ret: None,
     func: BoundFunction,
 ) -> tuple[type[Block], None] | None:
-    pawn = obj.Pawn
-    if pawn is None:
-        return None
-    pri = pawn.PlayerReplicationInfo
-    if pri is None or pri.CharacterNameIdDef is None or pri.CharacterNameIdDef.CharacterName != _CHARACTER_NAME:
-        return None
+    global _applies_logged, _loaded_customizations
     from . import customs
-    if customs.ALLOW_APPLY:          # Jack's own heads/skins (customs.py): the engine may apply them
+    pawn = obj.Pawn
+    pri = pawn.PlayerReplicationInfo if pawn is not None else None
+    name = None
+    try:
+        if pri is not None and pri.CharacterNameIdDef is not None:
+            name = str(pri.CharacterNameIdDef.CharacterName)
+    except Exception:  # noqa: BLE001
+        pass
+    ours = name in (_CHARACTER_NAME, _BOOST_CHARACTER_NAME)
+    blocked = ours and not customs.ALLOW_APPLY
+    slots = _save_customizations(args.NewSaveGame) if args.NewSaveGame is not None else []
+    if ours and slots:
+        _loaded_customizations = slots
+    if ours and _applies_logged < 8:
+        _applies_logged += 1
+        carried = ", ".join(f"{i}:{c._path_name()}" for i, c in slots) or "nothing"
+        # which object this is matters as much as what is in it: GetDefaultPlayerSaveGame is forced
+        # to hand back the shared Profile_Doppelganger, which holds the defaults, and the defaults
+        # are exactly what the player keeps getting back
+        which = args.NewSaveGame._path_name() if args.NewSaveGame is not None else "None"
+        diag.info(
+            f"[Doppelganger] customization apply #{_applies_logged}: character={name} "
+            f"allow={customs.ALLOW_APPLY} blocked={blocked}; {which} carried {carried}"
+        )
+        if not slots:
+            # an empty array here, for a save that does hold paths, means the engine could not
+            # resolve them, which it cannot do before our definitions have been built
+            found = _safe_find_object("CustomizationDefinition", ONE_CUSTOMIZATION)
+            diag.info(
+                f"[Doppelganger] customization apply #{_applies_logged}: {len(customs._made)} definitions built; "
+                f"{ONE_CUSTOMIZATION} resolves to {found}"
+            )
+    if blocked:
+        return Block, None
+    return None
+
+
+@hook("WillowGame.WillowPlayerReplicationInfo:InitiateCustomizationRequest", Type.PRE)
+def _log_customization_request(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: None,
+    func: BoundFunction,
+) -> None:
+    """Every head and skin change, ours and the player's alike. Whatever runs last is what the next
+    save records, so the order of these against the apply above is the whole question."""
+    global _applies_logged
+    if _applies_logged >= 24:
         return None
-    return Block, None
+    _applies_logged += 1
+    try:
+        c = args.NewCustomization
+        diag.info(
+            f"[Doppelganger] customization requested: "
+            f"{c._path_name() if c is not None else None} on {obj.Name}"
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+@hook("WillowGame.WillowPlayerController:ClearCustomizations", Type.PRE)
+def _log_clear_customizations(
+    obj: UObject,
+    args: WrappedStruct,
+    ret: None,
+    func: BoundFunction,
+) -> None:
+    global _applies_logged
+    if _applies_logged < 24:
+        _applies_logged += 1
+        diag.info("[Doppelganger] the engine cleared the player's customizations")
+    return None
 
 
 # --- Fix: "Unable to load this save data..." dialog when loading an existing save ----
@@ -1077,7 +1446,7 @@ def _ensure_cooldown_pool() -> None:
         class_def = unrealsdk.find_object("PlayerClassDefinition", f"{_PACKAGE_NAME}.{_PLAYER_CLASS_DEF_NAME}")
         attr = unrealsdk.find_object("InventoryAttributeDefinition", "GD_Doppelganger_Skills.Action.Cooldown_DeathTrap")
     except ValueError as e:
-        unrealsdk.logging.info(f"[Doppelganger] cooldown pool: not yet ({e}); will retry")
+        diag.info(f"[Doppelganger] cooldown pool: not yet ({e}); will retry")
         return                          # not resident yet; try again on the next hook
     try:
         gaige_pool = class_def.SkillCooldownPoolDefinition
@@ -1094,7 +1463,7 @@ def _ensure_cooldown_pool() -> None:
         jack_pool.BaseMaxValue = base_max
         class_def.SkillCooldownPoolDefinition = jack_pool
         _cooldown_pool_done = True
-        unrealsdk.logging.info(
+        diag.info(
             f"[Doppelganger] action-skill cooldown pool -> {jack_pool.Name} "
             f"(max from {jack_pool.BaseMaxValue.BaseValueAttribute})"
         )
@@ -1215,6 +1584,7 @@ def _reregister_on_level_start(
     func: BoundFunction,
 ) -> None:
     _ensure_cooldown_pool()
+    fix_fire_recoil_action()      # cheap once it has been done; the shared hold is everyone's
     register_doppelganger_slot()
 
 
@@ -1398,7 +1768,7 @@ def _attach_wrist_lasers_to(mesh_comp: UObject, owner_name: str) -> list[UObject
             # _update_third_person_wrist_laser_visibility below, which checks bBehindView
             # (the standard first/third-person camera flag) every tick instead.
             comps.append(comp)
-            unrealsdk.logging.info(f"[Doppelganger] attached {mesh_name} to socket {socket_name!r} of {owner_name}")
+            diag.info(f"[Doppelganger] attached {mesh_name} to socket {socket_name!r} of {owner_name}")
         except Exception as e:  # noqa: BLE001
             unrealsdk.logging.error(f"[Doppelganger] couldn't attach {mesh_name} to {socket_name!r}: {e!r}")
     return comps
@@ -1492,6 +1862,8 @@ _status_menu_open = False
 
 
 def _log_status_menu_view(pc: UObject, when: str) -> None:
+    if not diag.enabled:
+        return
     try:
         inv = pc.GetInventoryPawn()
         cam = pc.PlayerCamera
@@ -1502,7 +1874,7 @@ def _log_status_menu_view(pc: UObject, when: str) -> None:
                 continue
             mesh = si.PlayerMeshComp.SkeletalMesh if si.PlayerMeshComp is not None else None
             standins.append(f"{si.Name}:{mesh.Name if mesh is not None else None}")
-        unrealsdk.logging.info(f"[Doppelganger] status menu {when}: inventory pawn {inv.Name if inv is not None else None} "
+        diag.info(f"[Doppelganger] status menu {when}: inventory pawn {inv.Name if inv is not None else None} "
                                f"({inv.Class.Name if inv is not None else '-'}), pawn {pc.Pawn.Name if pc.Pawn is not None else None}, "
                                f"bBehindView {bool(pc.bBehindView)}, camera {style}, stand-ins {standins}")
     except Exception as e:  # noqa: BLE001
@@ -1633,7 +2005,8 @@ def _on_status_menu_start(obj: UObject, args: WrappedStruct, ret: object, func: 
     if pc is not None and is_doppelganger_fast(pc):
         _log_status_menu_view(pc, "open")
         try:
-            unrealsdk.logging.info("[Doppelganger] status menu props: " + _menu_props_state(pc, True))
+            if diag.enabled:
+                diag.info("[Doppelganger] status menu props: " + _menu_props_state(pc, True))
         except Exception as e:  # noqa: BLE001
             unrealsdk.logging.error(f"[Doppelganger] status menu props failed: {e!r}")
         for si in unrealsdk.find_all("PlayerStandIn"):
@@ -1808,6 +2181,41 @@ def _dopplewrist_command(line: str, cmd_len: int) -> None:
 
 add_command("dopplewrist", _dopplewrist_command)
 
+def _doppelanim_command(line: str, cmd_len: int) -> None:
+    """`doppelanim` reports what the pawn and its guns are animating through; `doppelanim fix` clears
+    the weapons' cached slots (the body swap's after-effect: no recoil on a gun equipped before it)."""
+    from mods_base import get_pc
+    out = unrealsdk.logging.info
+    pc = get_pc()
+    pawn = character_pawn(pc) if pc is not None else None
+    if pawn is None:
+        out("[Doppelganger] anim: no character pawn")
+        return
+    try:
+        out(f"[Doppelganger] anim: {pawn.Name} mesh={pawn.Mesh.SkeletalMesh.Name if pawn.Mesh is not None and pawn.Mesh.SkeletalMesh is not None else None} "
+            f"AnimSets={[a.Name for a in pawn.Mesh.AnimSets] if pawn.Mesh is not None else None} tree={pawn.Mesh.AnimTreeTemplate.Name if pawn.Mesh is not None and pawn.Mesh.AnimTreeTemplate is not None else None}")
+    except Exception:
+        out("[Doppelganger] anim: mesh unreadable: " + traceback.format_exc().splitlines()[-1])
+    try:
+        inv = pawn.InvManager
+        for slot in (1, 2, 3, 4):
+            try:
+                w = inv.GetWeaponInSlot(NewWeaponSlot=slot)
+            except Exception:
+                w = None
+            if w is None:
+                continue
+            out(f"[Doppelganger] anim: slot {slot} {w.Name} type={w.WeaponType} "
+                f"WeaponAnimNodeSlot={w.WeaponAnimNodeSlot} ArmAnimNodeSlot={w.ArmAnimNodeSlot}")
+    except Exception:
+        out("[Doppelganger] anim: weapons unreadable: " + traceback.format_exc().splitlines()[-1])
+    out("[Doppelganger] anim: " + fix_fire_recoil_action(force=True))
+    if line[cmd_len:].strip().lower() == "fix":
+        out(f"[Doppelganger] anim: cleared {_recache_weapon_anim_slots(pawn)} cached slot(s); fire a shot and look again")
+
+
+add_command("doppelanim", _doppelanim_command)
+
 
 def _dopplebonecheck_command(line: str, cmd_len: int) -> None:
     """
@@ -1879,7 +2287,7 @@ add_command("dopplebonecheck", _dopplebonecheck_command)
 def _early_register(where: str) -> None:
     try:
         if not dlcbundle.ready():
-            unrealsdk.logging.info(f"[Doppelganger] {where}: first chance after startup; installing the bundle and registering")
+            diag.info(f"[Doppelganger] {where}: first chance after startup; installing the bundle and registering")
         register_doppelganger_slot()
     except Exception as e:  # noqa: BLE001
         unrealsdk.logging.error(f"[Doppelganger] {where}: early registration failed: {e!r}")
@@ -1921,6 +2329,8 @@ ALL_HOOKS = (
     _force_default_save_game,
     _force_licensed_to_save_game,
     _block_customization_for_doppelganger,
+    _log_customization_request,
+    _log_clear_customizations,
     _clear_unloaded_dlc_flag,
     _fix_unloaded_dlc_load_result,
     _reregister_before_roster_read,

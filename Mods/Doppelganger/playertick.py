@@ -15,8 +15,8 @@ from unrealsdk.hooks import Type
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
 from . import characterslot
-from . import perf
 from . import skills
+from . import diag
 
 TAG = "[Doppelganger]"
 _failures: dict = {}
@@ -34,7 +34,7 @@ def _guard(name: str, fn, *a) -> None:
 
 @hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
 def _on_player_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
-    perf.frame()
+    diag.frame()
     t = time.perf_counter()
     try:
         dt = float(args.DeltaTime)
@@ -55,13 +55,13 @@ def _on_player_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFun
         except Exception:
             pawn = None
     ours = characterslot.is_doppelganger_fast(obj, pawn)
-    t = perf.section("playertick reads+identity", t)
+    t = diag.section("playertick reads+identity", t)
     _guard("skills.player_tick", skills.player_tick, obj, dt, pawn, ours)
-    t = perf.section("skills.tick", t)
+    t = diag.section("skills.tick", t)
     _guard("characterslot.mesh_tick", characterslot.mesh_tick, obj, pawn, ours)
-    t = perf.section("characterslot.mesh_tick", t)
+    t = diag.section("characterslot.mesh_tick", t)
     _guard("characterslot.wrist_tick", characterslot.wrist_tick, obj, pawn, ours)
-    perf.section("characterslot.wrist_tick", t)
+    diag.section("characterslot.wrist_tick", t)
 
 
 ALL_HOOKS = (_on_player_tick,)

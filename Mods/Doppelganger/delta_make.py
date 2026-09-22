@@ -48,13 +48,14 @@ def _src(store, rel, kind, alts=()):
 for rel in ("DLC/Quince/Compat/Content/Quince_Doppel_Streaming_SF.upk", "DLC/Quince/Compat/Content/Quince_Startup_SF.upk",
             "DLC/Quince/Compat/Content/GD_Quince_Dialog_SF.upk"):
     _src("tps", rel, "package")
+# No source under WillowGame/CookedPCConsole: the base game's own packages are not the same bytes on
+# every install (a player on the Epic Handsome Collection failed the check on GD_Siren_Streaming_SF,
+# as two others had on the Tulip audio pack), and all seven of them together only ever contributed
+# 0.43 MB, which now travels as literal bytes instead. The DLC packages below have matched on every
+# store so far; if one ever does not, drop it the same way (2026-09-22).
 for rel in ("DLC/Tulip/Compat/Content/GD_Tulip_Mechro_Streaming_SF.upk", "DLC/Tulip/Compat/Content/Tulip_Startup_SF.upk",
-            "WillowGame/CookedPCConsole/GD_Soldier_Streaming_SF.upk", "WillowGame/CookedPCConsole/GD_Assassin_Streaming_SF.upk",
-            "WillowGame/CookedPCConsole/GD_Siren_Streaming_SF.upk", "WillowGame/CookedPCConsole/Grass_Cliffs_Dynamic.upk",
-            "WillowGame/CookedPCConsole/GD_BTech_Streaming_SF.upk", "WillowGame/CookedPCConsole/GD_Runner_Streaming_SF.upk",
-            "WillowGame/CookedPCConsole/SouthernShelf_Dynamic.upk", "WillowGame/CookedPCConsole/Frost_Dynamic.upk",
             "DLC/Flax/Compat/Content/CD_Soldier_Head_Pumpkin_SF.upk", "DLC/Nasturtium/Compat/Content/CD_Soldier_Head_SoldierE_SF.upk",
-            "DLC/Gardenia01/Compat/Content/CD_Soldier_Head_SoldHP01b_SF.upk"):
+            "DLC/Nasturtium/Compat/Content/CD_Soldier_Head_SoldierVday_SF.upk"):
     _src("bl2", rel, "package")
 for rel in ("DLC/Quince/Compat/Audio/Audio_Banks_quince.pck", "DLC/Quince/Compat/Audio/Audio_Streaming_quince.pck",
             "DLC/Quince/Compat/Audio/English(US)/Audio_Banks_quince.pck", "DLC/Quince/Compat/Audio/English(US)/Audio_Streaming_quince.pck"):
@@ -80,7 +81,9 @@ _BL2_CD = os.path.join(GAME, "DLC", "Tulip", "Compat", "Content")
 for f in sorted(os.listdir(_BL2_CD)):
     if f.startswith("CD_Mechro_"):
         _src("bl2", "DLC/Tulip/Compat/Content/" + f, "package")
-TPS_TFC_DIRS = [os.path.join(TPS, "DLC", d, "Compat", "Textures") for d in ("Quince", "Marigold", "Petunia", "Crocus")] + [os.path.join(TPS, "WillowGame", "CookedPCConsole")]
+# DLC texture caches only, for the same reason as the packages above: the base game's two caches gave
+# 0.65 MB between them, not worth a source that can differ per store (2026-09-22)
+TPS_TFC_DIRS = [os.path.join(TPS, "DLC", d, "Compat", "Textures") for d in ("Quince", "Marigold", "Petunia", "Crocus")]
 
 # shipped files that are ours outright (no TPS bytes): carried in the release as they are
 OURS_VERBATIM = ("DLC/Tulip/Compat/Content/GuidCache_doppelganger.upk", "DLC/Doppelganger/Compat/contver.bin",
@@ -283,8 +286,14 @@ def groups():
     order = ("DLC/Quince/", "WillowGame/", "DLC/Petunia/", "DLC/Marigold/", "DLC/Crocus/")
     tfcs = sorted((sid for sid, v in SOURCES.items() if v[2] == "tfc"), key=lambda sid: next((k for k, o in enumerate(order) if o in sid), 9))
     audio = [sid for sid in SOURCES if sid.endswith(".pck")]
+    # The SFX bank pack takes nothing from BL2's Tulip bank pack: that file is not the same on every
+    # install (two of the first three players after release failed its hash check, on Steam and Epic
+    # alike, while the English(US) pair matched), so the Init-bank bytes it contributed travel as
+    # literal bytes instead (2026-09-21).
+    audio_sfx = [sid for sid in audio if sid != "bl2:DLC/Tulip/Compat/Audio/Audio_Banks_tulip.pck"]
     main_pkgs = [sid for sid, v in SOURCES.items() if v[2] == "package" and sid not in tps_cd and sid not in bl2_cd]
     return [
+        ("audio-sfx", lambda rel: rel == "DLC/Doppelganger/Compat/Audio/Audio_Banks_doppelganger.pck", audio_sfx),
         ("audio", lambda rel: rel.endswith(".pck"), audio),
         ("customs", lambda rel: "/CD_Doppelganger_" in rel, tps_cd + bl2_cd + tfcs + ["tps:DLC/Quince/Compat/Content/Quince_Doppel_Streaming_SF.upk"]),
         ("main", lambda rel: True, main_pkgs + tfcs),

@@ -26,6 +26,7 @@ from unrealsdk.unreal import UObject
 
 from . import characterslot
 from . import skills
+from . import diag
 
 TAG = "[Doppelganger]"
 SIGNAL_NAME = "p_MergerSkilled"
@@ -44,7 +45,7 @@ _logged: set[str] = set()
 def _log_once(key: str, msg: str) -> None:
     if key not in _logged:
         _logged.add(key)
-        unrealsdk.logging.info(f"{TAG} {msg}")
+        diag.info(f"{TAG} {msg}")
 
 
 def _v(x) -> str:
@@ -268,7 +269,7 @@ def _steer_beams(pc: UObject, pawn: UObject, st: dict) -> None:
             skills._place_socket_world(mesh, so, origin, pitch, yaw)
             if st["logged"] < 6:
                 st["logged"] += 1
-                unrealsdk.logging.info(f"{TAG} remote Merger {pawn.Name} beam[{i}] {aim_name}<-{wrist}: origin {_v(origin)} target ({target[0]:.0f},{target[1]:.0f},{target[2]:.0f})"
+                diag.info(f"{TAG} remote Merger {pawn.Name} beam[{i}] {aim_name}<-{wrist}: origin {_v(origin)} target ({target[0]:.0f},{target[1]:.0f},{target[2]:.0f})"
                                        f" {'replicated end' if ends is not None else 'view ray'} | engine start {_v(b.CurrentStartPoint)} dir {_v(b.CurrentDirection)}")
         except Exception:  # noqa: BLE001
             _log_once("steer:fail", "remote Merger steer failed: " + traceback.format_exc().splitlines()[-1])

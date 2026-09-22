@@ -8,28 +8,32 @@ from mods_base import build_mod
 
 # Jack's game files are built from the player's own TPS / BL2 files (assets.py): what registration
 # needs is built right here, before anything below opens a package; the rest in the background.
+import traceback as _tb
+
 from . import assets
 try:
     _assets_note = assets.startup()
 except Exception:  # noqa: BLE001
-    import traceback as _tb
     _assets_note = "asset build failed: " + _tb.format_exc().splitlines()[-1]
 import unrealsdk as _unrealsdk
 _unrealsdk.logging.info(f"[Doppelganger] assets: {_assets_note}")
 
 from . import dlcbundle  # noqa: F401  registers DLC/Doppelganger with the DLC enumerator (hooks) before anything loads our packages
-from . import jackbanks  # noqa: F401  binds Jack's Wwise banks to his AkEvents once the bundle is installed (doppelbankfix)
 from . import digijack  # noqa: F401  registers the digi-jack decay/leash hooks
 from . import skills  # noqa: F401  TPS-only skill events / attributes bridged from Python (doppelskill)
 from . import characterslot
 from . import classmods  # noqa: F401  Jack's class mods: class binding, drop pools, save asset libraries (doppelcom)
-from . import perf  # noqa: F401  per-hook / per-tick cost of the mod's Python (doppelperf)
 from . import playertick  # the one POST PlayerTick hook (skills, mesh swap, wrist lasers)
 from . import customs  # noqa: F401  Jack's heads and skins (doppelcustom)
-from . import netdiag  # noqa: F401  multiplayer join trace (doppelnet)
+try:                       # only in a development checkout: the co-op join trace behind `doppelnet`
+    from . import netdiag  # noqa: F401
+except ImportError:
+    pass
+from . import diag
+from . import progression  # noqa: F401  TPS or BL2 skill progression rules (three settings)
 
 __author__ = "Isaac"
-__version__ = "0.9.2"
+__version__ = "0.9.3"
 
 HOOKS = (
     digijack._on_started,
@@ -46,10 +50,11 @@ HOOKS = (
     *characterslot.ALL_HOOKS,
     *dlcbundle.ALL_HOOKS,
     *classmods.ALL_HOOKS,
+    *progression.ALL_HOOKS,
 )
-perf.instrument(HOOKS)      # wraps each callback with a timer before the mod enables them
+diag.instrument(HOOKS)      # wraps each callback with a timer before the mod enables them
 
-build_mod(
+_mod = build_mod(
     name="Doppelganger",
     description=(
         "Brings Jack the Doppelganger (BL:TPS) to BL2: a 7th character slot with Jack's "
@@ -65,21 +70,33 @@ build_mod(
     # inside it, so digijack's hooks were silently never enabled. Must list
     # every hook explicitly once any of them live outside this file.
     hooks=HOOKS,
-    options=[customs.make_option()],
+    options=[*progression.make_options(), customs.make_option(), assets.make_inspire_option(), diag.make_option()],
 )
+
+# On for a fresh install. mods_base enables a mod at launch only when its settings file says it was
+# enabled last time, and a new install has no settings file, so the first launch would import, build
+# Jack's files and then sit with every hook off (no "restart" dialog, no DLC install) until the
+# player found the MODS menu. Enabling here writes the settings file, so a player who turns the mod
+# off later stays off.
+try:
+    if _mod.settings_file is not None and not _mod.settings_file.exists() and not _mod.is_enabled:
+        _mod.enable()
+        _unrealsdk.logging.info("[Doppelganger] first launch: mod enabled")
+except Exception:  # noqa: BLE001
+    _unrealsdk.logging.error("[Doppelganger] first-launch enable failed: " + _tb.format_exc().splitlines()[-1])
 
 # Registers the 7th character slot (WillowGlobals/WillowDownloadableContentManager
 # arrays) right away. Per LJBreeze's own notes, if this runs before the engine
 # singletons exist the very first character-select build will simply miss it and
 # self-correct next time that screen is entered; see characterslot.py for details.
-if assets.restart_needed:
-    # the engine's package cache only knows files present at startup: the roster package was just
-    # written, so registering now would leave a class the game cannot load. Next launch.
-    _unrealsdk.logging.info("[Doppelganger] assets: new game files this launch; the character slot registers on the next start")
-elif not assets.import_files_present():
-    # TPS not found or the build failed: the roster package is not there, and a runtime-built roster
-    # would list a Jack nothing can load
-    _unrealsdk.logging.info("[Doppelganger] assets: Jack's files are not built; the character slot stays off (doppelsetup status)")
-else:
+# The engine's package cache only knows files present at startup: a roster package written this
+# launch cannot be loaded by name, and a build that failed leaves nothing to register. Both cases
+# keep the slot off for the whole launch (characterslot.files_ready_this_launch, checked on every
+# registration path), and the assets code shows the "restart" / "could not be built" dialog.
+# A mod the player turned off in MODS is off: no slot (its Jack saves read as unloadable until it is
+# back on, as with the mod removed), and the hooks that would re-register it are off with the mod.
+if _mod.is_enabled:
     characterslot.register_doppelganger_slot()
+else:
+    _unrealsdk.logging.info("[Doppelganger] disabled in the MODS menu; the character slot stays off")
 characterslot._import_phase = False

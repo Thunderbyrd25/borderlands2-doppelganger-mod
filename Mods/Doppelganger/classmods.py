@@ -36,6 +36,7 @@ import time
 import traceback
 
 import unrealsdk
+from . import diag
 from unrealsdk import construct_object
 from unrealsdk.commands import add_command
 from unrealsdk.hooks import Type
@@ -86,7 +87,7 @@ _next_try = 0.0
 
 
 def _log(msg: str) -> None:
-    unrealsdk.logging.info(f"{TAG} class mods: {msg}")
+    diag.info(f"{TAG} class mods: {msg}")
 
 
 RF_DEAD = 0x0000200000000000 | 0x0000000200000000 | 0x8000 | 0x10000     # PendingKill | Unreachable | BeginDestroyed | FinishDestroyed

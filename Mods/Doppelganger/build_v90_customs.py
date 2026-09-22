@@ -31,7 +31,7 @@ TPS_TFC = ";".join(os.path.join(TPS, "DLC", d, "Compat", "Textures") for d in ("
 BL2_HEADS = {   # ours -> Axton's BL2 package
     "Head_Pumpkin": os.path.join(GAME, "DLC", "Flax", "Compat", "Content", "CD_Soldier_Head_Pumpkin_SF.upk"),
     "Head_Crustacean": os.path.join(GAME, "DLC", "Nasturtium", "Compat", "Content", "CD_Soldier_Head_SoldierE_SF.upk"),
-    "Head_HeadOfHyperion": os.path.join(GAME, "DLC", "Gardenia01", "Compat", "Content", "CD_Soldier_Head_SoldHP01b_SF.upk"),
+    "Head_HeadCase": os.path.join(GAME, "DLC", "Nasturtium", "Compat", "Content", "CD_Soldier_Head_SoldierVday_SF.upk"),
 }
 GENERAL = [os.path.join(TPS, "DLC", "Quince", "Compat", "Content", "Quince_Doppel_Streaming_SF.upk")]
 

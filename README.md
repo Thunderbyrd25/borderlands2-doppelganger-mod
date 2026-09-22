@@ -4,14 +4,16 @@ Handsome Jack (the Doppelganger from Borderlands: The Pre-Sequel) as a playable 
 in Borderlands 2, built on the PythonSDK.
 
 What works: the three skill trees, the Digi-Jack action skill, his class mods, all of his heads and
-skins (including the DLC ones) with normal drop-based unlocks, his voice lines, vehicles and turrets.
-Single player only.
+skins (including the DLC ones) with normal drop-based unlocks, his voice lines, vehicles, co-op, and
+the level 30 boost when the Fight for Sanctuary DLC is installed.
 
 ## Installing
 
-Grab the zip from the releases page, drop its contents into the Borderlands 2 folder, start the
-game and enable Doppelganger in the MODS menu. Details are in the readme inside the zip. You need the PythonSDK mod manager:
-https://bl-sdk.github.io/willow2-mod-db/
+You need the PythonSDK mod manager (https://bl-sdk.github.io/willow2-mod-db/) and a Borderlands:
+The Pre-Sequel installation on the same PC. The zip carries no Pre-Sequel content: drop it into the
+Borderlands 2 folder, start the game, and the mod rebuilds Jack's game files from your own two
+installations (about half a minute), then asks for one restart. Details, updating and removal are in
+the readme inside the zip; the player-facing text is in `docs/nexus-page.md`.
 
 ## Layout
 
@@ -32,5 +34,7 @@ heads and skins come from `build_customs.py`, and `build_release.py` assembles t
 
 ## Credits
 
-Jack's character content is Gearbox Software's, from Borderlands: The Pre-Sequel. Thanks to the
-Borderlands PythonSDK team, and to the other character ports whose install layouts this one follows.
+Jack's character content is Gearbox Software's, from Borderlands: The Pre-Sequel, rebuilt on the
+player's PC from their own copy. Thanks to the Borderlands PythonSDK team, and to LJBreeze, whose
+Nisha mod showed how a mod's own DLC folder can carry a character's audio (looked at for the idea,
+no code shared).

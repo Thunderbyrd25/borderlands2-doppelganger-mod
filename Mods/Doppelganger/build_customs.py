@@ -192,7 +192,11 @@ BL2_DLC = r"D:\Steam\steamapps\common\Borderlands 2\DLC"
 BL2_HEADS = {
     "Pumpkin": ("Flax", "Soldier", "Pumpkin", "O" + chr(39) + "-Lantern", -2.0),       # Axton's Out of Your Gourd (Bloody Harvest)
     "Crustacean": ("Nasturtium", "Soldier", "SoldierE", "Crawmerjax", -3.0),            # Axton's To The Max (Son of Crawmerax)
-    "HeadOfHyperion": ("Gardenia01", "Soldier", "SoldHP01b", "Head of Hyperion", -4.0), # Axton's Ex-Axton (a SHiFT head pack); on the Wedding Day key
+    # Head of Hyperion (Gardenia01's SoldHP01b) was here until 2026-09-21: replaced by the Wedding Day
+    # skull the user wanted, and its profile index 920 had collided with Skin_BL1's (see profile_index)
+    # Axton's Head Case (Wedding Day Massacre), named after the head it replaced: the skull ends in a
+    # wide bowl (z 147-153) with a stub to 148, so it is lowered 4 and gets Jack's own neck merged in
+    "HeadCase": ("Nasturtium", "Soldier", "SoldierVday", "Head of Hyperion", -4.0, True),
 }
 
 
@@ -242,6 +246,14 @@ def build_head(x, index):
         dz = bl2[4] if len(bl2) > 4 else 0.0
         if dz:
             b.step("upk_skelmesh_shift.py", mesh, "0", "0", str(dz))
+            b.step("upk_relayout.py")
+        # ... or, where the head ends well above the collar, Jack's own neck merged into the head's one
+        # section with its UVs on a plain patch of the head's texture (upk_skelmesh_merge_neck.py, 2026-09-21)
+        if len(bl2) > 5 and bl2[5]:
+            donor = os.path.join(OUT, "CD_Doppelganger_Head_Default_SF.upk")
+            b.step("upk_skelmesh_merge_neck.py", mesh, donor, "CD_Heads_Doppelganger_Tulip.Skel_Mechro000", "--zcut=152", "--radius=6.5",
+                   "--cap=5,99,145", "--drop=7.5,0,3,147.5")
+            b.step("upk_compact.py")
             b.step("upk_relayout.py")
     else:
         # the MIC's native tail (its static-permutation resource: shader-map ids + the textures its
@@ -445,7 +457,9 @@ def profile_index(table, leaf, kind):
     the DLC heads 911.., the DLC skins 1007..). Never renumber: profiles already hold the bits."""
     if leaf in table:
         return int(table[leaf]["index"])
-    used = [int(r["index"]) for r in table.values() if r["kind"] == kind and int(r["index"]) > 0]
+    # the next free index over BOTH kinds: heads and skins share one profile bit space (the twenty-first
+    # head, Head of Hyperion, took 920, Skin_BL1's bit; the BL1 loyalty unlock kept it unlocked, 2026-09-21)
+    used = [int(r["index"]) for r in table.values() if int(r["index"]) > 0]
     return (max(used) + 1) if used else (PROFILE_INDEX_BASE if kind == "head" else PROFILE_INDEX_BASE + 20)
 
 
@@ -545,7 +559,7 @@ UNLOCKS = {
     "Head_Ma_Jack02": ("GD_CustomItemPools_Aster.Rewards.AsterHead", 1200),             # Troll Face: Tina's dice chests
     "Head_Pumpkin": ("GD_CustomItemPools_Flax.Rewards.FlaxPumpkinHeads", 1601),          # O'-Lantern: 'The Bloody Harvest', as for everyone else
     "Head_Crustacean": ("GD_CustomItemPools_Nasturtium.Rewards.NasturtiumEasterHeads", 1802),   # Son of Crawmerax, as for everyone else
-    "Head_HeadOfHyperion": ("GD_CustomItemPools_Nasturtium.Rewards.NasturtiumVdayHeads", 1803), # Wedding Day Massacre, as for everyone else
+    "Head_HeadCase": ("GD_CustomItemPools_Nasturtium.Rewards.NasturtiumVdayHeads", 1803),       # Wedding Day Massacre, as for everyone else
     "Head_JackPet": ("GD_CustomItemPools_Lobelia.Rewards.LobeliaHead", 1400),           # Guardian Plastic Surgery: Digistruct Peak
     "Head_Ma_Jack01": ("GD_CustomItemPools_Orchid.Rewards.OrchidHeads", 600),           # Beardy Double: 'X Marks the Spot'
     "Head_Ma_Jack03": ("GD_CustomItemPools_Iris.Rewards.IrisHeads", 700),               # Mask of the Trickster: the Torgue token vendor
@@ -592,6 +606,20 @@ POOL_TEMPLATE = "GD_CustomItemPools_tulip.Mechro.Head8"
 
 def item_paths(leaf):
     return (f"{ITEMS_PACKAGE}.{ITEMS_GROUP}.{leaf}", f"{ITEMS_PACKAGE}.BalanceDefs.Doppel_{leaf}")
+
+
+# BL2 reward keys Jack has no item of. An unclaimed key is not harmless: the engine rolls the keyed
+# pool's own contents when the player's class id has no entry for it, which hands out another
+# character's head (a player killing Midge-Mong got Gaige's, 2026-09-22). Each of these points at
+# the nearest pool Jack does have, so the roll produces a duplicate of his own instead.
+EXTRA_KEYS = {
+    "Head4": (369, "Head5"),                  # Vermivorous, a raid boss: Jack's other raid head
+    "Head10": (378, "Head9"),                 # any badass enemy; the same head In Memoriam gives
+    "MinecraftHeads": (379, "Head9"),         # Badass Creeper, a badass like any other
+    "Gearbox": (317, "Gray"),                 # promo/SHiFT only, and Jack's Gearbox skin starts unlocked
+    "DigitalEdHeads": (381, "Head1"),         # Digital Deluxe entitlement, no Jack head of its own
+    "Borderlands1Head": (382, "Head1"),       # BL1 loyalty reward, likewise
+}
 
 
 def pool_path(leaf):
@@ -671,7 +699,11 @@ def build_items(b, table):
             b.tag(path, f"BalancedItems[{k}].InvBalanceDefinition", item_paths(l)[1] + "|InventoryBalanceDefinition")
     b.step("upk_relayout.py")
     unlocks = {
-        "pools": {l: {"pool": (UNLOCKS[l][0] if "." in UNLOCKS[l][0] else MAIN_REWARDS + UNLOCKS[l][0]), "key": UNLOCKS[l][1], "ours": pool_path(l)} for l in drop},
+        "pools": dict(
+            {l: {"pool": (UNLOCKS[l][0] if "." in UNLOCKS[l][0] else MAIN_REWARDS + UNLOCKS[l][0]), "key": UNLOCKS[l][1], "ours": pool_path(l)} for l in drop},
+            **{f"BL2_{pool}": {"pool": MAIN_REWARDS + pool, "key": key,
+                               "ours": f"{POOLS_PACKAGE}.{ITEMS_GROUP}.{ours}"} for pool, (key, ours) in EXTRA_KEYS.items()},
+        ),
         "items": {l: item_paths(l)[0] for l in drop},
         "balances": {l: item_paths(l)[1] for l in drop},
         "slot_machine": [pool_path(l) for l in SLOT_MACHINE],

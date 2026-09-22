@@ -15,4 +15,9 @@ reference/nisha-public/
 Mods/release/
 Mods/Doppelganger/assets/built_state.json
 Mods/Doppelganger/assets/tps_path.txt
+Mods/Doppelganger/assets/removed.txt
 !Mods/Doppelganger/assets/*.upk
+
+# Build artefacts: a staged release zip and umodel exports
+Mods/release candidates/
+UmodelSaved/

@@ -29,6 +29,8 @@ from unrealsdk.commands import add_command
 from unrealsdk.hooks import Block, Type
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
+from .wwise_bank_tool import Bank, Pck, fnv1_32
+
 DLC_NAME = "doppelganger"
 DLC_FOLDER = "Doppelganger"
 FRIENDLY_NAME = "Doppelganger"
@@ -52,6 +54,23 @@ CONTENT_FILES = (
 
 _GAME_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 COMPAT_DIR = os.path.join(_GAME_ROOT, "DLC", DLC_FOLDER, "Compat")
+
+
+def content_files() -> list:
+    """CONTENT_FILES plus the voice pair in every other language folder assets.py mirrored it into
+    (the engine takes the _Voice bank from the folder of the game's language, so a French game
+    needs Audio\\French(France)\\... listed, as a real DLC lists every language it ships)."""
+    files = list(CONTENT_FILES)
+    audio = os.path.join(COMPAT_DIR, "Audio")
+    try:
+        langs = sorted(d for d in os.listdir(audio) if d != "English(US)" and os.path.isdir(os.path.join(audio, d)))
+    except OSError:
+        langs = []
+    pair = ("Audio_Banks_doppelganger.pck", "Audio_Streaming_doppelganger.pck")
+    for lang in langs:
+        if all(os.path.isfile(os.path.join(audio, lang, f)) for f in pair):
+            files += [f"Audio\\{lang}\\{f}" for f in pair]
+    return files
 CONTENT_DIR = os.path.join(COMPAT_DIR, "Content")
 TULIP_CONTENT_DIR = os.path.join(_GAME_ROOT, "DLC", "Tulip", "Compat", "Content")   # where the packages actually live (install_dlc.py)
 
@@ -74,11 +93,24 @@ _callbacks = []              # run once the bundle is installed
 _LOG = "[Doppelganger] dlc:"
 
 
+# what the bundle itself maps; only these have to be finished before it is installed
+BUNDLE_TARGETS = tuple("DLC/Doppelganger/Compat/" + f.replace(chr(92), "/") for f in CONTENT_FILES)
+
+
 def installed_on_disk() -> bool:
-    """Our DLC folder is complete: the audio pack is there and no asset build is still writing files
-    (the bundle must not be installed over half-built packages; assets.poll installs it after)."""
+    """Our DLC folder is complete: the audio pack is there, nothing the bundle maps is still being
+    written, and no restart is pending.
+
+    It used to wait for the whole asset build. An update that changed any background file therefore
+    pushed the install past the engine's own InstallAllDLC, and the late InstallNamedDLC route does
+    not register the Content folder for by-name loads: the engine's own load of a head package then
+    failed with "I/O failure operating on 'CD_Doppelganger_Head_Default_SF'" (user, 2026-09-22)."""
     from . import assets
-    return os.path.isfile(os.path.join(COMPAT_DIR, "Audio", "Audio_Banks_doppelganger.pck")) and not assets.busy() and not assets.restart_needed
+    if assets.restart_needed:
+        return False
+    if not os.path.isfile(os.path.join(COMPAT_DIR, "Audio", "Audio_Banks_doppelganger.pck")):
+        return False
+    return not assets.rebuilding_any(BUNDLE_TARGETS)
 
 
 def ready() -> bool:
@@ -94,6 +126,8 @@ def ready() -> bool:
     from . import assets
     if assets.busy():
         return False                      # the files are still being built
+    if assets.restart_needed:
+        return False                      # files the engine has not seen: no install this launch, so no loads either
     return _installed or not installed_on_disk()
 
 
@@ -114,7 +148,7 @@ def _fire_installed(where: str) -> None:
             cb()
         except Exception:
             unrealsdk.logging.error(f"{_LOG} deferred loader failed: " + traceback.format_exc())
-    # Jack's banks sit in the pck files this install just mapped; jackbanks (an
+    # Jack's banks sit in the pck files this install just mapped; the bank half of this module (an
     # on_installed callback above) binds them to his AkEvents via RequiredBank.
 
 
@@ -220,7 +254,7 @@ def make_bundle(template: WrappedStruct | None = None, with_packages: bool = Fal
     bundle.Filename = ""
     bundle.ContentPath = f"{DLC_REL}\\Compat"
     bundle.ContentPackages = [f"{DLC_REL}\\Compat\\Content\\{f}" for f in CONTENT_PACKAGES] if with_packages else []
-    bundle.ContentFiles = [f"{DLC_REL}\\Compat\\{f}" for f in CONTENT_FILES]
+    bundle.ContentFiles = [f"{DLC_REL}\\Compat\\{f}" for f in content_files()]
     bundle.CachedAppIdInfo = []
     bundle.TOCInfo.TOC = ""
     bundle.TOCInfo.RootPath = ""
@@ -385,17 +419,28 @@ def _on_frontend(obj: UObject, args: WrappedStruct, ret: None, func: BoundFuncti
 # load after the install makes the banks properly.
 _STREAMING_PACKAGE = "GD_Doppelganger_Streaming"
 _refused_loads = 0
+MAX_REFUSED_LOADS = 4          # the menu preload is one or two; a session that never installs must not be held up
 
 
 @hook("WillowGame.WillowPlayerPawnDataManager:LoadDataPackage", Type.PRE)
 def _hold_streaming_until_installed(obj: UObject, args: WrappedStruct, ret: bool, func: BoundFunction):
+    """Refusing this is only meant to stop the menu's preload of Jack's data before the bundle maps
+    his audio. It used to refuse for as long as the bundle was not installed, and a session where
+    the install never happened could then never finish loading a map with Jack in it: the level came
+    up with nothing in it and the loading screen stayed (players, 2026-09-22). After a few refusals
+    the load goes through; a silent Jack beats a game that will not start, and the banks are re-bound
+    when the install does happen."""
     global _refused_loads
     if _installed or str(args.PackageName) != _STREAMING_PACKAGE:
         return None
     _refused_loads += 1
-    if _refused_loads <= 3:
+    if _refused_loads <= MAX_REFUSED_LOADS:
         unrealsdk.logging.info(f"{_LOG} LoadDataPackage({_STREAMING_PACKAGE}) refused before the install (#{_refused_loads})")
-    return Block, False
+        return Block, False
+    if _refused_loads == MAX_REFUSED_LOADS + 1:
+        unrealsdk.logging.warning(f"{_LOG} the bundle is still not installed after {_refused_loads} requests for "
+                                  f"{_STREAMING_PACKAGE}; letting it load (doppeldlc install, then doppelbankfix bind)")
+    return None
 
 
 ALL_HOOKS = (_on_install_all, _on_install_all_dev, _after_install_all, _after_install_all_dev, _on_frontend, _hold_streaming_until_installed)
@@ -490,6 +535,95 @@ def _doppeldlc_command(line: str, cmd_len: int) -> None:
 
 add_command("doppeldlc", _doppeldlc_command)
 
+# --- doppelcompat -----------------------------------------------------------------------------
+# Other custom Vault Hunters are the first thing to suspect in a report, and asking a player to
+# list their sdk_mods folder gets a screenshot at best. Comparing the three mods' shipped files
+# offline (2026-09-22) found no collision at all: Athena installs into WillowGame/CookedPCConsole,
+# DLC/Sage and DLC/Gladiolus, Nisha into DLC/Tulip/Compat/Audio plus one streaming package, and
+# Jack's own packages are all CD_Doppelganger_* / Doppelganger_* with his audio under
+# DLC/Doppelganger. What can still collide is claimed at runtime rather than on disk, so this says
+# what is installed and checks those three things directly.
+OTHER_CHARACTERS = {
+    "Athena": ("sdk_mods/athena", "WillowGame/CookedPCConsole/GD_Gladiator_Streaming_SF.upk"),
+    "Nisha": ("sdk_mods/nisha_skills_runtime", "DLC/Tulip/Compat/Content/GD_Nisha_Streaming_SF.upk"),
+}
+# what each is known to claim, for the report; ours are DLC package id 26 and ExtraPlayerC
+KNOWN_CLAIMS = {"Athena": (25, "Gladiator"), "Nisha": (25, None)}
+OUR_PACKAGE_ID = 26            # characterslot.PACKAGE_DEF_ID; a save records it, never change it
+
+
+def _installed_others() -> dict:
+    out = {}
+    for name, paths in OTHER_CHARACTERS.items():
+        found = [q for q in paths if os.path.exists(os.path.join(_GAME_ROOT, *q.split("/")))]
+        if found:
+            out[name] = found
+    return out
+
+
+def _claimed_package_ids() -> dict:
+    """Every DownloadablePackageDefinition the game has registered, by id, so two mods claiming the
+    same one show up as a pair rather than as a mystery."""
+    out = {}
+    try:
+        for pkg in unrealsdk.find_all("DownloadablePackageDefinition"):
+            if pkg.Name.startswith("Default__"):
+                continue
+            try:
+                out.setdefault(int(pkg.PackageId), []).append(str(pkg.DLCName or pkg.Name))
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _usage_sharers() -> list:
+    """Which player classes list the customization usage Jack claims. More than one is not a fault
+    in itself: it makes each character's heads visible to the other rather than hiding any."""
+    out = []
+    try:
+        for cls in unrealsdk.find_all("PlayerClassDefinition"):
+            if cls.Name.startswith("Default__"):
+                continue
+            try:
+                if any(u is not None and u.Name == "CustomizationUsage_ExtraPlayerC" for u in cls.EligibleUsage):
+                    out.append(cls.Name)
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return sorted(out)
+
+
+def compat_report() -> list:
+    lines = []
+    others = _installed_others()
+    lines.append(f"{_LOG} other custom characters installed: "
+                 + (", ".join(f"{n} ({len(f)} marker file(s))" for n, f in others.items()) if others else "none found"))
+    ids = _claimed_package_ids()
+    ours = ids.get(OUR_PACKAGE_ID, [])
+    lines.append(f"{_LOG} our DLC package id {OUR_PACKAGE_ID} is claimed by: {ours or 'nothing (not registered yet)'}")
+    clashes = {k: v for k, v in ids.items() if len(v) > 1}
+    lines.append(f"{_LOG} package ids claimed twice: {clashes or 'none'}"
+                 + ("  <- two mods cannot both own an id; a save records it" if clashes else ""))
+    for name, (pid, _dlc) in KNOWN_CLAIMS.items():
+        if name in others and pid == OUR_PACKAGE_ID:
+            lines.append(f"{_LOG} {name} is installed and claims id {pid}, the same as ours")
+    sharers = _usage_sharers()
+    lines.append(f"{_LOG} classes using CustomizationUsage_ExtraPlayerC: {sharers or 'none'}"
+                 + ("  (their heads and ours list together; not a fault)" if len(sharers) > 1 else ""))
+    return lines
+
+
+def _doppelcompat_command(line: str, cmd_len: int) -> None:
+    for text in compat_report():
+        unrealsdk.logging.info(text)
+
+
+add_command("doppelcompat", _doppelcompat_command)
+
+
 
 # No install at import: InstallNamedDLC while the engine is still linking its
 # startup packages crashes it ("Linker object Package MainGameRefs_SF
@@ -498,3 +632,181 @@ add_command("doppeldlc", _doppeldlc_command)
 # BeginGetSaveList, WillowGFxMovie:Start of the frontend) installs it, then the
 # packages load with their banks and the roster registration completes, all
 # before the menu evaluates the last-used save.
+
+
+# --- Jack's Wwise banks, kept bound to his AkEvents ----------------------------------------------
+# Keep Jack's Wwise banks bound to his AkEvents.
+#
+# A seek-free package's banks (<file>_SFX from Audio_Banks_<dlc>.pck, <file>_Voice
+# from <language>/Audio_Banks_<dlc>.pck) are loaded by the engine when IT loads
+# the package as the player's pawn data; not when the SDK loads it at import.
+# Measured 2026-09-12: no bank objects exist after the import-time load; the
+# engine creates Transient.GD_Doppelganger_Streaming_SF_SFX / _Voice at the
+# character load (~20 s after our DLC bundle is installed, even when the menu is
+# clicked through as fast as possible) and, at the same time, sets
+# AkEvent.RequiredBank on the package's events to those bank objects. Since the
+# pck files in DLC/Doppelganger/Compat/Audio are mapped by then, the banks load
+# and Jack is audible.
+#
+# RequiredBank is the engine's own late binding (the bank an event needs, loaded
+# when the event is posted), so this module keeps it in place as a safety net:
+# after the install, at every skill start, and right before each PlayAkEvent the
+# mod issues, every AkEvent whose Wwise id is defined in Jack's banks gets
+# RequiredBank set to the engine's bank object if it is not already. Which events
+# belong to which bank is read from the shipped pck files themselves (HIRC Event
+# objects), so nothing else has to be kept in sync. `doppelbankfix [status|bind]`
+# reports / repeats it from the console.
+BANK_BASE = "GD_Doppelganger_Streaming_SF"  # engine-made AkBank objects: Transient.<file>_SFX / _Voice (the file is the _SF one)
+
+_event_kind: dict[int, str] | None = None   # Wwise event id -> "SFX" | "Voice"
+
+
+def _pck(lang_dir: str = "") -> str:
+    return os.path.join(COMPAT_DIR, "Audio", lang_dir, f"Audio_Banks_{DLC_NAME}.pck")
+
+
+def event_kinds() -> dict[int, str]:
+    """Every Wwise event id defined in Jack's SFX / Voice banks, from the shipped pck files."""
+    global _event_kind
+    if _event_kind is None:
+        kinds: dict[int, str] = {}
+        for lang_dir, suffix in (("", "SFX"), ("English(US)", "Voice")):
+            path = _pck(lang_dir)
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "rb") as f:
+                    bank = Bank(Pck(f.read()).bank(fnv1_32(f"{BANK_BASE}_{suffix}")))
+                for kind, oid, _ in bank.objects:
+                    if kind == 4:       # HIRC Event
+                        kinds[oid] = suffix
+            except Exception:
+                unrealsdk.logging.error(f"{_LOG} banks: could not read {path}: " + traceback.format_exc())
+        _event_kind = kinds
+        n_sfx = sum(v == "SFX" for v in kinds.values())
+        unrealsdk.logging.info(f"{_LOG} banks: {n_sfx} SFX + {len(kinds) - n_sfx} Voice event ids in the shipped banks")
+    return _event_kind
+
+
+def bank_object(suffix: str):
+    """The engine's AkBank object for Jack's <suffix> bank, or None before the character has loaded."""
+    try:
+        return unrealsdk.find_object("AkBank", f"Transient.{BANK_BASE}_{suffix}")
+    except Exception:
+        return None
+
+
+_jack_event_paths: list[str] | None = None   # Jack's AkEvents as found by the last full sweep (the cheap re-bind path)
+
+
+def bind(quiet: bool = False, full: bool = False) -> dict:
+    """
+    Point every Jack AkEvent's RequiredBank at its bank. Safe to repeat
+    (reloaded events pick it up). A full sweep walks every AkEvent in memory
+    (thousands; ~50 ms, measured 2026-09-13 as the bulk of the cast-time
+    hitch) and remembers Jack's by path; later calls re-resolve just those
+    paths (~100 lookups) unless `full` is asked for.
+    """
+    global _jack_event_paths
+    kinds = event_kinds()
+    counts = {"SFX": 0, "Voice": 0, "kept": 0, "no bank": 0}
+    if not kinds:
+        return counts
+    banks = {suffix: bank_object(suffix) for suffix in ("SFX", "Voice")}
+    sweep = full or _jack_event_paths is None
+    if sweep:
+        events = unrealsdk.find_all("AkEvent")
+    else:
+        events = []
+        for path in _jack_event_paths:
+            try:
+                ev = unrealsdk.find_object("AkEvent", path)
+            except Exception:
+                ev = None
+            if ev is not None:
+                events.append(ev)
+    found: list[str] = []
+    for ev in events:
+        try:
+            kind = kinds.get(int(ev.ShortId) & 0xFFFFFFFF)
+            if kind is None:
+                continue
+            found.append(ev._path_name())
+            bank = banks[kind]
+            if bank is None:
+                counts["no bank"] += 1
+                continue
+            current = ev.RequiredBank
+            if current is not None and current._path_name() == bank._path_name():
+                counts["kept"] += 1
+                continue
+            ev.RequiredBank = bank
+            counts[kind] += 1
+        except Exception:
+            unrealsdk.logging.error(f"{_LOG} banks: binding failed: " + traceback.format_exc())
+    if sweep:
+        _jack_event_paths = found
+    # quiet callers (skill start) still get one line whenever something was actually (re)bound
+    if not quiet or counts["SFX"] or counts["Voice"]:
+        names = [b._path_name() if b is not None else None for b in banks.values()]
+        unrealsdk.logging.info(f"{_LOG} banks: {counts} (banks {names})")
+    return counts
+
+
+def ensure(event) -> None:
+    """One event, right before it is posted (covers events reloaded after the last sweep)."""
+    try:
+        kind = event_kinds().get(int(event.ShortId) & 0xFFFFFFFF)
+        if kind is None:
+            return
+        bank = bank_object(kind)
+        if bank is not None and (event.RequiredBank is None or event.RequiredBank._path_name() != bank._path_name()):
+            event.RequiredBank = bank
+    except Exception:
+        pass
+
+
+def bank_status() -> None:
+    log = unrealsdk.logging.info
+    log(f"{_LOG} banks: pck present: {os.path.isfile(_pck())} / voice {os.path.isfile(_pck('English(US)'))}; bundle installed: {_installed}")
+    try:
+        for b in unrealsdk.find_all("AkBank"):
+            if "Doppelganger" in b._path_name():
+                log(f"   {b._path_name()} ShortId={int(b.ShortId) & 0xFFFFFFFF} AutoLoad={b.AutoLoad} NumAsyncLoaders={b.NumAsyncLoaders}")
+    except Exception as e:  # noqa: BLE001
+        log(f"{_LOG} banks: AkBank scan failed {e!r}")
+    kinds = event_kinds()
+    per_bank: dict[str, int] = {}
+    loaded = 0
+    for ev in unrealsdk.find_all("AkEvent"):
+        try:
+            if kinds.get(int(ev.ShortId) & 0xFFFFFFFF) is None:
+                continue
+            loaded += 1
+            rb = ev.RequiredBank
+            key = rb._path_name() if rb is not None else "None"
+            per_bank[key] = per_bank.get(key, 0) + 1
+        except Exception:
+            pass
+    log(f"{_LOG} banks: {loaded} of Jack's {len(kinds)} events are loaded; RequiredBank: {per_bank}")
+    mgr = _live("WillowDownloadableContentManager")
+    if mgr is not None:
+        for audio in (f"Audio_Banks_{DLC_NAME}", f"Audio_Streaming_{DLC_NAME}", "Audio_Banks_tulip"):
+            try:
+                log(f"{_LOG} banks: GetDLCAudioPackageBasePath({audio!r}) -> {mgr.GetDLCAudioPackageBasePath(AudioPackageFile=audio, Path='')}")
+            except Exception as e:  # noqa: BLE001
+                log(f"{_LOG} banks: GetDLCAudioPackageBasePath({audio!r}) raised {e!r}")
+
+
+def _doppelbankfix_command(line: str, cmd_len: int) -> None:
+    """`doppelbankfix [status|bind]`; report Jack's bank binding, or redo it first."""
+    arg = line[cmd_len:].strip().lower() or "status"
+    if arg == "bind":
+        bind(full=True)
+    elif arg != "status":
+        unrealsdk.logging.info(f"{_LOG} banks: usage: doppelbankfix [status|bind]")
+    bank_status()
+
+
+add_command("doppelbankfix", _doppelbankfix_command)
+on_installed(bind)

@@ -1,0 +1,38 @@
+{
+ "FLocalVertexFactory": {
+  "map": 20,
+  "friendly": "Mat_JellySplatter",
+  "guid": "4ecc180f1ec1d94488a4ddbde949221d",
+  "span": [
+   934457,
+   935539
+  ]
+ },
+ "FParticleSubUVVertexFactory": {
+  "map": 790,
+  "friendly": "M_FX_WaterSplash_Droplets",
+  "guid": "fe034fdfb667514fa177271ae1f9d9f4",
+  "span": [
+   20294979,
+   20296093
+  ]
+ },
+ "FParticleVertexFactory": {
+  "map": 790,
+  "friendly": "M_FX_WaterSplash_Droplets",
+  "guid": "fe034fdfb667514fa177271ae1f9d9f4",
+  "span": [
+   20294979,
+   20296093
+  ]
+ },
+ "FParticlePointSpriteVertexFactory": {
+  "map": 790,
+  "friendly": "M_FX_WaterSplash_Droplets",
+  "guid": "fe034fdfb667514fa177271ae1f9d9f4",
+  "span": [
+   20294979,
+   20296093
+  ]
+ }
+}

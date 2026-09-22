@@ -10,9 +10,114 @@ developer's machine (where the deltas are made) and on the player's (where they 
   chunks' payloads back to back, with an index of where each landed so a builder that needs only a
   few mips inflates only those.
 
-LZO comes from the C module when there is one (the tools), else from pylzo (the game's Python).
+LZO comes from the C module where there is one (the tools) and from lzo1x_decompress below, which
+is plain Python, in the game (its interpreter has no extension modules).
 """
 import struct
+
+
+def lzo1x_decompress(src: bytes, out_len: int) -> bytes:
+    out = bytearray(out_len)
+    ip = 0
+    op = 0
+    n = len(src)
+
+    def copy_match(m_pos, length):
+        nonlocal op
+        if m_pos < 0:
+            raise ValueError("lookbehind underrun")
+        if m_pos + length <= op:
+            out[op:op + length] = out[m_pos:m_pos + length]
+        else:                                   # overlapping: repeat the tail
+            span = op - m_pos
+            chunk = out[m_pos:op]
+            reps, rem = divmod(length, span)
+            out[op:op + length] = chunk * reps + chunk[:rem]
+        op += length
+
+    t = src[ip]
+    state = 0                                   # 0 = loop, 1 = first_literal_run, 2 = match, 3 = match_next
+    if t > 17:
+        ip += 1
+        t -= 17
+        if t < 4:
+            out[op:op + t] = src[ip:ip + t]; op += t; ip += t
+            t = src[ip]; ip += 1
+            state = 2
+        else:
+            out[op:op + t] = src[ip:ip + t]; op += t; ip += t
+            state = 1
+    while True:
+        if state == 0:
+            t = src[ip]; ip += 1
+            if t >= 16:
+                state = 2
+                continue
+            if t == 0:
+                while src[ip] == 0:
+                    t += 255; ip += 1
+                t += 15 + src[ip]; ip += 1
+            t += 3
+            out[op:op + t] = src[ip:ip + t]; op += t; ip += t
+            state = 1
+            continue
+        if state == 1:
+            t = src[ip]; ip += 1
+            if t >= 16:
+                state = 2
+                continue
+            m_pos = op - (1 + 0x0800) - (t >> 2) - (src[ip] << 2); ip += 1
+            copy_match(m_pos, 3)
+            # match_done
+            t = src[ip - 2] & 3
+            if t == 0:
+                state = 0
+                continue
+            state = 3
+            continue
+        if state == 2:
+            if t >= 64:
+                m_pos = op - 1 - ((t >> 2) & 7) - (src[ip] << 3); ip += 1
+                length = (t >> 5) - 1 + 2
+                copy_match(m_pos, length)
+            elif t >= 32:
+                t &= 31
+                if t == 0:
+                    while src[ip] == 0:
+                        t += 255; ip += 1
+                    t += 31 + src[ip]; ip += 1
+                m_pos = op - 1 - ((src[ip] | (src[ip + 1] << 8)) >> 2); ip += 2
+                copy_match(m_pos, t + 2)
+            elif t >= 16:
+                m_pos = op - ((t & 8) << 11)
+                t &= 7
+                if t == 0:
+                    while src[ip] == 0:
+                        t += 255; ip += 1
+                    t += 7 + src[ip]; ip += 1
+                m_pos -= (src[ip] | (src[ip + 1] << 8)) >> 2; ip += 2
+                if m_pos == op:
+                    break                       # end marker
+                m_pos -= 0x4000
+                copy_match(m_pos, t + 2)
+            else:
+                m_pos = op - 1 - (t >> 2) - (src[ip] << 2); ip += 1
+                copy_match(m_pos, 2)
+            t = src[ip - 2] & 3
+            if t == 0:
+                state = 0
+                continue
+            state = 3
+            continue
+        if state == 3:
+            out[op:op + t] = src[ip:ip + t]; op += t; ip += t
+            t = src[ip]; ip += 1
+            state = 2
+            continue
+    if op != out_len:
+        raise ValueError(f"decompressed {op} bytes, expected {out_len}")
+    return bytes(out)
+
 
 try:
     import lzo as _lzo
@@ -20,13 +125,8 @@ try:
     def lzo_decompress(data: bytes, out_len: int) -> bytes:
         return _lzo.decompress(bytes(data), False, out_len)
 except ImportError:                                           # pragma: no cover - the game's interpreter
-    try:
-        from .pylzo import lzo1x_decompress as _py_lzo
-    except ImportError:
-        from pylzo import lzo1x_decompress as _py_lzo
-
     def lzo_decompress(data: bytes, out_len: int) -> bytes:
-        return _py_lzo(bytes(data), out_len)
+        return lzo1x_decompress(bytes(data), out_len)
 
 TAG = 0x9E2A83C1
 PKG_STORE_COMPRESSED = 0x02000000
