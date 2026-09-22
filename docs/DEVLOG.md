@@ -3673,3 +3673,15 @@ every module in `build_release.RUNTIME`, and carries a baseline of the thirty kn
 by a function defined above them) so a real one stands out instead of being lost among them. Its
 `_is_known` matcher also had to stop parsing the path with `[^:]+`, which on Windows stops at the
 drive letter. Verified against a canary file that it does catch this exact error.
+
+### 0.9.4, clean installed (2026-09-22)
+
+Built from `build_release.py 0.9.4` and installed the way a player would: `doppelsetup remove`, then
+`sdk_mods\Doppelganger`, `sdk_mods\settings\Doppelganger.json` and `DLC\Doppelganger` deleted, then
+the zip's `sdk_mods` dropped in. Deleting the settings file matters, because first-launch auto-enable
+only runs when there is none and that is what a tester hit on release day.
+
+All of it checks: the 144 files build, the mod enables itself, the slot is there, the settings are
+present at their defaults, and the ported Inspire shader survives a build from scratch rather than
+only an in-place patch. That last one is the thing in-place updates never exercised, since a problem
+in the delta rather than in the package would show nowhere else.

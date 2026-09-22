@@ -45,6 +45,12 @@ co-op.
   game's language when the Pre-Sequel has it.
 - Three settings for how the trees fill: the one-point middle row (1 point as in TPS or 5 as in
   BL2), the action skill level (3 or 5), and the Pre-Sequel's 68-point total instead of BL2's 76.
+  Raising the middle row refunds your points, since a build made under the looser rule sits in
+  rows the stricter one will not open.
+- An Inspire language setting: his Inspire lines in French, German, Italian, Japanese or Spanish
+  while the rest of the game stays in yours.
+- Switches for the things people asked to turn down: Integrity's explosion on an enemy, and how
+  often Jack talks, from every time down to off. Inspire is never held back.
 - Co-op: works as host or client. Everyone in the session needs the mod installed and built.
 - A Create New Level 30 DOPPELGANGER entry next to the other classes' when Commander Lilith & the
   Fight for Sanctuary is installed.
