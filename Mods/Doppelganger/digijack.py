@@ -2356,34 +2356,40 @@ _chatter_option = None
 _chatter_skipped = 0
 
 
+CHATTER_CHOICES = ("Every time", "Half as often", "A quarter as often", "Off")
+_chatter_forced = None
+
+
 def chatter_chance() -> float:
-    if _chatter_option is None:
-        return 1.0
-    return {"Every time": 1.0, "Half as often": 0.5, "A quarter as often": 0.25,
-            "Only the big moments": 0.0}.get(str(_chatter_option.value), 1.0)
+    value = _chatter_forced if _chatter_forced is not None else (
+        str(_chatter_option.value) if _chatter_option is not None else CHATTER_CHOICES[0])
+    return {"Every time": 1.0, "Half as often": 0.5, "A quarter as often": 0.25, "Off": 0.0}.get(value, 1.0)
+
+
+def _chatter_changed(value) -> None:
+    global _chatter_forced
+    _chatter_forced = str(value)
 
 
 def make_chatter_option():
     global _chatter_option
     from mods_base import SpinnerOption
-    choices = ["Every time", "Half as often", "A quarter as often", "Only the big moments"]
     _chatter_option = SpinnerOption(
-        "Jack's chatter", choices[0], choices,
-        description="How often Jack comments on his own clones and action skill. His Inspire lines "
-                    "are never held back.")
+        "Jack's chatter", CHATTER_CHOICES[0], list(CHATTER_CHOICES),
+        description="How often Jack says any of his own lines: clones, action skill, Sponsored By, "
+                    "Leadership and the rest. Inspire is never held back.",
+        on_change_anytime=lambda option, value: _chatter_changed(value))
     return _chatter_option
 
 
 def _trigger_dialog(pawn: UObject, tag_path: str, label: str, chatter: bool = True) -> bool:
-    """GearboxDialogComponent.TriggerEvent(EventTag) on the pawn's own dialog component; what Behavior_TriggerDialogEvent does."""
-    global _chatter_skipped
-    if chatter and not any(tag_path.endswith(t) for t in CHATTER_ALWAYS):
-        chance = chatter_chance()
-        if chance < 1.0 and (chance <= 0.0 or random.random() > chance):
-            _chatter_skipped += 1
-            if _chatter_skipped in (1, 10, 50):
-                diag.info(f"[Doppelganger] chatter: {_chatter_skipped} line(s) held back ({label} this time)")
-            return False
+    """GearboxDialogComponent.TriggerEvent(EventTag) on the pawn's own dialog component; what Behavior_TriggerDialogEvent does.
+
+    The chatter setting is not applied here any more: gating the mod's own calls covered the clone
+    lines and the action skill line and nothing else, while Sponsored By, Leadership, Promote the
+    Ranks and the rest are triggered by the Pre-Sequel's own behaviour graphs, which never come
+    through this function (user, 2026-09-22). skills._on_dialog_chatter gates the dialog component
+    instead, which is where all of them meet."""
     tag = _find_object_any(tag_path, "WillowDialogEventTag")
     if tag is None:
         if tag_path not in _sound_warned:

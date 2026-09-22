@@ -88,7 +88,7 @@ NOTES
     Inspire language            the language Jack's Inspire lines are spoken in, whatever the rest
                                 of the game is set to. Applies on the next launch.
     Integrity explosions        the burst Integrity sets off on an enemy; turn it off to see more.
-    Jack's chatter              how often he comments on his clones and action skill.
+    Jack's chatter              how often he says any of his own lines, down to off.
     Diagnostic logging          for bug reports, see below.
 - With Commander Lilith & the Fight for Sanctuary installed, Jack has a level 30 boost entry like
   the other characters.

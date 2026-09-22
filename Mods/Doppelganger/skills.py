@@ -3063,7 +3063,38 @@ _integrity_fx_option = None
 
 
 def integrity_fx_on() -> bool:
+    if _integrity_fx_forced is not None:
+        return _integrity_fx_forced
     return _integrity_fx_option is None or bool(_integrity_fx_option.value)
+
+
+def apply_integrity_fx() -> str:
+    """The burst has two spawners and the setting has to reach both. Ours is _integrity_burst, for
+    the case the graph's node lands nowhere; the graph's own Behavior_SpawnParticleSystem_103 is
+    armed by _laser_surplus_fixups, and gating only the Python one left the setting doing nothing
+    visible (user, 2026-09-22). Emptying the node's template is what stops it."""
+    want = integrity_fx_on()
+    try:
+        node = unrealsdk.find_object("Behavior_SpawnParticleSystem", INTEGRITY_BURST_NODE)
+    except Exception:  # noqa: BLE001  not resident yet: _laser_surplus_fixups does it later
+        return "not resident"
+    try:
+        have = node.ParticleEffect is not None
+        if want == have:
+            return "unchanged"
+        node.ParticleEffect = unrealsdk.find_object("ParticleSystem", INTEGRITY_BURST) if want else None
+        return f"Integrity burst {'on' if want else 'off'}"
+    except Exception:  # noqa: BLE001
+        return "failed: " + traceback.format_exc().splitlines()[-1][:90]
+
+
+def _integrity_changed(value) -> None:
+    global _integrity_fx_forced
+    _integrity_fx_forced = bool(value)
+    unrealsdk.logging.info(f"{TAG} " + apply_integrity_fx())
+
+
+_integrity_fx_forced = None
 
 
 def make_options() -> list:
@@ -3074,7 +3105,8 @@ def make_options() -> list:
     _integrity_fx_option = BoolOption(
         "Integrity explosions", True, "On", "Off",
         description="The burst Integrity sets off on an enemy when its bonus damage lands. Off if "
-                    "you would rather see what you are shooting at.")
+                    "you would rather see what you are shooting at.",
+        on_change_anytime=lambda option, value: _integrity_changed(value))
     return [_integrity_fx_option, digijack.make_chatter_option()]
 
 
@@ -3551,10 +3583,9 @@ def _laser_surplus_fixups() -> None:
         return
     notes = _hud_slot_fixups()
     try:                                     # Integrity's burst on the enemy (audit 2026-09-15): a BL2 stand-in for the E-tech burst
-        node = unrealsdk.find_object("Behavior_SpawnParticleSystem", INTEGRITY_BURST_NODE)
-        if node.ParticleEffect is None:
-            node.ParticleEffect = unrealsdk.find_object("ParticleSystem", INTEGRITY_BURST)
-            notes.append("Integrity burst")
+        r = apply_integrity_fx()
+        if r not in ("unchanged", "not resident"):
+            notes.append(r)
     except Exception as e:
         notes.append(f"Integrity burst failed: {str(e)[:80]}")
     try:
@@ -4535,6 +4566,68 @@ def inspire_screen_tick(pc: UObject) -> None:
             return
 
 
+# Everything Jack says meets at his dialog component, whoever triggered it: the mod's own calls,
+# and the Behavior_TriggerDialogEvent nodes in the Pre-Sequel's skill graphs that Sponsored By,
+# Leadership, Promote the Ranks and the rest fire. Gating the mod's calls alone covered a fraction
+# of what a player hears (user, 2026-09-22), so the setting is applied here. Only the local Jack's
+# own component is touched, so no other character loses a line, and Inspire is always let through:
+# it is the skill's payoff, and its screen effect waits on the line ending.
+CHATTER_EXEMPT = ("VOBD_Gen_Start_Inspiration", "VOBD_Gen_React_Disappointment")
+# Whose nodes count as Jack talking. The clones are his voice too and the setting is meant to cover
+# them. GD_PlayerShared is deliberately absent: its melee grunt nodes are shared with every other
+# character, and a node fires for whoever swung, so holding those back would mute other players.
+CHATTER_OWNERS = ("Quince_Doppel_", "GD_Doppelganger_", "GD_Quince_JackClone.")
+_chatter_held = 0
+
+
+def _chatter_holds(name: str) -> bool:
+    """Should this line be dropped? Inspire never is."""
+    global _chatter_held
+    from . import digijack
+    chance = digijack.chatter_chance()
+    if chance >= 1.0 or any(name.endswith(t) for t in CHATTER_EXEMPT):
+        return False
+    if chance > 0.0 and random.random() <= chance:
+        return False
+    _chatter_held += 1
+    if _chatter_held in (1, 5, 25, 100):
+        unrealsdk.logging.info(f"{TAG} chatter: {_chatter_held} line(s) held back so far (this one {name})")
+    return True
+
+
+@hook("GearboxFramework.GearboxDialogComponent:TriggerEvent", Type.PRE, hook_identifier="doppel_chatter")
+def _on_dialog_chatter(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    """The lines the mod triggers itself, which come through the pawn's own component."""
+    try:
+        pc = _pc()
+        if pc is None or pc.Pawn is None or obj is not pc.Pawn.DialogComponent:
+            return None
+        tag = args.EventTag
+        name = str(tag.Name) if tag is not None else ""
+    except Exception:  # noqa: BLE001
+        return None
+    return (Block, None) if _chatter_holds(name) else None
+
+
+@hook("GearboxFramework.Behavior_TriggerDialogEvent:ApplyBehaviorToContext", Type.PRE,
+      hook_identifier="doppel_chatter_graph")
+def _on_graph_chatter(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    """And the ones the Pre-Sequel's own skill graphs trigger, which do not reach the component hook
+    at all: Sponsored By, Leadership, Promote the Ranks and the rest were still talking with the
+    setting off (user, 2026-09-22). Every such node lives under the skill that speaks it, so a node
+    outered to one of Jack's skill packages is his line and nobody else's."""
+    try:
+        bpd = obj.Outer
+        skill = bpd.Outer if bpd is not None else None
+        if skill is None or not str(skill._path_name()).startswith(CHATTER_OWNERS):
+            return None
+        tag = obj.EventTag
+        name = str(tag.Name) if tag is not None else ""
+    except Exception:  # noqa: BLE001
+        return None
+    return (Block, None) if _chatter_holds(name) else None
+
+
 INSPIRE_TAGS = {"VOBD_Gen_Start_Inspiration": "inspired", "VOBD_Gen_React_Disappointment": "disillusioned"}
 _remote_inspire_logged = 0
 
@@ -4696,7 +4789,7 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
         _log_once("ffyl:cast", "Potential FFYL cast failed: " + traceback.format_exc().splitlines()[-1])
 
 
-ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking)
+ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter)
 # probes only: registered while diagnostic logging is on (diag.set_enabled)
 diag.DIAG_HOOKS += [_on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act]
 
