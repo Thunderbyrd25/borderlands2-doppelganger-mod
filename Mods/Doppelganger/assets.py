@@ -1252,9 +1252,23 @@ def poll() -> None:
         st = state()
         if st["errors"]:
             detail = "; ".join(f"{path}: {msg}" for path, msg in st["errors"][:3])
-            _log(f"{len(st['errors'])} file(s) could not be built; Jack stays off until they are (doppelsetup status): {detail}")
-            _show_dialog("Doppelganger", f"{len(st['errors'])} of Jack's files could not be built: {st['errors'][0][0]} ({st['errors'][0][1][:120]}). "
-                                         "Open the console and run doppelsetup status.")
+            # Only a file the slot needs actually stops Jack. A head or a skin that did not build is
+            # dropped from the wardrobe and nothing else, and saying "Jack stays off" sent a player
+            # hunting through their install for a fault that was not stopping them (Discord,
+            # 2026-09-22). The count of each is what decides the wording.
+            blocking = [p for p, _ in st["errors"] if p in SLOT_NEEDS]
+            n = len(st["errors"])
+            if blocking:
+                _log(f"{n} file(s) could not be built, {len(blocking)} of them needed to play as Jack "
+                     f"(doppelsetup status): {detail}")
+                _show_dialog("Doppelganger", f"{n} of Jack's files could not be built, including one he needs to play: "
+                                             f"{blocking[0]}. Open the console and run doppelsetup status.")
+            else:
+                _log(f"{n} cosmetic file(s) could not be built; Jack plays, those heads or skins are left out "
+                     f"(doppelsetup status): {detail}")
+                _show_dialog("Doppelganger", f"Jack is ready to play. {n} of his heads or skins could not be built from "
+                                             f"your Pre-Sequel files and are left out: {st['errors'][0][0].split('/')[-1]}. "
+                                             "Console: doppelsetup status.")
         elif restart_needed:
             _log(RESTART_TEXT)
             _show_dialog("Doppelganger", RESTART_TEXT)
