@@ -76,12 +76,20 @@ NOTES
   unloadable save data. Put the mod back and they load again.
 - Co-op works, and everyone in the session needs the mod installed and built (a player without it
   cannot join a game with a Doppelganger in it, and cannot see one).
-- The MODS menu has an "Unlock all cosmetics" setting for players who do not want to farm the
-  heads and skins.
 - Jack speaks the game's language when the Pre-Sequel has his lines in it (French, German,
   Italian, Japanese, Spanish), English otherwise.
-- MODS menu settings: the one-point middle row of each tree (1 point as in TPS, 5 as in BL2), the
-  action skill level (3 or 5), and the Pre-Sequel's 68-point total instead of BL2's 76.
+- MODS menu settings:
+    Single-point row            points the middle row of each tree needs, 1 as in TPS or 5 as in
+                                BL2. Raising it refunds your points, since a build made under the
+                                looser rule sits in rows the stricter one will not open.
+    Action skill level          the level Jack gets his first point and Expendable Assets, 3 or 5.
+    Pre-Sequel skill point total  stop at 68 points instead of Borderlands 2's 76.
+    Unlock all cosmetics        every head and skin, without finding them.
+    Inspire language            the language Jack's Inspire lines are spoken in, whatever the rest
+                                of the game is set to. Applies on the next launch.
+    Integrity explosions        the burst Integrity sets off on an enemy; turn it off to see more.
+    Jack's chatter              how often he comments on his clones and action skill.
+    Diagnostic logging          for bug reports, see below.
 - With Commander Lilith & the Fight for Sanctuary installed, Jack has a level 30 boost entry like
   the other characters.
 - For a bug report: turn on "Diagnostic logging" in the MODS menu, reproduce the problem, and send

@@ -3059,11 +3059,32 @@ def _on_display_damage(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
 _integrity_burst_last: dict = {}
 
 
+_integrity_fx_option = None
+
+
+def integrity_fx_on() -> bool:
+    return _integrity_fx_option is None or bool(_integrity_fx_option.value)
+
+
+def make_options() -> list:
+    """The two settings that live with the skills: the Integrity burst and how much Jack talks."""
+    global _integrity_fx_option
+    from mods_base import BoolOption
+    from . import digijack
+    _integrity_fx_option = BoolOption(
+        "Integrity explosions", True, "On", "Off",
+        description="The burst Integrity sets off on an enemy when its bonus damage lands. Off if "
+                    "you would rather see what you are shooting at.")
+    return [_integrity_fx_option, digijack.make_chatter_option()]
+
+
 def _integrity_burst(pawn: UObject) -> None:
     """TPS's graph spawns its E-tech burst on the enemy after the bonus lands (Delay_171 ->
     SpawnParticleSystem_103, attached to the context, DrawScale 0.75); with the controller as the
     node's context here it lands nowhere, so the stand-in is spawned on the enemy directly, at most
     once every 0.4 s per enemy."""
+    if not integrity_fx_on():
+        return
     try:
         now = time.monotonic()
         if now - _integrity_burst_last.get(pawn.Name, 0.0) < 0.4:

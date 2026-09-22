@@ -2348,8 +2348,42 @@ def _ensure_burst_material() -> None:
 _sound_warned: set[str] = set()
 
 
-def _trigger_dialog(pawn: UObject, tag_path: str, label: str) -> bool:
+# Jack talks a lot. Every line the mod triggers itself goes through _trigger_dialog, so the setting
+# is applied here rather than in each caller (a player, 2026-09-22). The two Inspire tags are exempt:
+# they are the skill's payoff rather than chatter, and the screen effect waits on the line ending.
+CHATTER_ALWAYS = ("VOBD_Gen_Start_Inspiration", "VOBD_Gen_React_Disappointment")
+_chatter_option = None
+_chatter_skipped = 0
+
+
+def chatter_chance() -> float:
+    if _chatter_option is None:
+        return 1.0
+    return {"Every time": 1.0, "Half as often": 0.5, "A quarter as often": 0.25,
+            "Only the big moments": 0.0}.get(str(_chatter_option.value), 1.0)
+
+
+def make_chatter_option():
+    global _chatter_option
+    from mods_base import SpinnerOption
+    choices = ["Every time", "Half as often", "A quarter as often", "Only the big moments"]
+    _chatter_option = SpinnerOption(
+        "Jack's chatter", choices[0], choices,
+        description="How often Jack comments on his own clones and action skill. His Inspire lines "
+                    "are never held back.")
+    return _chatter_option
+
+
+def _trigger_dialog(pawn: UObject, tag_path: str, label: str, chatter: bool = True) -> bool:
     """GearboxDialogComponent.TriggerEvent(EventTag) on the pawn's own dialog component; what Behavior_TriggerDialogEvent does."""
+    global _chatter_skipped
+    if chatter and not any(tag_path.endswith(t) for t in CHATTER_ALWAYS):
+        chance = chatter_chance()
+        if chance < 1.0 and (chance <= 0.0 or random.random() > chance):
+            _chatter_skipped += 1
+            if _chatter_skipped in (1, 10, 50):
+                diag.info(f"[Doppelganger] chatter: {_chatter_skipped} line(s) held back ({label} this time)")
+            return False
     tag = _find_object_any(tag_path, "WillowDialogEventTag")
     if tag is None:
         if tag_path not in _sound_warned:

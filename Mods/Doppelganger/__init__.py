@@ -33,7 +33,7 @@ from . import diag
 from . import progression  # noqa: F401  TPS or BL2 skill progression rules (three settings)
 
 __author__ = "Isaac"
-__version__ = "0.9.3"
+__version__ = "0.9.4"
 
 HOOKS = (
     digijack._on_started,
@@ -70,7 +70,8 @@ _mod = build_mod(
     # inside it, so digijack's hooks were silently never enabled. Must list
     # every hook explicitly once any of them live outside this file.
     hooks=HOOKS,
-    options=[*progression.make_options(), customs.make_option(), assets.make_inspire_option(), diag.make_option()],
+    options=[*progression.make_options(), *skills.make_options(), customs.make_option(),
+             assets.make_inspire_option(), diag.make_option()],
 )
 
 # On for a fresh install. mods_base enables a mod at launch only when its settings file says it was
