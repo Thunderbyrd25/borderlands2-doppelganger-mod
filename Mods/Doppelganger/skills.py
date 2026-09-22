@@ -78,10 +78,12 @@ _cash_last: int | None = None
 _last_damage_event = 0.0
 
 
-def _log_once(key: str, message: str) -> None:
+def _log_once(key: str, message: str, always: bool = False) -> None:
+    """Once per key. `always` puts it in the log whether or not diagnostic logging is on, for the
+    handful of lines a bug report cannot be read without."""
     if key not in _logged:
         _logged.add(key)
-        diag.info(f"{TAG} {message}")
+        (unrealsdk.logging.info if always else diag.info)(f"{TAG} {message}")
 
 
 def _pc() -> UObject | None:
@@ -3347,6 +3349,13 @@ def _rainbow_reset_now() -> None:
     global _rainbow_until
     _rainbow_until = 0.0
 
+# Materials whose own shader we ship in the package's SeekFreeShaderCache (inspire_shaders.py, built
+# by digijack_shadercache.py). These are the Pre-Sequel's real materials, not a stock master with a
+# texture hung off it, so the emitter points straight at them and the runtime instance is not built
+# at all. Falls back with a logged line if the package did not come across.
+PORTED_DEFAULT = {"Rainbow": "Quince_FX.Materials.M_FX_Inspire_Rainbow"}
+PORTED_MATERIALS = dict(PORTED_DEFAULT)
+_PORTED_OFF = False
 FX_PACKAGE_MATERIALS = {"SadJack": "MI_FX_SadJackBL2"}      # v60 clone names that differ from the runtime names
 FX_MATERIAL_MODE = "runtime"                     # "runtime" (built here) or "package" (the v60 clones); `doppelskill fxmat x`
 FX_COLOR_BOOST = {"LaserTracer": 2.5, "LaserImpact": 1.5,
@@ -3442,15 +3451,39 @@ def _fx_apply_materials() -> str:
                     if req is None:
                         continue
                     try:
+                        ported = PORTED_MATERIALS.get(name)
+                        if ported is not None:
+                            try:
+                                mat = unrealsdk.find_object("Material", ported)
+                            except Exception:  # noqa: BLE001  not resident: fall back, do not throw
+                                mat = None
+                            # always logged: which of the two a ported material took is the first
+                            # thing to know when it renders wrong, and the players who hit it have
+                            # diagnostics off (2026-09-22)
+                            _log_once("fx:ported:" + name,
+                                      f"{TAG} {name}: {ported} " + ("in use" if mat is not None
+                                      else "NOT RESIDENT, falling back to the stock master"), always=True)
+                            if mat is not None:
+                                req.Material = mat
+                                done.append(f"{ps_path.split('.')[-1]}/{em.EmitterName}>{name} (ported)")
+                                continue
                         if FX_MATERIAL_MODE == "runtime":
                             req.Material = _fx_runtime_material(name)
                         else:
                             req.Material = unrealsdk.find_object("MaterialInstanceConstant", "Quince_FX.Materials." + FX_PACKAGE_MATERIALS.get(name, "MI_FX_" + name))
                         done.append(f"{ps_path.split('.')[-1]}/{em.EmitterName}>{name}")
                     except Exception:
-                        failed.append(f"{ps_path.split('.')[-1]}/{em.Name}>{name}: " + traceback.format_exc().splitlines()[-1][:140])
+                        why = traceback.format_exc().splitlines()[-1][:140]
+                        failed.append(f"{ps_path.split('.')[-1]}/{em.Name}>{name}: " + why)
+                        # always logged: a swallowed failure here leaves the emitter on whatever the
+                        # package baked in, which is how the ported rainbow came out as the old
+                        # instance with no shader map, drawing black (2026-09-22)
+                        _log_once(f"fx:fail:{ps_path}:{name}",
+                                  f"{TAG} {ps_path.split('.')[-1]}/{em.EmitterName}>{name} failed: {why}", always=True)
         except Exception:
-            failed.append(ps_path.split(".")[-1] + ": " + traceback.format_exc().splitlines()[-1][:120])
+            why = traceback.format_exc().splitlines()[-1][:120]
+            failed.append(ps_path.split(".")[-1] + ": " + why)
+            _log_once("fx:sysfail:" + ps_path, f"{TAG} {ps_path.split('.')[-1]}: {why}", always=True)
     _fx_applied = not failed and not missing
     muted, already, bad = _mute_materialless_emitters()
     held = _delay_inspire_text()
@@ -4780,6 +4813,21 @@ def _command(line: str, cmd_len: int) -> None:
                 out(f"{TAG} boosts {FX_COLOR_BOOST}; fxboost <{'|'.join(FX_RUNTIME_MATERIALS)}> <x>")
         elif parts[0] == "comet":
             out(f"{TAG} comet emitters: {_comet_enable(parts[1:] or ['all'])} (ribbon flare embers burst bolts all)")
+        elif parts[0] == "ported":
+            # A/B: the ported material against the stock-master approximation, live. The hue sweep
+            # and the p_color boost only ever applied to the approximation, so they come back with
+            # it and go quiet again when the real shader is in use.
+            global _PORTED_OFF
+            if len(parts) >= 2:
+                _PORTED_OFF = parts[1] in ("off", "0", "false")
+                PORTED_MATERIALS.clear()
+                if not _PORTED_OFF:
+                    PORTED_MATERIALS.update(PORTED_DEFAULT)
+                _fx_materials.clear()
+                _fx_applied = False
+                out(f"{TAG} ported materials {'off' if _PORTED_OFF else 'on'}; {_fx_apply_materials()}")
+            else:
+                out(f"{TAG} ported materials {'off' if _PORTED_OFF else 'on'}: {PORTED_DEFAULT}")
         elif parts[0] == "rainbowsweep":
             global RAINBOW_SWEEP_SECONDS
             if len(parts) >= 2:

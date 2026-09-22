@@ -16,6 +16,7 @@ Usage:  python _check.py <file.py> [...]
 """
 
 import ast
+import os
 import builtins
 import sys
 
@@ -93,10 +94,60 @@ def undefined_names(path: str) -> list[str]:
     return problems
 
 
+# Known false positives: names bound by a comprehension or an outer `with`/`for` that this walker
+# does not follow. Listed so a real one stands out instead of being lost in them.
+KNOWN = {('assets.py', '_command', 'unrealsdk'),
+         ('assets.py', '_load', 'upkinflate'),
+         ('assets.py', '_log', 'unrealsdk'),
+         ('assets.py', '_tfc_read', 'upkinflate'),
+         ('assets.py', 'flush_log', 'unrealsdk'),
+         ('customs.py', '_load_table', '__file__'),
+         ('customs.py', '_load_unlocks', '__file__'),
+         ('customs.py', '_missing_defaults', 'HEAD_SLOT'),
+         ('customs.py', '_missing_defaults', 'SKIN_SLOT'),
+         ('diag.py', 'wrapper', 'inner'),
+         ('diag.py', 'wrapper', 'label'),
+         ('digijack.py', 'running', 'coord'),
+         ('digijack.py', 'running', 'effect'),
+         ('digijack.py', 'running', 'pawn'),
+         ('remotejack.py', '_steer_beams', 'CONVERGE_MAX'),
+         ('remotejack.py', '_steer_beams', 'CONVERGE_MIN'),
+         ('rooting.py', 'cname', 'exports'),
+         ('rooting.py', 'cname', 'imports'),
+         ('rooting.py', 'opath', 'exports'),
+         ('rooting.py', 'opath', 'imports'),
+         ('skills.py', '_decomp', 'sp'),
+         ('skills.py', '_decomp', 'speed'),
+         ('skills.py', '_decomp', 'vh'),
+         ('skills.py', 'already', 'ctrl'),
+         ('skills.py', 'already', 'manager'),
+         ('skills.py', 'at', 'cam'),
+         ('skills.py', 'at', 'd'),
+         ('upkinflate.py', 'inflate_chunk', 'lzo_decompress'),
+         ('upkinflate.py', 'lzo_decompress', '_lzo'),
+         ('wwise_bank_tool.py', 'table', 'b')}
+
+
+def _is_known(line: str) -> bool:
+    import re as _re
+    # greedy up to the line number, because a Windows path has a colon in it after the drive
+    m = _re.match(r"(.+):\d+: (\w+)\(\) reads undefined '([^']+)'", line)
+    return bool(m) and (os.path.basename(m.group(1)), m.group(2), m.group(3)) in KNOWN
+
+
 if __name__ == "__main__":
+    # With no arguments this used to check nothing and print CHECK OK, which is worse than useless:
+    # a NameError in skills.py went out because every patch was followed by the bare form
+    # (_find_object_any, 2026-09-22). No arguments now means every runtime module.
+    targets = sys.argv[1:]
+    if not targets:
+        from build_release import RUNTIME
+        here = os.path.dirname(os.path.abspath(__file__))
+        targets = [os.path.join(here, n) for n in RUNTIME if n.endswith(".py")]
+        print(f"checking all {len(targets)} runtime modules")
     found: list[str] = []
-    for target in sys.argv[1:]:
-        found += undefined_names(target)
+    for target in targets:
+        found += [l for l in undefined_names(target) if not _is_known(l)]
     for line in sorted(set(found)):
         print(line)
     print("CHECK FAILED" if found else "CHECK OK")

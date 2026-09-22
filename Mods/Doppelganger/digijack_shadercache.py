@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from upk_import_shadercache import Package, CACHE_EXPORT_NAME, _generations_pos  # noqa: E402
 from d3d9shader import disassemble, assemble, shader_code  # noqa: E402
 from digijack_shaderpatch import patch_basepass, patch_mask_only  # noqa: E402
+import inspire_shaders  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DECOMP = os.path.join(HERE, "..", "..", "extracted-assets", "decompressed")
@@ -388,6 +389,17 @@ def build_blob(dst: Package, blob_file_offset: int):
     for _, gname in glyph_targets:
         _, off, sh = GLYPHS[gname]
         glyph_shaders[gname] = glyph_bodies(ref, D, index, GLYPH_MAP, allowed, dst.ensure_name, off, sh)
+    # the Inspire materials: Borderlands 2 maps with the Pre-Sequel's base pass pixel shader
+    inspire_targets = [(i, e["name"]) for i, e in enumerate(dst.exports)
+                       if e["name"] in inspire_shaders.PORT
+                       and dst.obj_path(i + 1).startswith("Quince_FX.Materials.")]
+    inspire_bodies = {}
+    if inspire_targets:
+        inspire_bodies = inspire_shaders.new_bodies(ref, D, index, allowed, dst.ensure_name,
+                                                    remap_tail_names, shader_code)
+        print(f"Inspire: {len(inspire_targets)} material(s) present, {len(inspire_bodies)} pixel shader(s) rebuilt")
+    else:
+        print("Inspire: no ported material in the package, no map written")
     w = Writer(dst.ensure_name)
     w.i32(-1)                       # NetIndex
     w.fname("None")                 # no tagged properties
@@ -413,6 +425,9 @@ def build_blob(dst: Package, blob_file_offset: int):
             for (vf, t), (g, body, p) in gsh.items():
                 if p and g not in seen:
                     seen.add(g); patched.append((vf, t, g, body))
+    if not BISECT:
+        for (mat, vf), (g, parts) in inspire_bodies.items():
+            patched.append((vf, inspire_shaders.BASE_PASS_PS, g, parts))
     print("shaders included:", [(vf[:5], t[:40]) for vf, t, _, _ in patched])
     w.i32(len(patched))
     rebased = 0
@@ -440,7 +455,32 @@ def build_blob(dst: Package, blob_file_offset: int):
         targets = []
     if BISECT and BISECT != "full":
         glyph_targets = []
-    w.i32(len(targets) + len(glyph_targets))
+    if BISECT and BISECT != "full":
+        inspire_targets = []
+    w.i32(len(targets) + len(glyph_targets) + len(inspire_targets))
+    for ii, iname in inspire_targets:
+        sset = inspire_shaders.base_id(iname) + bytes(16)     # a plain Material: Id + four empty arrays
+        mesh = inspire_shaders.mesh_map(iname, inspire_bodies)
+        w.raw(sset)
+        w.i32(ver); w.i32(lic); w.i32(extra)
+        skip_pos = len(w.buf); w.i32(0)
+        w.i32(0)
+        w.i32(len(mesh))
+        for vf, ents in mesh.items():
+            w.i32(len(ents))
+            for t, g in ents:
+                w.fname(t); w.raw(g); w.fname(t)
+            w.fname(vf)
+        w.raw(uuid.uuid4().bytes)
+        w.fstring(iname)
+        w.raw(sset)
+        for lst in inspire_shaders.uniform_sets(iname, Vec, Tex, TexParam):
+            w.i32(len(lst))
+            for ex in lst:
+                w.expr(ex)
+        w.raw(b"\0" * 16)
+        struct.pack_into("<i", w.buf, skip_pos, blob_file_offset + len(w.buf))
+        print(f"  Inspire map for {dst.obj_path(ii + 1)}: {len(mesh)} factories, Id {sset[:16].hex()}")
     for gi, gname in glyph_targets:
         gid, _, _ = GLYPHS[gname]
         sset = gid + bytes(16)                     # a plain Material: Id + four empty static arrays
@@ -488,7 +528,8 @@ def build_blob(dst: Package, blob_file_offset: int):
         w.raw(b"\0" * 16)
         struct.pack_into("<i", w.buf, skip_pos, blob_file_offset + len(w.buf))
         print(f"  map for {dst.obj_path(i + 1)}: static set {len(sset)} B")
-    print(f"blob: {len(w.buf)} B, {len(patched)} patched shaders, {len(targets) + len(glyph_targets)} maps")
+    print(f"blob: {len(w.buf)} B, {len(patched)} patched shaders, "
+          f"{len(targets) + len(glyph_targets) + len(inspire_targets)} maps")
     return bytes(w.buf)
 
 

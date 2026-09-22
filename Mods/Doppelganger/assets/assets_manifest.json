@@ -1,5 +1,5 @@
 {
- "version": "0.9.3",
+ "version": "dev",
  "block": 64,
  "sources": {
   "bl2:DLC/Flax/Compat/Content/CD_Soldier_Head_Pumpkin_SF.upk": {
@@ -26918,8 +26918,8 @@
   },
   {
    "path": "DLC/Tulip/Compat/Content/GD_Doppelganger_Streaming_SF.upk",
-   "size": 45666063,
-   "sha1": "54bbf070303092fa285dcd22f5b4284d59509efa",
+   "size": 46763795,
+   "sha1": "7e51213cfe48bdfe8495aaca43e43a954341c3ae",
    "delta": "DLC__Tulip__Compat__Content__GD_Doppelganger_Streaming_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/Quince_Doppel_Streaming_SF.upk",
@@ -26930,6 +26930,10 @@
    ],
    "ranges": {
     "tps:DLC/Quince/Compat/Content/Quince_Doppel_Streaming_SF.upk": [
+     [
+      7999,
+      4352
+     ],
      [
       7999,
       4352
@@ -28211,6 +28215,10 @@
       5131
      ],
      [
+      6528344,
+      5131
+     ],
+     [
       6912597,
       40005
      ],
@@ -28723,12 +28731,20 @@
       124242
      ],
      [
-      125015,
-      12598
+      783,
+      124242
      ],
      [
       125015,
       12598
+     ],
+     [
+      125016,
+      12597
+     ],
+     [
+      125016,
+      12597
      ],
      [
       125025,
@@ -28743,12 +28759,24 @@
       1960
      ],
      [
+      137617,
+      1960
+     ],
+     [
       140615,
       2766
      ],
      [
       140615,
       2766
+     ],
+     [
+      140615,
+      2766
+     ],
+     [
+      144029,
+      2864
      ],
      [
       144029,

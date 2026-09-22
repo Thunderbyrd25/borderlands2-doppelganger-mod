@@ -3614,3 +3614,62 @@ rebuilt as map 790's head and tail around the Pre-Sequel's 636 bytes of code. `M
 
 Saved: `inspire_generic_guids.json` (map 790's full GUID set per factory) and
 `inspire_tail_donors.json` (the per-factory tail donors and their spans in the reference cache).
+
+### The rainbow shader is ported and in the package (2026-09-22)
+
+Built, verified and installed. `inspire_shaders.py` holds the port and `digijack_shadercache.py`
+writes it into the same `SeekFreeShaderCache` the Digi-Jack and glyph maps live in, since a package
+can only have one.
+
+The map is Borderlands 2's `M_FX_WaterSplash_Droplets` with four things changed: the base material
+Id, the friendly name, the base pass pixel shader's GUID, and that shader's body, rebuilt as the
+donor's two-byte head and its tail around the Pre-Sequel's 636 bytes of code. Everything else
+references Borderlands 2's own shaders, which is what makes the type mismatch a non-issue: the map
+carries Borderlands 2's twelve per factory, including the four density-policy vertex shaders the
+Pre-Sequel does not have.
+
+Read back out of the finished package, the map is right:
+
+    M_FX_Inspire_Rainbow  (12 refs)
+      TBasePassPixelShaderFNoLightMapPolicySkyLight   ps_3_0, 636B
+      TBasePassVertexShaderFNoLightMapPolicyF*DensityPolicy x4   (reference cache)
+      ...
+    samplerCUBE PixelTextureCube_0, sampler2D PixelUE_Texture2D_0/1; dcl_cube present, 3 texld, 20 instructions
+
+and the material's own texture references came through the copy remapped, in the order the uniform
+sets expect: `Tex#0` the ramp at s0, `Tex#1` the cube at s2, `Tex#2` the mask at s1.
+
+`skills.PORTED_MATERIALS` points Rainbow_Trail straight at
+`Quince_FX.Materials.M_FX_Inspire_Rainbow` instead of building a runtime instance, and says so in
+the log if the material is not resident rather than silently drawing the stock master.
+
+The delta regenerated at 1.37 MB over 1262 ops, and 2.6 MB of the package now comes from the
+player's own `Quince_Doppel_Streaming_SF.upk`, so the Pre-Sequel's shader is sourced from their
+install and not shipped. 144 targets, `import_files_present()` true, nothing pending to rebuild.
+
+Untested in game. If it will not load, `DIGIJACK_BISECT=nomaps` leaves every material map out and
+`noshaders` every patched body, which brackets whether the fault is the new map or the new shader.
+
+### The black squares were a NameError, and the check that exists to catch those was not running
+
+`Part_Inspire_Screen/Rainbow_Trail>Rainbow failed: NameError: name '_find_object_any' is not defined`
+
+`_find_object_any` lives in digijack.py; skills.py never imported it. The exception was caught by
+the per-emitter handler, went into the `failures` list, and that list only appears in the
+diagnostic-gated summary, so with diagnostics off nothing was logged at all. The emitter kept
+whatever the package baked in, which is `MI_FX_Rainbow`, the Pre-Sequel instance whose static
+permutation has no Borderlands 2 shader map: the same thing the v60 clones did, and what draws
+black. The port itself was never reached.
+
+Two fixes beyond the obvious one. Failures in `_fx_apply_materials`, per emitter and per system, are
+now logged whether or not diagnostic logging is on, because an emitter silently keeping its baked
+material looks exactly like a material that rendered wrong.
+
+And `_check.py`, which exists in this repo precisely because three NameErrors had already shipped,
+**checks nothing when given no arguments and prints CHECK OK**. Every patch this session was
+followed by the bare form, so it reported success on a file it had not read. It now defaults to
+every module in `build_release.RUNTIME`, and carries a baseline of the thirty known false positives
+(names bound by a comprehension or an outer scope the walker does not follow, module constants read
+by a function defined above them) so a real one stands out instead of being lost among them. Its
+`_is_known` matcher also had to stop parsing the path with `[^:]+`, which on Windows stops at the
+drive letter. Verified against a canary file that it does catch this exact error.
