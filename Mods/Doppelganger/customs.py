@@ -261,7 +261,12 @@ def set_eligible_usage() -> str:
 
 
 DEF_PACKAGE = "GD_AllCustoms_Doppelganger"
-# The streaming file also carries a second, identical pair of Jack's defaults at its ROOT
+# Until 2026-09-25 the streaming file carried a second, identical pair of Jack's defaults at its ROOT
+# (moved since to GD_DefaultCustoms_Doppelganger.Doppel.*, the canonical path, the way Gaige's file
+# carries hers, so the engine dedupes it). What follows stays as a safety net for saves written
+# by earlier builds, which recorded the old path; those slots now resolve to None and
+# _missing_defaults seeds the default. Old description:
+# The streaming file also carried a second, identical pair of Jack's defaults at its ROOT
 # (GD_Doppelganger_Streaming.Head_Default / Skin_Default: same names, same CD_ packages). Both pairs
 # land in the customization manager's list, so Jack's station listed "Jack" twice, and this pair is
 # not in the registration table so prune_if_not_ours never took it out for another character: it is

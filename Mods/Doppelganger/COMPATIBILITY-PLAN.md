@@ -266,8 +266,11 @@ Confirmed in play, one at a time:
 
 Left:
 
-- Delete the stray pair from `GD_Doppelganger_Streaming_SF.upk` itself (upk_find_refs first, then
-  neutralize, then the 46 MB delta) - the permanent form of fix 6.
+- DONE 2026-09-25: the stray pair in `GD_Doppelganger_Streaming_SF.upk` was not deleted but MOVED to
+  its canonical path (`GD_DefaultCustoms_Doppelganger.Doppel.*`, cloned package objects, the four
+  body classes follow by index) - the way Gaige's streaming file carries her own defaults, so the
+  engine dedupes it against the customs file's copy. Confirmed in play; the runtime burial and
+  save migration stay as safety nets for saves written by earlier builds.
 - The Quick Change strip hook that 0.9.6 shipped with is gone; it re-assigned arrays on a reused
   movie object. Testers on 0.9.6 have the crash in fix 4 as well; both need the next release.
 - The repo's last commit predates 0.9.6. Commit when the user says so; never `git checkout` a
