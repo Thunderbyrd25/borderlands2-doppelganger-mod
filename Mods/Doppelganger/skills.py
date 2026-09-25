@@ -1245,26 +1245,38 @@ def _on_winning_kill(obj: UObject, args: WrappedStruct, ret, func: BoundFunction
             kp = getattr(killer, "Pawn", None) if killer is not None else None
             if kp is None or pc.Pawn is None or kp._path_name() != pc.Pawn._path_name():
                 return
-        pawn = pc.Pawn
-        if pawn is None:
-            return
-        g = attr_value(WINNING_GRADE_ATTR, pawn) or 0.0
-        if g <= 0.0:
-            return                       # not running yet: its own OnActivated will do the restore
-        per = attr_value(WINNING_PER_LEVEL, pawn) or 0.0
-        mx = float(pawn.GetMaxShieldStrength())
-        add = mx * per * g
-        if add <= 0.0:
-            return
-        # Queued, not applied here: putting shield on from inside a kill callback would fire the
-        # shield's own events inside the engine's event, which is the shape of the 2026-09-23 hang.
-        _winning_pending += add
-        if _winning_logged < 5:
-            _winning_logged += 1
-            unrealsdk.logging.info(f"{TAG} Winning: kill with the skill already up, "
-                                   f"restoring {add:.0f} shield ({per:.0%} x grade {g:.0f} of {mx:.0f})")
+        queue_winning_refresh(pc, "kill")
     except Exception:  # noqa: BLE001
         _log_once("winning:kill", "Winning refresh restore failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def queue_winning_refresh(pc: UObject, why: str) -> str:
+    """The refresh case of Winning's restore, for any event that refreshes the kill skill: the
+    player's own kill (the Died hook above) and, since 2026-09-25, a Digi-Jack's death under
+    Leadership (digijack -> on_clone_died), which the Died hook never counted because the clone's
+    killer is an enemy or nobody. Call it BEFORE the kill skills are (re)started: a grade above zero
+    means the skill was already running, so its OnActivated will not fire and the restore is ours;
+    zero means a fresh activation, which restores itself through the graph."""
+    global _winning_pending, _winning_logged
+    pawn = pc.Pawn if pc is not None else None
+    if pawn is None:
+        return "no pawn"
+    g = attr_value(WINNING_GRADE_ATTR, pawn) or 0.0
+    if g <= 0.0:
+        return "not running: the activation restores itself"
+    per = attr_value(WINNING_PER_LEVEL, pawn) or 0.0
+    mx = float(pawn.GetMaxShieldStrength())
+    add = mx * per * g
+    if add <= 0.0:
+        return "restore of nothing"
+    # Queued, not applied here: putting shield on from inside a kill callback would fire the
+    # shield's own events inside the engine's event, which is the shape of the 2026-09-23 hang.
+    _winning_pending += add
+    note = f"{why} with the skill already up, restoring {add:.0f} shield ({per:.0%} x grade {g:.0f} of {mx:.0f})"
+    if _winning_logged < 8:
+        _winning_logged += 1
+        unrealsdk.logging.info(f"{TAG} Winning: {note}")
+    return note
 
 
 def winning_tick() -> None:
@@ -2292,6 +2304,13 @@ def on_clone_died(pawn: UObject, badass: bool) -> None:
             for leaf in LEADERSHIP_KILL_LISTENERS:
                 fire(leaf, "CE_LeadershipActivate", other=pawn)
         how = "none"
+        try:
+            # Winning's restore for the refresh case, measured before the kill skills are restarted
+            # (a clone death never counted: the Died hook only saw the player's own kills, 2026-09-25)
+            if grade("Winning", pc) > 0:
+                queue_winning_refresh(pc, "clone death (Leadership)")
+        except Exception:
+            _log_once("leadership:winning", "Leadership Winning restore failed: " + traceback.format_exc().splitlines()[-1])
         try:
             how = _trigger_kill_skills(pc)
         except Exception:
