@@ -562,7 +562,12 @@ DIGIJACK_DISPLAY_NAME = "Digi-Jack"
 # with no air speed that steps off the navmesh has nowhere to go, which fits
 # the hanging. So this now mirrors TPS exactly rather than guessing.
 TURRET_OVERRIDES = {
-    "bIsTurret": False,   # BL2 pins PHYS_None with it on; TPS's engine does not
+    # True, as TPS ships it. Cleared until 2026-09-25 so the drop could start; but the direct
+    # Physics write below starts the fall with the flag on, and a non-turret that lands where the
+    # map has no navmesh (the start of Opportunity, Sanctuary's pillar) was walked to the nearest
+    # mesh edge at ~1400 u/s by BL2's off-navmesh recovery - the sliding clones. The flag is
+    # class-wide, so clearing it per drop exposed every clone already standing.
+    "bIsTurret": True,
     # The fall. tpsfallwatch vs doppelfallwatch (2026-09-10): a TPS clone
     # appears in PHYS_Falling (2), its velocity ramps to -716 u/s, it drops
     # ~350 units in a second and Landed() puts it into NavMeshWalking. Ours
@@ -1718,9 +1723,175 @@ def _rooting_command(args: str) -> None:
         unrealsdk.logging.error(f"[Doppelganger] doppelroot failed:\n{traceback.format_exc()}")
 
 
+# --- doppelclone: what a live clone's physics is doing (the sliding clones, 2026-09-25) --------------
+_clone_watch_until = 0.0
+_clone_watch_next = 0.0
+
+
+def _mind_action(pawn) -> str:
+    """What the clone's mind is doing, by whichever accessor this build answers to."""
+    try:
+        mind = pawn.Controller
+    except Exception:  # noqa: BLE001
+        return "?"
+    if mind is None:
+        return "no controller"
+    for name, fn in (("GetActiveActionName", lambda m: m.GetActiveActionName()),
+                     ("CurrentAction", lambda m: m.CurrentAction.Name if m.CurrentAction is not None else "None"),
+                     ("GetActionName", lambda m: m.GetActionName()),
+                     ("MyAction", lambda m: m.MyAction.Name if m.MyAction is not None else "None"),
+                     ("Class", lambda m: "mind " + m.Class.Name)):
+        try:
+            return f"{fn(mind)} [{name}]"
+        except Exception:  # noqa: BLE001
+            continue
+    return "?"
+
+
+def _clone_state_lines() -> list:
+    """One line per live clone: physics mode (2 falling, 12 navmesh walking), velocity, base, location
+    and what its mind is running. Every field is read on its own: one attribute that does not exist
+    (bIsTurret is on the AI class definition, not the pawn) blanked the whole line and cost a test
+    run (2026-09-25). Sliding is velocity with no walk: a pawn left in PHYS_Falling on a surface
+    that never produced Landed() slides along that surface's normal."""
+
+    def get(obj, expr, fmt=str):
+        try:
+            v = expr(obj)
+            return fmt(v)
+        except Exception:  # noqa: BLE001
+            return "?"
+
+    def vec(v):
+        return f"({v.X:.0f},{v.Y:.0f},{v.Z:.0f})"
+
+    def name_of(o):
+        return o.Name if o is not None else "None"
+
+    out = []
+    for e in list(_clones):
+        try:
+            pawn = unrealsdk.find_object("WillowAIPawn", e["path"])
+        except Exception:  # noqa: BLE001
+            out.append(f"  {e['path'].split('.')[-1]}: gone")
+            continue
+        bits = [
+            f"phys={get(pawn, lambda p: int(p.Physics))}",
+            f"vel={get(pawn, lambda p: p.Velocity, vec)}",
+            f"acc={get(pawn, lambda p: p.Acceleration, vec)}",
+            f"loc={get(pawn, lambda p: p.Location, vec)}",
+            f"base={get(pawn, lambda p: p.Base, name_of)}",
+            f"vol={get(pawn, lambda p: p.PhysicsVolume, name_of)}",
+            f"floor={get(pawn, lambda p: p.Floor, vec)}",
+            f"speed={get(pawn, lambda p: float(p.GroundSpeed), lambda x: f'{x:.0f}')}",
+            f"walking={get(pawn, lambda p: int(p.WalkingPhysics))}",
+            f"action={_mind_action(pawn)}",
+        ]
+        out.append(f"  {pawn.Name}: " + " ".join(bits))
+    return out or ["  (no clones)"]
+
+
+PHYS_WALKING = 1
+_ground_watch_next = 0.0
+_ground_pinned = 0
+_drops_logged = 0
+_landed_spots: list = []          # (X, Y, Z) where recent clones came to rest: a replacement near one is placed there
+_no_drop_paths: set = set()       # pawns placed at a remembered height: _drop_pawn skips them
+LANDED_REUSE_RADIUS = 220.0
+LANDED_REUSE_HEIGHT = 160.0       # and no further than this from the requested (player-level) height
+
+
+def _landed_near(x: float, y: float, z: float):
+    """A remembered resting height within LANDED_REUSE_RADIUS of (x, y) and LANDED_REUSE_HEIGHT of z,
+    or None. The height limit keeps a replacement off a remembered floor the player has since
+    climbed away from (a ledge within the radius)."""
+    best = None
+    for lx, ly, lz in _landed_spots:
+        d = ((lx - x) ** 2 + (ly - y) ** 2) ** 0.5
+        if d <= LANDED_REUSE_RADIUS and abs(lz - z) <= LANDED_REUSE_HEIGHT and (best is None or d < best[0]):
+            best = (d, lz)
+    return None if best is None else best[1]
+
+
+def _ground_watchdog(now: float) -> None:
+    """A clone that landed into PHYS_Walking is pinned to PHYS_None with its velocity cleared.
+
+    Still needed with the class a turret: a few landings per cast come down in walking physics off
+    the navmesh (5 in the confirming run, 2026-09-25) and this is what holds those.
+
+    The clones are placed, dropped, and Landed() hands them to NavMeshWalking (12) - where there is
+    a navmesh under them. At the start of Opportunity and by Sanctuary's pillar there is none, so
+    the engine fell back to plain walking physics (phys=1, base=WorldInfo) and the mind's
+    acceleration became velocity: a turret with no walk animation, sliding 500 units between two
+    half-second samples (doppelclone watch, 2026-09-25). The stationary clone beside it read
+    PHYS_None, the state the turret behaviour leaves them in, so that is where a walker goes."""
+    global _ground_watch_next, _ground_pinned
+    if not _clones:
+        return
+    if now < _ground_watch_next:
+        return
+    _ground_watch_next = now + 0.25
+    for e in list(_clones):
+        if e.get("landed_noted"):
+            continue
+        try:
+            pawn = unrealsdk.find_object("WillowAIPawn", e["path"])
+            if int(pawn.Physics) == PHYS_FALLING:
+                continue
+            loc = pawn.Location
+            e["landed_noted"] = True
+            _landed_spots.append((float(loc.X), float(loc.Y), float(loc.Z)))
+            del _landed_spots[:-6]
+        except Exception:  # noqa: BLE001
+            continue
+    for e in list(_clones):
+        try:
+            pawn = unrealsdk.find_object("WillowAIPawn", e["path"])
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            if int(pawn.Physics) != PHYS_WALKING:
+                continue
+            pawn.Velocity = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=0.0)
+            pawn.Acceleration = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=0.0)
+            pawn.Physics = PHYS_NONE
+            _ground_pinned += 1
+            if _ground_pinned <= 6:
+                loc = pawn.Location
+                unrealsdk.logging.info(f"[Doppelganger] clone {pawn.Name} landed off the navmesh (walking physics) at "
+                                       f"({loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}); pinned in place")
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _clone_watch_tick(now: float) -> None:
+    global _clone_watch_next
+    if now >= _clone_watch_until or now < _clone_watch_next:
+        return
+    _clone_watch_next = now + 0.5
+    for line in _clone_state_lines():
+        unrealsdk.logging.info(f"[Doppelganger] clone watch: {line.strip()}")
+
+
+def _clone_command(arg: str) -> None:
+    global _clone_watch_until, _clone_watch_next
+    arg = arg.strip().lower()
+    if arg.startswith("watch"):
+        bits = arg.split()
+        secs = float(bits[1]) if len(bits) > 1 else 10.0
+        _clone_watch_until = time.monotonic() + secs
+        _clone_watch_next = 0.0
+        unrealsdk.logging.info(f"[Doppelganger] clone watch: every 0.5 s for {secs:.0f} s")
+        return
+    unrealsdk.logging.info("[Doppelganger] clones:")
+    for line in _clone_state_lines():
+        unrealsdk.logging.info(f"[Doppelganger] {line}")
+
+
 try:
     from unrealsdk.commands import add_command as _add_command
     _add_command("doppelroot", lambda line, cmd_len: _rooting_command(line[cmd_len:]))
+    _add_command("doppelclone", lambda line, cmd_len: _clone_command(line[cmd_len:]))
 except Exception:
     unrealsdk.logging.error(f"[Doppelganger] doppelroot command not registered:\n{traceback.format_exc()}")
 
@@ -1880,6 +2051,9 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # cooldown refund is the only prelude step that touches the controller every frame, and it
     # only does so for the END_EARLY_REFUND_SECONDS window that an early end opens; the crash
     # lands when the world goes away inside those three seconds.
+    _now_tick = time.monotonic()
+    _ground_watchdog(_now_tick)
+    _clone_watch_tick(_now_tick)
     _ts = _tick_lap("assets poll", _ts)
     in_play = obj.Pawn is not None
     if _remote_clones:
@@ -3528,7 +3702,24 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # needed) for the sideways-offset spawn point tried earlier.
     spawner = reference_pawn if reference_pawn is not None else player
     try:
+        # A replacement where a clone already came to rest is placed at that measured height and
+        # not dropped (fewer landings for the ground watchdog to catch). Written while the turret
+        # flag was still toggled per drop; kept because the confirming run used it. The first pair
+        # of a cast still falls from player level, as the user wants.
+        placed_at_rest = None
+        try:
+            placed_at_rest = _landed_near(float(spawn_loc.X), float(spawn_loc.Y), float(spawn_loc.Z))
+        except Exception:  # noqa: BLE001
+            placed_at_rest = None
+        if placed_at_rest is not None:
+            spawn_loc = unrealsdk.make_struct("Vector", X=spawn_loc.X, Y=spawn_loc.Y, Z=placed_at_rest)
         new_pawn = spawner.Spawn(turret_class, None, "None", spawn_loc, spawn_rot, template, True)
+        if placed_at_rest is not None and new_pawn is not None:
+            try:
+                _no_drop_paths.add(new_pawn._path_name())
+                diag.info(f"[Doppelganger] replacement placed at a remembered resting height ({placed_at_rest:.0f}); no drop")
+            except Exception:  # noqa: BLE001
+                pass
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] Spawn() failed:\n{traceback.format_exc()}")
         return None
@@ -4282,6 +4473,8 @@ def _apply_shared_data() -> None:
                 setattr(ai_class, key, value)
             except Exception:
                 unrealsdk.logging.error(f"[Doppelganger] setting {key} failed:\n{traceback.format_exc()}")
+        global _ground_pinned, _drops_logged
+        _ground_pinned = _drops_logged = 0      # every cast logs its own first few
 
     # The nameplate title. Same story: edited in the .upk it renames Gaige's
     # Deathtrap too, so drive it from here and put it back afterwards.
@@ -5015,12 +5208,21 @@ def _drop_pawn(pawn: UObject | None) -> None:
     class def's Physics was cleared to 0. The pawn refuses the call itself.
     Writing the property directly (FALL_METHOD "direct") is what works.
     """
+    try:
+        if pawn is not None and pawn._path_name() in _no_drop_paths:
+            _no_drop_paths.discard(pawn._path_name())
+            return                            # placed at a remembered resting height: no fall, no turret window
+    except Exception:  # noqa: BLE001
+        pass
     if pawn is None:
         return
     try:
         before = pawn.Physics
         _apply_fall_method(pawn, FALL_METHOD)
-        diag.info(f"[Doppelganger] physics {before} -> {pawn.Physics} ({FALL_METHOD}) on {pawn}")
+        global _drops_logged
+        if _drops_logged < 12:
+            _drops_logged += 1
+            diag.info(f"[Doppelganger] drop: {pawn.Name} physics {int(before)} -> {int(pawn.Physics)}")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] fall method {FALL_METHOD!r} failed:\n{traceback.format_exc()}")
 
