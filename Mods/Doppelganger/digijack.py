@@ -1831,6 +1831,7 @@ def _ground_watchdog(now: float) -> None:
     if now < _ground_watch_next:
         return
     _ground_watch_next = now + 0.25
+    _heal_heads()
     for e in list(_clones):
         if e.get("landed_noted"):
             continue
@@ -2051,9 +2052,15 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # cooldown refund is the only prelude step that touches the controller every frame, and it
     # only does so for the END_EARLY_REFUND_SECONDS window that an early end opens; the crash
     # lands when the world goes away inside those three seconds.
+    # Clone upkeep and the head passes only with a pawn in the world: on a save and quit this
+    # prelude runs once more against a world being torn down, and a property read through a
+    # freed controller or pawn is an access violation, not an exception (crash in
+    # enum_as_py_enum on quitting after a Pumpkin-head cast, 2026-09-25).
     _now_tick = time.monotonic()
-    _ground_watchdog(_now_tick)
-    _clone_watch_tick(_now_tick)
+    if obj.Pawn is not None:
+        _ground_watchdog(_now_tick)
+        _prewarm_head(_now_tick)
+        _clone_watch_tick(_now_tick)
     _ts = _tick_lap("assets poll", _ts)
     in_play = obj.Pawn is not None
     if _remote_clones:
@@ -2290,6 +2297,178 @@ BADASS_TINT = (4.0, 0.5, 0.1, 1.0)
 def _clone_color(path: str | None):
     """Digistruct colour for a clone: TPS's blue, or the badass red for Promote the Ranks' clones."""
     return BADASS_TINT if path is not None and path in _badass_paths else HOLO_COLOR
+
+
+CLONE_WEARS_PLAYER_HEAD = True
+_head_mic_logged = 0
+
+
+def _texture_params(mat) -> dict:
+    """Name -> texture for a material instance chain, the child's value winning over its parents'."""
+    out = {}
+    depth = 0
+    while mat is not None and depth < 6:
+        try:
+            for p_ in mat.TextureParameterValues:
+                name = str(p_.ParameterName)
+                if name not in out and p_.ParameterValue is not None:
+                    out[name] = p_.ParameterValue
+        except Exception:  # noqa: BLE001
+            break
+        try:
+            mat = mat.Parent
+        except Exception:  # noqa: BLE001
+            break
+        depth += 1
+    return out
+
+
+_head_prewarm_next = 0.0
+_head_prewarmed = ""
+
+
+def _head_mics(src) -> list:
+    """The hologram head instances for the player's head component, one per material element,
+    built once per head mesh and kept (rooted, in Transient)."""
+    base = _find_material_instance(DIGIJACK_ASSETS["head_material"][1])
+    if base is None or src is None or src.SkeletalMesh is None:
+        return []
+    transient = unrealsdk.find_object("Package", "Transient")
+    mesh_leaf = src.SkeletalMesh.Name
+    out = []
+    for i in range(max(1, len(src.SkeletalMesh.Materials))):
+        name = f"DigiJackHead_{mesh_leaf}_{i}"
+        try:
+            mic = unrealsdk.find_object("MaterialInstanceConstant", f"Transient.{name}")
+        except Exception:  # noqa: BLE001
+            mic = None
+        if mic is None:
+            mic = unrealsdk.construct_object("MaterialInstanceConstant", transient, name)
+            mic.ObjectFlags = int(mic.ObjectFlags) | 0x4000          # RF_RootSet: no GC between casts
+            mic.SetParent(NewParent=base)
+            for pname, tex in _texture_params(src.GetMaterial(i)).items():
+                mic.SetTextureParameterValue(ParameterName=pname, Value=tex)
+        out.append(mic)
+    return out
+
+
+_head_heals = 0
+
+
+def _head_is_right(pawn: UObject) -> bool:
+    """The clone's head is the player's mesh and element 0 draws through a hologram head instance
+    (ours, or a per-clone child of it: the spawn ramp and the badass tint make those)."""
+    try:
+        src = _live_pc.Pawn.HeadMesh
+        head = pawn.HeadMesh
+        if src is None or head is None or src.SkeletalMesh is None or head.SkeletalMesh is None:
+            return True                           # nothing to compare: leave it alone
+        if head.SkeletalMesh._path_name() != src.SkeletalMesh._path_name():
+            return False
+        mat, depth = head.GetMaterial(0), 0
+        while mat is not None and depth < 6:
+            if mat.Name.startswith("DigiJackHead_"):
+                return True
+            mat = getattr(mat, "Parent", None)
+            depth += 1
+        return False
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _heal_heads() -> None:
+    """From the ground watchdog's 4 Hz pass: re-dress a clone whose head missed. The first clone
+    after a head change twice came out wrong (no head; then Jack's plain textured head on a
+    badass clone, user 2026-09-25) while every clone after it was right - a race this cannot lose."""
+    global _head_heals
+    if not CLONE_WEARS_PLAYER_HEAD or _live_pc is None or _live_pc.Pawn is None:
+        return
+    for e in list(_clones):
+        try:
+            pawn = unrealsdk.find_object("WillowAIPawn", e["path"])
+        except Exception:  # noqa: BLE001
+            continue
+        if _head_is_right(pawn):
+            continue
+        _apply_player_head(pawn)
+        try:
+            if e["path"] in _badass_paths:
+                _apply_badass_tint(pawn)
+        except Exception:  # noqa: BLE001
+            pass
+        _head_heals += 1
+        if _head_heals <= 10:
+            unrealsdk.logging.info(f"[Doppelganger] clone {pawn.Name}: head was not the player's hologram head; re-dressed "
+                                   f"(now right: {_head_is_right(pawn)})")
+
+
+def _prewarm_head(now: float) -> None:
+    """Build the instances for the player's current head ahead of any clone. Built at the moment a
+    clone spawned, the first clone after a head change drew no head at all - its per-clone
+    hologram child was derived from an instance whose resources were not up yet - while every
+    clone after it was fine (user, 2026-09-25). Checked once a second; builds only on a change."""
+    global _head_prewarm_next, _head_prewarmed
+    if now < _head_prewarm_next or not CLONE_WEARS_PLAYER_HEAD:
+        return
+    _head_prewarm_next = now + 1.0
+    try:
+        src = _live_pc.Pawn.HeadMesh if _live_pc is not None and _live_pc.Pawn is not None else None
+        leaf = src.SkeletalMesh.Name if src is not None and src.SkeletalMesh is not None else ""
+        if leaf and leaf != _head_prewarmed:
+            _head_mics(src)
+            _head_prewarmed = leaf
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _apply_player_head(pawn: UObject) -> None:
+    """The clone wears the head the player has equipped, as in TPS, still as a hologram: the head's
+    mesh, and per material element a child of MI_DigiJack_Head (our own instance on the patched
+    Master_Player shader, never a shared BL2 master) carrying that element's textures. The instances
+    live in Transient, rooted, one per (head mesh, element), reused by every clone after the first.
+    Runs before the badass tint and the spawn ramp, which derive their per-clone children from
+    whatever sits in element 0."""
+    global _head_mic_logged
+    if not CLONE_WEARS_PLAYER_HEAD or _live_pc is None or _live_pc.Pawn is None:
+        return
+    try:
+        src = _live_pc.Pawn.HeadMesh
+        head = pawn.HeadMesh
+        if src is None or head is None or src.SkeletalMesh is None:
+            return
+        if head.SkeletalMesh is None or head.SkeletalMesh._path_name() != src.SkeletalMesh._path_name():
+            # The archetype head carries AnimTree_DigiJack_Holo, built for Jack's own head skeleton;
+            # the player's head component follows the body with no tree of its own. With a head of
+            # another skeleton (the Pumpkin) the tree read tracks through a bone mapping that no
+            # longer fit and the game died on "10: unknown or unsupported animation compression
+            # format" a frame after the spawn (user, 2026-09-25). So the animation setup is copied
+            # from the player's head component BEFORE the mesh changes, then the mesh.
+            try:
+                head.SetAnimTreeTemplate(src.AnimTreeTemplate)          # one argument: positional, as the spawn path calls SetParentAnimComponent
+            except Exception:  # noqa: BLE001
+                head.AnimTreeTemplate = src.AnimTreeTemplate
+            for field in ("AnimSets", "MorphSets"):
+                try:
+                    setattr(head, field, list(getattr(src, field)))
+                except Exception:  # noqa: BLE001
+                    pass
+            head.SetSkeletalMesh(src.SkeletalMesh)
+            try:
+                head.SetParentAnimComponent(pawn.Mesh)
+            except Exception:  # noqa: BLE001
+                pass
+        mics = _head_mics(src)
+        if not mics:
+            return
+        mesh_leaf = src.SkeletalMesh.Name
+        count = len(mics)
+        for i, mic in enumerate(mics):
+            head.SetMaterial(ElementIndex=i, Material=mic)
+        if _head_mic_logged < 12:
+            _head_mic_logged += 1
+            unrealsdk.logging.info(f"[Doppelganger] clone {pawn.Name} wears the player's head {mesh_leaf} ({count} material element(s))")
+    except Exception:
+        unrealsdk.logging.error("[Doppelganger] clone head from the player failed: " + traceback.format_exc().splitlines()[-1])
 
 
 def _apply_badass_tint(pawn: UObject) -> None:
@@ -4125,6 +4304,7 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
 
     if not SKIP_VISUALS:
         _apply_digijack_materials(new_pawn)
+        _apply_player_head(new_pawn)
         if badass:
             _apply_badass_tint(new_pawn)
         # Materials into the invisible start of the curve before the first

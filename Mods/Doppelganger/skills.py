@@ -2685,6 +2685,117 @@ def _delegation_close_to_target(proj: UObject, why: str) -> None:
         pass
 
 
+def _effect_lines(label: str, arr) -> list:
+    out = []
+    try:
+        for e in arr:
+            a = e.AttributeToModify
+            b = e.BaseModifierValue
+            parts = [f"C={float(b.BaseValueConstant):g}"]
+            try:
+                if b.BaseValueAttribute is not None:
+                    parts.append(f"attr={b.BaseValueAttribute._path_name()}")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if b.InitializationDefinition is not None:
+                    parts.append(f"init={b.InitializationDefinition._path_name()}")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                parts.append(f"scale={float(b.BaseValueScaleConstant):g}")
+            except Exception:  # noqa: BLE001
+                pass
+            tgt = ""
+            for f_ in ("EffectTarget", "TargetType"):
+                try:
+                    tgt = f" target={int(getattr(e, f_))}"
+                    break
+                except Exception:  # noqa: BLE001
+                    continue
+            out.append(f"      {label}: {a._path_name() if a is not None else None} {int(e.ModifierType)}{tgt} [{' '.join(parts)}]")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+SPONSORED_BOOSTS = tuple(f"Quince_Doppel_FreeEnterprise.Skills.SponsoredBy_WeaponBoost_{m}"
+                         for m in ("Dahl", "Hyperion", "Jakobs", "Maliwan", "Scav", "Tediore", "Torgue", "Vladof"))
+
+
+def sponsored_slot(kind: str, hud_slot: int | None = None) -> str:
+    """TPS draws Sponsored By's eight manufacturer buffs in the large subroutine slot
+    (TrackedSkillType TRACKEDSKILL_Subroutine, a type BL2 does not have); the port fell back to
+    TRACKEDSKILL_Triggered, the ordinary tray. BL2's other special types are ConsumableBuff (used
+    only by Hammerlock's DLC), MeleeOverride and Respond. Live switch so each can be looked at:
+    doppelskill sponsoredslot <Triggered|ConsumableBuff|MeleeOverride|Respond> [hud slot]. The HUD
+    re-reads the type the next time the buff is added (swap weapons)."""
+    try:
+        enum = unrealsdk.find_enum("ETrackedSkillType")
+        value = getattr(enum, "TRACKEDSKILL_" + kind)
+    except Exception:  # noqa: BLE001
+        return f"no TRACKEDSKILL_{kind} in this game"
+    done = 0
+    for path in SPONSORED_BOOSTS:
+        try:
+            d = unrealsdk.find_object("SkillDefinition", path)
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            d.TrackedSkillType = value
+            if hud_slot is not None:
+                d.TrackedSkillHUDSlot = hud_slot
+            done += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return f"Sponsored By buffs: TrackedSkillType -> {kind}" + (f", HUD slot {hud_slot}" if hud_slot is not None else "") + f" on {done} of 8"
+
+
+def shield_effects_report(pc: UObject) -> list:
+    """For You Have My Shield x Evolution x Bolster (2026-09-25): the shield on the player and on
+    each clone - definition, owner, instigator - every effect its definition and parts carry, and
+    each holder's max health, so the bonus the player gets from a clone's copy can be traced to
+    the attribute it is computed from."""
+    from . import digijack
+    holders = [("player", pc.Pawn)]
+    for e in list(digijack._clones):
+        try:
+            holders.append((e["path"].split(".")[-1], unrealsdk.find_object("WillowAIPawn", e["path"])))
+        except Exception:  # noqa: BLE001
+            continue
+    lines = []
+    for label, pawn in holders:
+        if pawn is None:
+            continue
+        try:
+            lines.append(f"{label}: max health {float(pawn.GetMaxHealth()):.0f}, max shield {float(pawn.GetMaxShieldStrength()):.0f}")
+        except Exception:  # noqa: BLE001
+            lines.append(f"{label}: unreadable")
+        try:
+            items = [it for it in pawn.EquippedItems if it is not None and "Shield" in str(it.Class.Name)]
+        except Exception:  # noqa: BLE001
+            items = []
+        for it in items:
+            try:
+                dd = it.DefinitionData
+                d = dd.ItemDefinition
+                lines.append(f"   shield {d._path_name()} owner={it.Owner.Name if it.Owner is not None else None} "
+                             f"instigator={it.Instigator.Name if it.Instigator is not None else None}")
+                for f_ in ("AttributeEffects", "ExternalAttributeEffects", "AttributeSlotEffects"):
+                    lines += _effect_lines(f"def.{f_}", getattr(d, f_, []) or [])
+                for pf in ("AlphaItemPartDefinition", "BetaItemPartDefinition", "GammaItemPartDefinition", "DeltaItemPartDefinition",
+                           "EpsilonItemPartDefinition", "ZetaItemPartDefinition", "EtaItemPartDefinition", "ThetaItemPartDefinition",
+                           "MaterialItemPartDefinition"):
+                    part = getattr(dd, pf, None)
+                    if part is None:
+                        continue
+                    for f_ in ("AttributeEffects", "ExternalAttributeEffects"):
+                        lines += _effect_lines(f"{part.Name}.{f_}", getattr(part, f_, []) or [])
+            except Exception:  # noqa: BLE001
+                lines.append("   shield unreadable: " + traceback.format_exc().splitlines()[-1])
+    return lines
+
+
 def delegation_report(pc: UObject) -> list:
     """Where Delegation's chain stops: the heal node (player's share back), the projectile spawn
     nodes, bolts found, bolts paid (OnCloseToTarget raised), the bolts' damage node on the clones.
@@ -5988,6 +6099,12 @@ def _command(line: str, cmd_len: int) -> None:
                 AMP_ENABLED = parts[1] != "off"
             out(f"{TAG} clone amp shields: {'on' if AMP_ENABLED else 'off'}"
                 f"{'' if AMP_ENABLED else ' (the hook returns before it reads anything)'}")
+        elif parts[0] == "sponsoredslot":
+            kind = parts[1] if len(parts) > 1 else "Triggered"
+            out(f"{TAG} " + sponsored_slot(kind, int(parts[2]) if len(parts) > 2 else None))
+        elif parts[0] == "shieldfx":
+            for line in shield_effects_report(pc):
+                out(f"{TAG} {line}")
         elif parts[0] == "delegation":
             for line in delegation_report(pc):
                 out(f"{TAG} {line}")

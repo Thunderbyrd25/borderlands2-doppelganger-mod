@@ -376,6 +376,10 @@ def setup(force: bool = False) -> str:
         notes.append(_presentations())
     except Exception:
         notes.append("presentations failed: " + traceback.format_exc().splitlines()[-1][:160])
+    try:
+        notes.append(_card_fixes())
+    except Exception:
+        notes.append("card fixes failed: " + traceback.format_exc().splitlines()[-1][:160])
     parts = _prefix_parts()
     try:
         notes.append(_join_main_game_libraries(defs, parts, balances))
@@ -834,6 +838,147 @@ def ui_rotation(pitch: float, yaw: float, roll: float) -> str:
     return f"UIMeshRotation ({_deg_to_unreal(pitch)}, {_deg_to_unreal(yaw)}, {_deg_to_unreal(roll)}) on {n} definitions; reopen the inventory"
 
 
+SKILL_GRADE_ATTRS = "Quince_Doppel_FreeEnterprise.SkillGradeModifiers."
+_card_fixes_logged = False
+
+
+def _card_fixes() -> str:
+    """Definition edits the card and the stats need (2026-09-25), applied at every setup:
+
+    - Conjurer (all nine alignment definitions): Absolute Advantage -> High Frequency Trading, by
+      design. A saved Conjurer follows, since its skills live on the definition, not the item.
+    - Projection: the accuracy line is Hyperion guns only, like its damage line (the Holodome
+      design: +Hyperion gun damage, +Hyperion gun accuracy). The slot and the card line both lacked
+      the constraint, so it read, and applied, as plain accuracy."""
+    notes = []
+    hft = _find("AttributeDefinition", SKILL_GRADE_ATTRS + "HighFrequencyTrading")
+    for leaf in COMS:
+        if not leaf.startswith("Conjurer"):
+            continue
+        d = _find("ClassModDefinition", f"{COM_GROUP}.ClassMod_Doppelganger_{leaf}")
+        if d is None or hft is None:
+            continue
+        try:
+            slots = d.AttributeSlotEffects
+            for i in range(len(slots)):
+                e = slots[i]
+                a = e.AttributeToModify
+                if a is not None and a.Name == "AbsoluteAdvantage":
+                    e.AttributeToModify = hft
+                    slots[i] = e
+                    notes.append(f"{leaf}: Absolute Advantage -> High Frequency Trading")
+        except Exception:
+            notes.append(f"{leaf}: " + traceback.format_exc().splitlines()[-1][:100])
+    d = _find("ClassModDefinition", f"{COM_GROUP}.ClassMod_Doppelganger_Projection")
+    if d is not None:
+        try:
+            slots = d.AttributeSlotEffects
+            hyperion = None
+            for i in range(len(slots)):
+                if str(slots[i].SlotName) == "PrimaryStatBonus":
+                    hyperion = slots[i].ConstraintAttribute
+            if hyperion is not None:
+                for i in range(len(slots)):
+                    e = slots[i]
+                    if str(e.SlotName) == "PrimaryStatBonus02" and e.ConstraintAttribute is None:
+                        e.ConstraintAttribute = hyperion
+                        slots[i] = e
+                        notes.append("Projection: accuracy slot -> Hyperion guns only")
+                ui = d.UIStatList
+                for i in range(len(ui)):
+                    e = ui[i]
+                    if e.Attribute is not None and e.Attribute.Name == "WeaponSpread" and e.ConstraintAttribute is None:
+                        e.ConstraintAttribute = hyperion
+                        ui[i] = e
+                        notes.append("Projection: accuracy card line -> Hyperion")
+        except Exception:
+            notes.append("Projection: " + traceback.format_exc().splitlines()[-1][:100])
+    # The card prints a constrained line's qualifier from the CONSTRAINT attribute's presentation
+    # ("+X% Sniper Rifle Damage" comes from AttrPresent_Weapon_Is_Sniper_Rifle, Description
+    # 'Sniper Rifle'). BL2 ships one for every weapon type and none for a manufacturer, so
+    # Projection's Hyperion lines read as plain gun damage and accuracy.
+    try:
+        lst = _find("AttributePresentationListDefinition", f"{MAIN_LISTS}.DefaultPresentationList")
+        attr = _find("AttributeDefinition", "D_Attributes.WeaponManufacturer.Weapon_Is_Hyperion")
+        if lst is not None and attr is not None:
+            have = any(x is not None and x.Attribute is not None and x.Attribute.Name == "Weapon_Is_Hyperion" for x in lst.Attributes)
+            if not have:
+                pres = _construct("AttributePresentationDefinition", _find("Package", "Transient"), "AttrPresent_Weapon_Is_Hyperion_Doppel")
+                pres.Attribute = attr
+                pres.Description = "Hyperion"
+                lst.Attributes.append(pres)
+                notes.append("presentation for Weapon_Is_Hyperion added ('Hyperion')")
+    except Exception:
+        notes.append("Hyperion presentation: " + traceback.format_exc().splitlines()[-1][:100])
+    return "card fixes: " + ("; ".join(notes) if notes else "already applied")
+
+
+def slots_report(pc) -> list:
+    """Every Jack class mod the player carries: which attribute slots its rolled parts switch on
+    (a part's AttributeSlotUpgrades), against the slots its definition defines. A card stat is
+    missing when its slot is defined but no rolled part upgrades it - the definition alone does
+    nothing (Slayer's max health, Projection's accuracy; audit of 2026-09-25)."""
+    out = []
+    items = []
+    try:
+        inv = pc.GetPawnInventoryManager()
+        seen = set()
+        for it in list(unrealsdk.find_all("WillowClassMod")):
+            try:
+                if it.Name.startswith("Default__") or it.Owner is None:
+                    continue
+                d = it.DefinitionData.ItemDefinition
+                if d is None or "Doppelganger" not in d.Name:
+                    continue
+                key = it._path_name()
+                if key not in seen:
+                    seen.add(key)
+                    items.append(it)
+            except Exception:
+                continue
+    except Exception:
+        return ["could not read the inventory: " + traceback.format_exc().splitlines()[-1]]
+    if not items:
+        return ["no Jack class mods on the player or in the backpack"]
+    for it in items:
+        dd = it.DefinitionData
+        d = dd.ItemDefinition
+        defined = []
+        try:
+            for e in d.AttributeSlotEffects:
+                a = e.AttributeToModify
+                defined.append((str(e.SlotName), a.Name if a is not None else "None"))
+        except Exception:
+            pass
+        upgraded = {}
+        partnames = []
+        for field in ("AlphaItemPartDefinition", "BetaItemPartDefinition", "GammaItemPartDefinition", "DeltaItemPartDefinition",
+                      "EpsilonItemPartDefinition", "ZetaItemPartDefinition", "EtaItemPartDefinition", "ThetaItemPartDefinition",
+                      "MaterialItemPartDefinition"):
+            try:
+                part = getattr(dd, field)
+            except Exception:
+                continue
+            if part is None:
+                continue
+            partnames.append(f"{field[:-18]}={part.Name}")
+            try:
+                for u in part.AttributeSlotUpgrades:
+                    upgraded[str(u.SlotName)] = upgraded.get(str(u.SlotName), 0) + int(u.GradeIncrease)
+            except Exception:
+                pass
+        bal = dd.BalanceDefinition
+        out.append(f"{d.Name} (balance {bal.Name if bal is not None else None})")
+        out.append(f"   parts: {', '.join(partnames) or 'none'}")
+        for slot, attr in defined:
+            state = f"ON (+{upgraded[slot]} grade)" if slot in upgraded else "OFF - no rolled part upgrades this slot"
+            out.append(f"   {slot:22s} {attr:40s} {state}")
+        extra = [k for k in upgraded if k not in {s_ for s_, _ in defined}]
+        if extra:
+            out.append(f"   parts also upgrade slots the definition lacks: {extra}")
+    return out
+
+
 def _command(line: str, cmd_len: int) -> None:
     parts = line[cmd_len:].split()
     out = unrealsdk.logging.info
@@ -845,6 +990,9 @@ def _command(line: str, cmd_len: int) -> None:
             out(f"{TAG} class mods: licences: {licence_report()}")
         elif parts[0] == "setup":
             out(f"{TAG} class mods: {setup(force=True)}")
+        elif parts[0] == "slots":
+            for l_ in slots_report(pc):
+                out(f"{TAG} {l_}")
         elif parts[0] == "probe":
             out(f"{TAG} class mods probe: {probe(pc)}")
         elif parts[0] == "encode":
