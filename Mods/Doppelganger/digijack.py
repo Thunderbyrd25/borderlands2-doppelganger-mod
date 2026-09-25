@@ -6063,6 +6063,9 @@ DURATION_DRIVE_INTERVAL = 0.05      # the bar and the end check at 20 Hz (per fr
 _duration_next = 0.0
 
 
+_last_end_facts: dict = {}      # what the duration clock last computed from, for the end line
+
+
 def _drive_duration() -> None:
     """
     Run the action-skill duration ourselves and feed the HUD bar.
@@ -6094,7 +6097,12 @@ def _drive_duration() -> None:
         # (what Att_DigiJack_StartTime's SkillAttributeContextResolver reads), not on
         # the ActionSkill actor; the first attempt read the wrong object.
         live_start = skills.action_skill_start_time(_pc)
-        if live_start > 0.0 and abs(live_start - _started_time) < duration:
+        # Only garbage is rejected (unset, or from before this cast). This used to demand
+        # |live_start - cast time| < duration, so once Best Foot Forward's pushes added up to more
+        # than the skill's own 40 s - easy with Leadership counting every clone death as a kill -
+        # the extension was thrown away in one frame, remaining fell to zero and the skill ended
+        # with the bar still showing time (players' "stops with duration left", 2026-09-25).
+        if live_start > 0.0 and live_start >= _started_time - 1.0:
             start = live_start
         if not _start_time_logged:
             _start_time_logged = True
@@ -6109,7 +6117,8 @@ def _drive_duration() -> None:
         if not _start_time_logged:
             _start_time_logged = True
             diag.info("[Doppelganger] skill StartTime unreadable: " + traceback.format_exc().splitlines()[-1])
-    remaining = max(0.0, duration - (_game_now() - start))
+    remaining = min(duration, max(0.0, duration - (_game_now() - start)))
+    _last_end_facts.update(start=start, cast=_started_time, now=_game_now(), duration=duration)
 
     # SetActionSkillTime turned out to take NO arguments ("takes 0 positional
     # args, but 1 were given"); it is the engine's own recalculate call, not
@@ -6176,7 +6185,11 @@ def _drive_duration() -> None:
         # The package gives the engine SKILL_END_MARGIN more seconds before it would end
         # the skill itself with the clones still mid attack-loop (the PlayLoopAnim crash).
         _duration_expired = True
-        diag.info(f"[Doppelganger] bar empty ({duration}s); de-rezzing the clones; the skill deactivates once they are gone")
+        f_ = _last_end_facts
+        unrealsdk.logging.info(
+            f"[Doppelganger] bar empty: {duration:.0f}s of skill time; cast at {f_.get('cast', 0):.1f}, counted from "
+            f"{f_.get('start', 0):.1f} (Best Foot Forward +{f_.get('start', 0) - f_.get('cast', 0):.1f}s), now "
+            f"{f_.get('now', 0):.1f}; de-rezzing the clones, the skill deactivates once they are gone")
         _bar_ended_early = True
         _bar_finish(_action_skill)          # the HUD sees the skill end now; the de-rez runs underneath
         _queue_cleanup_all("skill ending")
@@ -6304,7 +6317,12 @@ def remaining_duration() -> float:
     start = _started_time
     try:
         live_start = skills.action_skill_start_time(_pc)
-        if live_start > 0.0 and abs(live_start - _started_time) < duration:
+        # Only garbage is rejected (unset, or from before this cast). This used to demand
+        # |live_start - cast time| < duration, so once Best Foot Forward's pushes added up to more
+        # than the skill's own 40 s - easy with Leadership counting every clone death as a kill -
+        # the extension was thrown away in one frame, remaining fell to zero and the skill ended
+        # with the bar still showing time (players' "stops with duration left", 2026-09-25).
+        if live_start > 0.0 and live_start >= _started_time - 1.0:
             start = live_start
     except Exception:
         pass

@@ -804,6 +804,7 @@ def badass_roll(first: bool) -> bool:
 
 
 _clone_slot = 0
+_instdata_logged = 0
 IDT_OBJECT = 4      # EInstanceDataType: Bool, Int, Float, Vector, Object, ...
 
 # Skills the Digi-Jack graphs test with SkillExpressionEvaluator (AI: Diversify, Potential,
@@ -917,9 +918,20 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
         if holder is None:
             continue
         try:
+            # Replace, not append: nothing ever removed a dead clone's entry, and with
+            # bAllowDuplicateNames=False the replacement's registration may leave the dead one
+            # in place, so every graph addressing JackClone would see a corpse after the first
+            # pair (Delegation reported dead, 2026-09-25). TPS's action skill removes its entries.
+            try:
+                holder.RemoveInstanceData(name)
+            except Exception:  # noqa: BLE001
+                pass
             data = unrealsdk.make_struct("InstanceDataUnion", Name=name, Type=IDT_OBJECT, Object=pawn)
             r = holder.SetInstanceData(InstanceData=data, bAllowDuplicateNames=False)
-            _log_once(f"instdata:{name}:{label}", f"instance data {name} -> clone on the {label} (returned {r})")
+            global _instdata_logged
+            if _instdata_logged < 8:
+                _instdata_logged += 1
+                unrealsdk.logging.info(f"{TAG} instance data {name} -> {pawn.Name} on the {label} (returned {r})")
         except Exception:
             _log_once(f"instdata:fail:{label}", f"SetInstanceData({name}) on the {label} failed: " + traceback.format_exc().splitlines()[-1])
     diag.crumb("on_clone_spawned: instance data done")
@@ -2623,6 +2635,7 @@ DELEGATION_PROJ_BPD = "Quince_Doppel_GreaterGood.Projectiles.Projectile_Delegati
 DELEGATION_CLOSE = 150.0         # units: the bolts circle their clone for a second or two before they get within 90
 DELEGATION_TIMEOUT = 4.0         # seconds: a bolt that never gets close still pays out
 _delegation_bolts: dict[str, float] = {}      # projectile path -> spawn time
+_delegation_counts = {"heal": 0, "spawn nodes": 0, "bolts adopted": 0, "bolts paid": 0, "bolt damage": 0}
 _delegation_seen: set[str] = set()
 
 
@@ -2632,6 +2645,7 @@ def _on_delegation_spawn(obj: UObject, args: WrappedStruct, ret, func: BoundFunc
     try:
         if obj.Outer._path_name().replace(":", ".") != DELEGATION_BPD:
             return
+        _delegation_counts["spawn nodes"] += 1
         now = time.monotonic()
         for proj in unrealsdk.find_all("WillowServerSideProjectile", exact=False):
             d = proj.Definition
@@ -2641,6 +2655,7 @@ def _on_delegation_spawn(obj: UObject, args: WrappedStruct, ret, func: BoundFunc
             if path not in _delegation_seen:
                 _delegation_seen.add(path)
                 _delegation_bolts[path] = now
+                _delegation_counts["bolts adopted"] += 1
         if len(_delegation_seen) > 400:
             _delegation_seen.intersection_update(_delegation_bolts)
     except Exception:
@@ -2657,6 +2672,7 @@ def _delegation_close_to_target(proj: UObject, why: str) -> None:
                                                   EventName="OnCloseToTarget", EventOutputToActivate=0, Parameters=event_params(target))
         n = _fired.get("delegation:hit", 0) + 1
         _fired["delegation:hit"] = n
+        _delegation_counts["bolts paid"] += 1
         if n <= 4:
             diag.info(f"{TAG} Delegation bolt {proj.Name} -> {target.Name if target is not None else None} ({why}, #{n})")
     except Exception:
@@ -2667,6 +2683,20 @@ def _delegation_close_to_target(proj: UObject, why: str) -> None:
             proj.LifeSpan = 0.1
     except Exception:
         pass
+
+
+def delegation_report(pc: UObject) -> list:
+    """Where Delegation's chain stops: the heal node (player's share back), the projectile spawn
+    nodes, bolts found, bolts paid (OnCloseToTarget raised), the bolts' damage node on the clones.
+    Measured 2026-09-25 under enemy fire: 55 / 110 / 110 / 73 / 73 - the chain runs; unpaid bolts
+    are ones whose clone died on the way. Self-damage never starts it (SDE_DamagedByEnemy, as TPS).
+    The instance data it addresses is logged at registration (on_clone_spawned); the readback
+    accessor is not exposed by this SDK build."""
+    lines = [f"Delegation: grade {grade('Delegation', pc)}; counts since launch {dict(_delegation_counts)}"]
+    from . import digijack
+    live = {e["path"] for e in digijack._clones}
+    lines.append(f"  live clones: {sorted(p.split('.')[-1] for p in live) or 'none'}")
+    return lines
 
 
 def _delegation_tick(now: float) -> None:
@@ -3860,6 +3890,16 @@ def _on_cause_damage(obj: UObject, args: WrappedStruct, ret: None, func: BoundFu
     # the same variables as the shock branch that works. So the question left is whether the node
     # runs at all, and that can only be answered here (2026-09-23).
     global _sponsored_fired
+    try:
+        n_ = obj.Name
+        if n_ in ("Behavior_CauseDamage_3", "Behavior_CauseDamage_94"):
+            op = obj._path_name()
+            if op.startswith("Quince_Doppel_GreaterGood.Skills.Delegation"):
+                _delegation_counts["heal"] += 1
+            elif op.startswith("Quince_Doppel_GreaterGood.Projectiles.Projectile_Delegation"):
+                _delegation_counts["bolt damage"] += 1
+    except Exception:  # noqa: BLE001
+        pass
     if _sponsored_fired < 12:  # noqa: SIM102
         try:
             outer = obj._path_name()
@@ -5948,6 +5988,9 @@ def _command(line: str, cmd_len: int) -> None:
                 AMP_ENABLED = parts[1] != "off"
             out(f"{TAG} clone amp shields: {'on' if AMP_ENABLED else 'off'}"
                 f"{'' if AMP_ENABLED else ' (the hook returns before it reads anything)'}")
+        elif parts[0] == "delegation":
+            for line in delegation_report(pc):
+                out(f"{TAG} {line}")
         elif parts[0] == "winning":
             for line in winning_report(pc):
                 out(f"{TAG} {line}")
