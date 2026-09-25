@@ -212,6 +212,8 @@ def _presentations() -> str:
 
 
 _materials_done = False
+_full_check_at = 0.0          # see tick(): the next time the expensive checks run
+FULL_CHECK_SECONDS = 60.0
 
 
 def ensure_materials(why: str = "") -> str:
@@ -482,8 +484,26 @@ def _registered() -> bool:
     return sublibrary_registered("PackageAssetSublibrary_Types")
 
 
+_managers_cache: list = []
+_managers_cache_until = 0.0
+MANAGERS_CACHE_SECONDS = 60.0
+
+
+def _managers() -> list:
+    """The live AssetLibraryManagers, found by find_all() at most once a minute (the scan of every
+    object in the game was most of an 8.7 ms frame every ten seconds, doppelperf 2026-09-25). A
+    level change clears it; a dead manager in the list is skipped by the callers' own try/except,
+    the way _live()'s callers always had to."""
+    global _managers_cache, _managers_cache_until
+    now = time.monotonic()
+    if now >= _managers_cache_until:
+        _managers_cache = _live("AssetLibraryManager")
+        _managers_cache_until = now + MANAGERS_CACHE_SECONDS
+    return _managers_cache
+
+
 def sublibrary_registered(leaf: str) -> bool:
-    for mgr in _live("AssetLibraryManager"):
+    for mgr in _managers():
         try:
             lib = _main_libraries(mgr).get("ItemTypes")
             if lib is not None and any(str(x).endswith("." + leaf) for x in lib.Sublibraries):
@@ -549,13 +569,35 @@ def tick() -> None:
         return
     _next_try = now + (10.0 if _done else 3.0)
     if _done:
+        global _full_check_at
+        _t = time.perf_counter()
+        # the full re-registration checks walk lists and scan objects: once per map (the per-map
+        # reset sets _full_check_at back) and every minute after that; the ten-second cadence keeps
+        # only the cheap work
+        if now < _full_check_at:
+            ensure_materials("tick")
+            from . import customs
+            try:
+                from mods_base import get_pc
+                pc = get_pc()
+                customs.ensure_defaults_unlocked(pc)
+                customs.ensure_unlock_all(pc)
+                from . import characterslot
+                customs.ensure_pawn_customized(characterslot.character_pawn(pc))
+            except Exception:
+                pass
+            diag.section("classmods.tick cheap", _t)
+            return
+        _full_check_at = now + FULL_CHECK_SECONDS
         reg = _registered()
+        _t = diag.section("classmods.tick registered?", _t)
         # The materials left setup() on 2026-09-24 (they are built on demand, see ensure_materials);
         # this tick only ever runs with Jack in play, so ask for them here too. It used to gate the
         # customization re-registration below on _materials_applied(), which setup() no longer makes
         # true, so after another character's preview pruned Jack's list nothing ever put it back and
         # his cliff stand-in had no head or skin to wear (user, 2026-09-25).
         ensure_materials("tick")
+        _t = diag.section("classmods.tick materials", _t)
         from . import customs
         try:
             from mods_base import get_pc
@@ -566,9 +608,12 @@ def tick() -> None:
             customs.ensure_pawn_customized(characterslot.character_pawn(pc))
         except Exception:
             pass
-        if reg and _pools_bound() and customs.registered():
+        _t = diag.section("classmods.tick customs ensure_*", _t)
+        pools, creg = _pools_bound(), customs.registered()
+        diag.section("classmods.tick pools+registered", _t)
+        if reg and pools and creg:
             return
-        if reg and _pools_bound():                   # only the customization list needs re-adding
+        if reg and pools:                            # only the customization list needs re-adding
             _log("customs: " + customs.register())
             return
     try:
@@ -582,6 +627,14 @@ def tick() -> None:
 def reset() -> None:
     global _done
     _done = False
+    global _full_check_at, _managers_cache_until
+    _full_check_at = 0.0             # a new map: run the full checks on the next tick
+    _managers_cache_until = 0.0
+    try:
+        from . import customs
+        customs.invalidate_checks()
+    except Exception:
+        pass
 
 
 def status() -> str:

@@ -745,16 +745,46 @@ def forget_pawns() -> None:
     _pawn_first_seen.clear()
 
 
+_registered_ok_until = 0.0     # a full pass that came back True holds for this long
+_registered_len = -1           # the manager list's length when that pass ran
+REGISTERED_CHECK_SECONDS = 60.0
+
+
+def invalidate_checks() -> None:
+    """A level change: every cached answer below is stale (the managers are rebuilt per map)."""
+    global _registered_ok_until, _registered_len
+    _registered_ok_until = 0.0
+    _registered_len = -1
+
+
 def registered() -> bool:
     """Are our definitions still in the manager's list, the reward keys on the class id, the items
-    in the SKU 0 libraries and the slot machines patched? (the 10 s check, Jack's tick only)"""
+    in the SKU 0 libraries and the slot machines patched? (Jack's tick only.)
+
+    The full pass walks the whole customization list through the engine and find_all()s the
+    asset-library managers: 29 ms in one frame, every ten seconds, the hitch a player feels in
+    ordinary play (doppelperf, 2026-09-25). So a True answer holds for a minute, and inside that a
+    list whose LENGTH has not changed since the pass cannot have lost an entry (removal is the only
+    way ours go missing), which is one integer read instead of a few hundred path reads."""
+    global _registered_ok_until, _registered_len
     m = _manager()
     if m is None or not _made:
         return False
+    now = time.monotonic()
+    try:
+        n = len(m.AllCustomizations)
+    except Exception:  # noqa: BLE001
+        n = -2
+    if now < _registered_ok_until and n == _registered_len:
+        return True
     present = _paths_in(m)
     if not all(path in present for path in _made.values()):
         return False
-    return unlocks_bound() and item_libraries_joined() and slot_machine_patched()
+    ok = unlocks_bound() and item_libraries_joined() and slot_machine_patched()
+    if ok:
+        _registered_ok_until = now + REGISTERED_CHECK_SECONDS
+        _registered_len = n
+    return ok
 
 
 # ---------------------------------------------------------------- unlock items (customs_unlocks.json)

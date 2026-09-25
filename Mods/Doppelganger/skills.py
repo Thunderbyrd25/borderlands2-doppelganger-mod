@@ -1451,22 +1451,72 @@ def _on_attempt_status(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
         pass
 
 
+# Everything on the per-pellet path that does not change between shots, kept for a second: the
+# definition (a find_object), the live Skill's consumer handle (GetSkillManager + a native scan of
+# the active skills), its provider, the kernel and the grade (an attribute evaluation through the
+# skill context). Measured before caching: 526 us per pellet, 3.65 ms worst, and a 20-pellet
+# Maliwan shotgun put ~10 ms of Python into the frame its pellets landed in (doppelperf,
+# 2026-09-25). With a hit, what is left is two parameter structs and the native graph call.
+_sponsored_cache: dict = {}          # pc address -> {"until", "grade", "handle", "bpd", "kernel"}
+SPONSORED_CACHE_SECONDS = 1.0
+
+
+def _sponsored_state(pc: UObject) -> dict | None:
+    """The cached raise state for this controller, rebuilt once a second; None while the skill has
+    no points or no live instance."""
+    try:
+        key = pc._get_address()
+    except Exception:  # noqa: BLE001
+        return None
+    now = time.monotonic()
+    st = _sponsored_cache.get(key)
+    if st is not None and now < st["until"]:
+        return st if st["grade"] > 0 else None
+    st = {"until": now + SPONSORED_CACHE_SECONDS, "grade": 0, "handle": None, "bpd": None, "kernel": None}
+    _sponsored_cache[key] = st
+    if len(_sponsored_cache) > 8:
+        _sponsored_cache.clear()
+        _sponsored_cache[key] = st
+    st["grade"] = grade("SponsoredBy", pc)
+    if st["grade"] <= 0:
+        return None
+    sk = active_skill("SponsoredBy", pc)
+    d = skill_def("SponsoredBy")
+    if sk is None or d is None:
+        st["grade"] = 0
+        return None
+    try:
+        st["handle"] = sk.GetBehaviorConsumerHandle()
+        st["bpd"] = d.BehaviorProviderDefinition
+        st["kernel"] = unrealsdk.find_class("BehaviorKernel").ClassDefaultObject
+    except Exception:  # noqa: BLE001
+        st["grade"] = 0
+        return None
+    return st
+
+
 def _sponsored_damaged_enemy(pc: UObject, enemy: UObject) -> None:
     global _sponsored_raised, _sponsored_guard
     if _sponsored_guard or enemy is None or pc is None:
         return
-    if grade("SponsoredBy", pc) <= 0:
+    st = _sponsored_state(pc)
+    if st is None:
         return
     _sponsored_guard = True              # the bonus damage re-enters this path; do not stack
+    t0 = time.perf_counter()
     try:
-        if fire("SponsoredBy", "DamagedEnemy", pc=pc, params=event_params(pc, enemy)):
-            if _sponsored_raised < 6:
-                _sponsored_raised += 1
-                unrealsdk.logging.info(f"{TAG} Sponsored By: raised DamagedEnemy on {enemy.Name}")
+        st["kernel"].ActivateBehaviorEventFromScript(ConsumerHandle=st["handle"], ProviderDefinition=st["bpd"],
+                                                     EventName="DamagedEnemy", EventOutputToActivate=0,
+                                                     Parameters=event_params(pc, enemy))
+        if _sponsored_raised < 6:
+            _sponsored_raised += 1
+            unrealsdk.logging.info(f"{TAG} Sponsored By: raised DamagedEnemy on {enemy.Name}")
     except Exception:  # noqa: BLE001
+        _sponsored_cache.clear()         # a stale handle after a respec or a map change: rebuild next pellet
         _log_once("sponsored:fire", "Sponsored By raise failed: " + traceback.format_exc().splitlines()[-1])
     finally:
         _sponsored_guard = False
+        diag.section("sponsored: native graph", t0)
 
 
 def sponsored_report(pc: UObject) -> list:
@@ -1832,17 +1882,20 @@ def _on_clone_amp_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
     diag.hcrumb("skills._on_clone_amp_pre")
     if not AMP_ENABLED:
         return
+    # The player's own damage first, before the clone lookup (a clone's shot is instigated by the
+    # clone's controller, never by the player): 140 us of property reads per call were being spent
+    # on every hit in the game before this ordering (doppelperf, 2026-09-25).
+    try:
+        pc = _pc()
+        by = args.InstigatedBy
+        if pc is not None and by is not None and by is pc:
+            if str(args.DamageType.Name if args.DamageType is not None else "").find("Skill") < 0:
+                _sponsored_damaged_enemy(pc, obj)
+            return
+    except Exception:  # noqa: BLE001
+        pass
     clone = _clone_behind(args)
     if clone is None:
-        # Not a clone's shot. If it is the player's, Sponsored By's manufacturer bonus wants to know.
-        try:
-            pc = _pc()
-            by = args.InstigatedBy
-            if (pc is not None and by is not None and by is pc
-                    and str(args.DamageType.Name if args.DamageType is not None else "").find("Skill") < 0):
-                _sponsored_damaged_enemy(pc, obj)
-        except Exception:  # noqa: BLE001
-            pass
         return
     try:
         path = clone._path_name()

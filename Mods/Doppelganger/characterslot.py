@@ -1204,8 +1204,9 @@ def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
     # (probes every few seconds; reloads + re-roots if the engine purged it).
     _pt = time.perf_counter()
     rooting.tick(True)
+    _pt = diag.section("characterslot.tick rooting probe", _pt)
     classmods.tick()
-    diag.section("characterslot.tick rooting+classmods", _pt)
+    diag.section("characterslot.tick classmods check", _pt)
 
     if pawn.Name in _swapped_pawn_names:      # the common frame: swapped already, nothing to look up
         _anim_recache_tick(pawn)
