@@ -31,9 +31,34 @@ def sha1(path):
     return h.hexdigest()
 
 
+def check_hook_decorators(paths):
+    """Every name in a module's ALL_HOOKS / HOOKS tuple must be a def with a decorator directly on
+    it. A helper inserted between "@hook(...)" and "def _on_tick" moved the decorator onto the helper;
+    the mod then failed to import ("'function' object has no attribute '__wrapped__'") and every save
+    read "Unloadable Save Data" (2026-09-25). compile() cannot see that; this does."""
+    import ast
+    bad = []
+    for path in paths:
+        try:
+            tree = ast.parse(open(path, encoding="utf-8").read())
+        except SyntaxError as e:
+            bad.append(f"{os.path.basename(path)}: {e}")
+            continue
+        decorated = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.decorator_list}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ("ALL_HOOKS", "HOOKS") for t in node.targets):
+                for el in getattr(node.value, "elts", []):
+                    if isinstance(el, ast.Name) and el.id not in decorated:
+                        bad.append(f"{os.path.basename(path)}: {el.id} is listed as a hook but has no decorator on its def")
+    return bad
+
+
 def main(check=False):
     if not os.path.isdir(LIVE_MOD):
         raise SystemExit(f"{LIVE_MOD} is not there; nothing to deploy to")
+    problems = check_hook_decorators([os.path.join(HERE, n) for n in RUNTIME if n.endswith(".py")])
+    if problems:
+        raise SystemExit("not deployed:" + chr(10) + "  " + (chr(10) + "  ").join(problems))
     copied = []
     for name in RUNTIME:
         src, dst = os.path.join(HERE, name), os.path.join(LIVE_MOD, name)

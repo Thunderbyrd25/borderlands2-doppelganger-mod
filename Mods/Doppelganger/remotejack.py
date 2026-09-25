@@ -290,6 +290,17 @@ def tick(pc: UObject) -> None:
             return
         if _net_mode(pc) == 0:
             return
+        # Solo play is an online session too (NetMode 2, "Creating online session" at the menu),
+        # so this used to run every frame for a player alone, with a find_all over the pawns once
+        # a second (21 ms worst, doppelperf 2026-09-25). Other players means other PRIs.
+        try:
+            # the PRI array holds the menu stand-ins' PRIs too, so it read 2+ alone (doppelperf, 2026-09-25):
+            # a listen server knows its player count; a client (no Game) is always in someone's game
+            game = pc.WorldInfo.Game
+            if game is not None and int(game.NumPlayers) <= 1:
+                return
+        except Exception:  # noqa: BLE001
+            return
         now = time.monotonic()
         try:
             world = pc.WorldInfo._path_name()

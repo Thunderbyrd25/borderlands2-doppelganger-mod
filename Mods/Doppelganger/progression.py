@@ -452,15 +452,24 @@ _settle_at = 0.0
 SETTLE_SECONDS = 1.0
 
 
+_points_tick_at = 0.0
+POINTS_TICK_SECONDS = 0.25     # the settle test below needs the same reading a second apart; 4 Hz is plenty
+
+
 def points_tick(pc: UObject) -> None:
     """From the per-tick path: keep the unspent count at earned - spent, and Borderlands 2's gate on
-    whichever level the setting asks for.
+    whichever level the setting asks for. Four times a second: GetSkillPointsSpentInTree walks the
+    tree natively and this was 285 us of every frame (doppelperf, 2026-09-25).
 
     This used to run once a session and then only when a setting changed, so the level-up hook's
     arithmetic was never checked against the tree and three separate level-7 grants in half a minute
     stayed on the character (streamer's log, 2026-09-23). It runs every tick now and writes only
     when the two disagree, which also repairs a character levelled under the other rule."""
-    global _settle, _settle_at, _recount_at
+    global _settle, _settle_at, _recount_at, _points_tick_at
+    now = time.monotonic()
+    if now < _points_tick_at:
+        return
+    _points_tick_at = now + POINTS_TICK_SECONDS
     try:
         if _real_level is not None and not _menu_open(pc):
             restore_level("no menu on screen")

@@ -915,6 +915,8 @@ def _retarget_deathtrap_ai_anims() -> bool:
 
 _dialog_bound: bool | None = None
 _dialog_last_attempt = 0.0
+_dialog_verified_at = 0.0
+DIALOG_VERIFY_SECONDS = 5.0
 
 
 def _player_body_bound() -> bool:
@@ -957,10 +959,17 @@ def _bind_jack_dialog(controller: UObject | None = None) -> bool:
     True once the player body speaks with Jack's group. With a controller it
     only acts for our own character (the tick calls it before any cast).
     """
-    global _dialog_bound, _dialog_last_attempt
-    if _dialog_bound and _player_body_bound():
-        return True
+    global _dialog_bound, _dialog_last_attempt, _dialog_verified_at
     now = time.monotonic()
+    if _dialog_bound:
+        # the verification is two find_objects and a property read; from the tick that was every
+        # frame (doppelperf, 2026-09-25). A purge-and-reload is what it guards against, and that
+        # cannot happen more than once in a few seconds.
+        if now - _dialog_verified_at < DIALOG_VERIFY_SECONDS:
+            return True
+        _dialog_verified_at = now
+        if _player_body_bound():
+            return True
     if now - _dialog_last_attempt < 5.0:
         return False
     _dialog_last_attempt = now
@@ -1828,6 +1837,13 @@ def _clones_still_present(pc: UObject) -> bool:
     return False
 
 
+def _tick_lap(name: str, t0: float) -> float:
+    """A _step crumb plus a doppelperf section for the block that ended here (2026-09-25: the tick
+    was 0.8 ms of every frame with only two of its blocks on the report)."""
+    _step(name)
+    return diag.section("digijack.tick " + name, t0)
+
+
 @hook("WillowGame.WillowPlayerController:PlayerTick")
 def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     diag.hcrumb("digijack._on_tick")
@@ -1850,6 +1866,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # OnActionSkillEnded, which has already set _active False by the time we
     # get here.
     _step("tick in")
+    _ts = time.perf_counter()          # doppelperf: each _lap names the block that just ran
     _live_pc = obj                # see _game_now: the one controller that is certainly not stale
     assets.poll()                 # the background asset build's log lines, and the DLC install once it is done
     # Whether this is really gameplay, settled before anything below can reach a cached object.
@@ -1863,23 +1880,26 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # cooldown refund is the only prelude step that touches the controller every frame, and it
     # only does so for the END_EARLY_REFUND_SECONDS window that an early end opens; the crash
     # lands when the world goes away inside those three seconds.
+    _ts = _tick_lap("assets poll", _ts)
     in_play = obj.Pawn is not None
     if _remote_clones:
         _tend_remote_clones()
+    _ts = _tick_lap("remote clones", _ts)
     remotejack.tick(obj)          # other players' Jacks: their Merger beams and wrist-laser props (co-op only, returns at once otherwise)
+    _ts = _tick_lap("remote jack", _ts)
     if _pending_cleanup and in_play:
         try:
             _drain_pending_cleanup()
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] drain failed:\n{traceback.format_exc()}")
     # Jack's voice from the first line, not the first cast (cheap: returns at once when bound / throttled).
-    _step("deferred end")
+    _ts = _tick_lap("deferred end", _ts)
     if in_play:
         _finish_deferred_end()  # runs even when nothing was queued, so the deferred deactivation cannot get stuck
         _apply_cooldown_refund_tick(obj)
-    _step("reap")
+    _ts = _tick_lap("reap", _ts)
     _reap_zombies()
-    _step("dialog bind")
+    _ts = _tick_lap("dialog bind", _ts)
     _bind_jack_dialog(obj)
 
     if obj.Pawn is None:
@@ -1888,7 +1908,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         # nothing is stale; they are just not driven until the pawn is back. Resetting here left
         # them untracked for good: no decay, no death, no cleanup (user, 2026-09-21).
         if _active and _clones_still_present(obj):
-            _step("tick out (unpossessed)")
+            _ts = _tick_lap("tick out (unpossessed)", _ts)
             return
         if _active or _pc is not None or _action_skill is not None:
             if _DEBUG:
@@ -1969,19 +1989,19 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # anyway, so this isn't needed.
     now = time.monotonic()
     _pt = time.perf_counter()
-    _step("bar disable")
+    _ts = _tick_lap("bar disable", _ts)
     if _bar_disable_at is not None:
         try:
             _bar_pending_disable()
         except Exception:
             unrealsdk.logging.error("[Doppelganger] _bar_pending_disable crashed: " + traceback.format_exc())
-    _step("tracked fx")
+    _ts = _tick_lap("tracked fx", _ts)
     if _tracked_fx:
         try:
             _drive_tracked_fx()
         except Exception:
             unrealsdk.logging.error("[Doppelganger] _drive_tracked_fx() crashed: " + traceback.format_exc())
-    _step("health sample")
+    _ts = _tick_lap("health sample", _ts)
     gnow = _game_now() if (_active or _ending_derez) else 0.0      # one WorldInfo read per tick, not six
     if _active and LOG_HEALTH_SAMPLES and diag.enabled:
         try:
@@ -1991,18 +2011,18 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     if _active or _ending_derez:
         try:
             if _active:
-                _step("spawn in")
+                _ts = _tick_lap("spawn in", _ts)
                 _drive_spawn_in(gnow)
-                _step("spawn lines")
+                _ts = _tick_lap("spawn lines", _ts)
                 _drive_spawn_lines(gnow)
-                _step("idle chat")
+                _ts = _tick_lap("idle chat", _ts)
                 _drive_idle_chat(gnow)
-            _step("derez")
+            _ts = _tick_lap("derez", _ts)
             _drive_derez(gnow if _active else 0.0)
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] _drive_spawn_in() crashed:\n{traceback.format_exc()}")
     _pt = diag.section("digijack.tick fx+lines+derez", _pt)
-    _step("holo")
+    _ts = _tick_lap("holo", _ts)
     if _active and HOLO_ENABLED:
         try:
             _drive_holo(gnow)
@@ -2012,7 +2032,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     if _last_tick_time is not None and now - _last_tick_time < TICK_INTERVAL:
         return
     _last_tick_time = now
-    _step("lifecycle")
+    _ts = _tick_lap("lifecycle", _ts)
     try:
         _tick_lifecycle()
     except Exception:

@@ -1889,7 +1889,13 @@ def _on_clone_amp_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
         pc = _pc()
         by = args.InstigatedBy
         if pc is not None and by is not None and by is pc:
-            if str(args.DamageType.Name if args.DamageType is not None else "").find("Skill") < 0:
+            dtype = str(args.DamageType.Name if args.DamageType is not None else "")
+            try:
+                # for Compound Interest's gate: was the damage that is about to land a gun's?
+                _ci_last_damage[obj._path_name()] = (time.monotonic(), dtype in CI_GUN_SOURCES)
+            except Exception:  # noqa: BLE001
+                pass
+            if dtype.find("Skill") < 0:
                 _sponsored_damaged_enemy(pc, obj)
             return
     except Exception:  # noqa: BLE001
@@ -2340,6 +2346,69 @@ CI_BPD = "Quince_Doppel_FreeEnterprise.Skills.CompoundInterest_Active.BehaviorPr
 # and on the enemy's death.
 _ci_counters: dict[tuple[str, str], str] = {}     # (enemy pawn name, slot) -> counter projectile path
 _ci_known: set[str] = set()
+_ci_pending: list[str] = []      # counter projectile paths seen by PostBeginPlay, not yet adopted
+
+# "Shooting an enemy applies Compound Interest ... Shooting the same enemy with a different gun
+# consumes it. Does not work with Rocket Launchers." The enemy-hosted graph implements the second
+# sentence as CompareObject(weapon that damaged, weapon stored) straight off the Damaged event, and
+# the engine raises Damaged for ANY damage: an Antagonist shield's slag ball arrived with no gun
+# behind it, compared as "different", and consumed the stack (user, 2026-09-25). So the first node
+# of every Damaged chain runs only when the damage that just landed was a gun's, which the
+# AdjustDamage hook records per enemy a moment earlier (WillowDmgSource_* names measured with a
+# probe: guns are Pistol/SubMachineGun/Shotgun/MachineGun/SniperRifle; grenades, skills, melee and
+# barrel behaviours are not). Anything else neither applies, accrues nor consumes, as the text reads.
+CI_GUN_SOURCES = frozenset(("WillowDmgSource_Pistol", "WillowDmgSource_SubMachineGun", "WillowDmgSource_Shotgun",
+                            "WillowDmgSource_MachineGun", "WillowDmgSource_AssaultRifle", "WillowDmgSource_SniperRifle",
+                            "WillowDmgSource_Laser"))
+CI_DAMAGED_ENTRY_NODES = frozenset(("Behavior_CompareFloat_1",                       # Default: applies the mark
+                                    "Behavior_CompareObject_163", "Behavior_CompareObject_152",
+                                    "Behavior_CompareObject_150", "Behavior_CompareObject_148"))   # Compounding 1-4
+CI_GATE_WINDOW = 0.05           # the graph runs inside the same damage call; anything older is another hit
+_ci_last_damage: dict[str, tuple[float, bool]] = {}      # enemy pawn path -> (when, was a gun)
+
+
+def _ci_gate(obj: UObject, args: WrappedStruct):
+    """Block the entry node of a Damaged chain when the damage that just landed was not a gun's."""
+    try:
+        if obj.Name not in CI_DAMAGED_ENTRY_NODES or not _ci_node_is_ours(obj):
+            return None
+        pawn = _ci_pawn_of(args.ContextObject)
+        if pawn is None:
+            return None
+        rec = _ci_last_damage.get(pawn._path_name())
+        if rec is None or time.monotonic() - rec[0] > CI_GATE_WINDOW:
+            return None                       # not the player's damage, or not this call: leave the graph alone
+        if rec[1]:
+            return None
+        return Block, None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@hook("WillowGame.Behavior_CompareObject:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_ci_gate_obj")
+def _on_ci_compare_object(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    return _ci_gate(obj, args)
+
+
+@hook("WillowGame.Behavior_CompareFloat:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_ci_gate_float")
+def _on_ci_compare_float(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    return _ci_gate(obj, args)
+
+
+@hook("WillowGame.WillowProjectile:PostBeginPlay", Type.POST, hook_identifier="doppel_ci_projectile")
+def _on_ci_projectile(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """A Compound Interest counter just spawned: remember its path for the spawn node's hook, which
+    runs after this (the spawn is synchronous inside the node). _on_ci_spawn used to find it with a
+    find_all over every projectile in the game: 2 ms mean, 15 ms worst, per counter (doppelperf,
+    2026-09-25)."""
+    try:
+        d = obj.Definition
+        if d is not None and d.Name == CI_PROJECTILE and not obj.Name.startswith("Default__"):
+            _ci_pending.append(obj._path_name())
+            if len(_ci_pending) > 64:
+                del _ci_pending[:-64]
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _ci_slot(node: UObject) -> str:
@@ -2423,14 +2492,28 @@ def _on_ci_spawn(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) ->
         pawn = _ci_pawn_of(args.ContextObject) or _ci_pawn_of(getattr(args, "SelfObject", None))
         slot = _ci_slot(obj)
         fresh = []
-        for proj in unrealsdk.find_all("WillowServerSideProjectile", exact=False):
-            d = proj.Definition
-            if d is None or d.Name != CI_PROJECTILE or proj.Name.startswith("Default__"):
+        pending, _ci_pending[:] = list(_ci_pending), []
+        for path in pending:
+            if path in _ci_known:
                 continue
-            path = proj._path_name()
-            if path not in _ci_known:
-                _ci_known.add(path)
-                fresh.append((path, proj))
+            try:
+                proj = unrealsdk.find_object("WillowServerSideProjectile", path)
+            except Exception:  # noqa: BLE001
+                continue
+            _ci_known.add(path)
+            fresh.append((path, proj))
+        if not fresh and not pending:
+            # nothing came through PostBeginPlay (a projectile class the hook does not cover?): the
+            # old scan, once, so the feature keeps working while the log says why it cost a frame
+            _log_once("ci:scan", "Compound Interest: no counter through PostBeginPlay, scanning projectiles")
+            for proj in unrealsdk.find_all("WillowServerSideProjectile", exact=False):
+                d = proj.Definition
+                if d is None or d.Name != CI_PROJECTILE or proj.Name.startswith("Default__"):
+                    continue
+                path = proj._path_name()
+                if path not in _ci_known:
+                    _ci_known.add(path)
+                    fresh.append((path, proj))
         if not fresh:
             _log_once("ci:nospawn", f"Compound Interest spawn node {obj.Name} ran but no new counter appeared (context {args.ContextObject})")
             return
@@ -3451,7 +3534,9 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
     # draws a remote Jack's Potential nova and barrage comet from the same package (2026-09-17: the
     # tick existed but nothing called it; the nova's crackle sheets drew the package stand-in)
     diag.crumb("skills: fx materials")
+    t = time.perf_counter()
     _fx_materials_tick()
+    t = diag.section("skills.tick fx_materials", t)
     if not ours:
         return
     t = time.perf_counter()
@@ -3508,17 +3593,22 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         _log_once("omm:tick", "On My Mark tick failed: " + traceback.format_exc().splitlines()[-1])
     try:
         diag.crumb("skills: inspire")
+        t = time.perf_counter()
         inspire_screen_tick(obj)             # the Inspire word, once its line has finished
         _rainbow_tick()                      # and the trail's colour, swept while it is on screen
+        t = diag.section("skills.tick inspire+rainbow", t)
         diag.crumb("skills: collaborate")
         collaborate_tick()                   # the clones' share of Collaborate, when the stacks move
+        t = diag.section("skills.tick collaborate", t)
         from . import progression
         progression.tick()                   # the single-point row rule, once per session
         diag.crumb("skills: progression")
         progression.points_tick(obj)         # and the unspent-point count, when a setting changed
+        t = diag.section("skills.tick progression", t)
         diag.crumb("skills: amp")
         amp_tick()                           # the clones' amp shields, spent outside the damage stack
         winning_tick()                       # and Winning's restore when a kill refreshed it
+        diag.section("skills.tick amp+winning", t)
     except Exception:
         _log_once("progression:tick", "progression tick failed: " + traceback.format_exc().splitlines()[-1])
     global _last_weapon_path
@@ -5806,7 +5896,7 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
         _log_once("ffyl:cast", "Potential FFYL cast failed: " + traceback.format_exc().splitlines()[-1])
 
 
-ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter, _on_clone_amp_pre, _on_clone_amp_damage, _on_clone_amp_projectile, _on_winning_kill, _on_sponsored_compare, _on_attempt_status, _on_remote_event)
+ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter, _on_clone_amp_pre, _on_clone_amp_damage, _on_clone_amp_projectile, _on_ci_projectile, _on_ci_compare_object, _on_ci_compare_float, _on_winning_kill, _on_sponsored_compare, _on_attempt_status, _on_remote_event)
 # probes only: registered while diagnostic logging is on (diag.set_enabled)
 diag.DIAG_HOOKS += [_on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act]
 
