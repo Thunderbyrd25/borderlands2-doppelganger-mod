@@ -80,7 +80,9 @@ def main(ours_path, src_path, out_path, dry):
                 continue
             for k, (n, num) in enumerate(tv[1]):
                 if n not in tab.name_index:
-                    assert tab.no > data_end, "a new name is needed: run digijack_shadercache.py first (tables must sit after the export data)"
+                    # >=, not >: a compacted package puts the name table at exactly the byte the
+                    # last export ends on, which is still "after the export data" (2026-09-22)
+                    assert tab.no >= data_end, "a new name is needed: run digijack_shadercache.py first (tables must sit after the export data)"
                 struct.pack_into("<ii", tab.t, body + 8 * k, tab.ensure_name(n), num)
     if dry:
         print(f"{fixed} array(s) would be rewritten")

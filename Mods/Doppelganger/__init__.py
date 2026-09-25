@@ -33,7 +33,7 @@ from . import diag
 from . import progression  # noqa: F401  TPS or BL2 skill progression rules (three settings)
 
 __author__ = "Isaac"
-__version__ = "0.9.5"
+__version__ = "0.9.6"
 
 HOOKS = (
     digijack._on_started,
@@ -45,12 +45,15 @@ HOOKS = (
     digijack._diag_take_damage,
     digijack._diag_died,
     digijack._suppress_retiring_projectiles,
+    digijack._on_return_to_title,
+    digijack._on_pre_client_travel,
     *playertick.ALL_HOOKS,
     *skills.ALL_HOOKS,
     *characterslot.ALL_HOOKS,
     *dlcbundle.ALL_HOOKS,
     *classmods.ALL_HOOKS,
     *progression.ALL_HOOKS,
+    *customs.ALL_HOOKS,
 )
 diag.instrument(HOOKS)      # wraps each callback with a timer before the mod enables them
 

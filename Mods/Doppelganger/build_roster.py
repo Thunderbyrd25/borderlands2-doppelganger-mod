@@ -11,6 +11,12 @@ everything else (names, icons, HUD wiring, paths) characterslot still writes at 
 
     python build_roster.py       rebuilds the live WillowGame/CookedPCConsole/GD_Doppelganger_UI.upk
                                  (previous file kept in upk backups/DLC_Tulip_Content)
+
+It edits the live file in place, which matters: that file carries Gaige's six class-mod textures with
+their mips INLINED (upk_inline_from_tfc.py, 2026-09-24). As a Tulip_Startup_SF clone sitting in
+CookedPCConsole it cannot route 'CharTextures_tulip' to Tulip's cache, so with the streamed copies
+its textures won the path race and Gaige's class mods drew black for anyone without the Ultra HD
+pack. Never rebuild this package from a pre-2026-09-24 backup without redoing that step.
 """
 import os
 import shutil

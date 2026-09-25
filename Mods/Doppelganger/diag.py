@@ -20,6 +20,7 @@ the window since the last reset sorted by ms per second: calls/s, ms/s, mean and
 hooks that sit on busy engine paths (Behavior_* nodes of every AI graph, TakeDamage, dialog) show up
 with numbers instead of guesses. Written for the performance pass of 2026-09-15.
 """
+import os
 import time
 
 import unrealsdk
@@ -72,15 +73,88 @@ def make_option():
     return _option
 
 
+# Breadcrumbs for a FREEZE rather than a crash. A hang leaves no minidump and no log tail (the SDK
+# log is buffered), so the ordinary diagnostic logging above cannot say where it stopped; these go
+# to Plugins/doppel_crumbs.log with an open/write/close per line, which survives the kill.
+# `doppeldiag crumbs on`, reproduce the freeze, then read the last line of that file.
+_crumbs = False          # the per-frame tick phases
+_crumbs_hooks = False    # every one of our hooks, as it is entered
+CRUMB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "..", "..", "Binaries", "Win32", "Plugins", "doppel_crumbs.log")
+
+
+def set_crumbs(mode) -> None:
+    """off | tick | hooks | all. The tick phases and our hooks are separate because a frame leaves
+    ~40 tick crumbs and combat leaves far more hook ones; writing both at once is enough I/O to
+    change the timing of what is being hunted."""
+    global _crumbs, _crumbs_hooks, _crumb_file
+    if mode is True:
+        mode = "all"
+    mode = (mode or "off") if isinstance(mode, str) else "off"
+    on = mode != "off"
+    _crumbs = mode in ("tick", "all")
+    _crumbs_hooks = mode in ("hooks", "all")
+    if not on and _crumb_file is not None:
+        try:
+            _crumb_file.close()
+        except Exception:  # noqa: BLE001
+            pass
+        _crumb_file = None
+    _write_crumb(f"---- crumbs: {mode} ----")
+    unrealsdk.logging.info(f"{TAG} freeze breadcrumbs {mode}: {os.path.normpath(CRUMB_PATH)}")
+
+
+_crumb_file = None
+
+
+def crumb(msg: str) -> None:
+    """A tick-phase breadcrumb."""
+    if _crumbs:
+        _write_crumb(msg)
+
+
+def hcrumb(name: str) -> None:
+    """A hook-entry breadcrumb. Our hooks run inside the engine's own work, after PlayerTick has
+    returned, which is where the trail went cold on 2026-09-23."""
+    if _crumbs_hooks:
+        _write_crumb("hook " + name)
+
+
+def _write_crumb(msg: str) -> None:
+    """The handle stays open and every line is flushed: the flush hands the bytes to the OS, which
+    still writes them when the process is killed, at a fraction of the cost of reopening the file."""
+    global _crumb_file
+    try:
+        if _crumb_file is None:
+            _crumb_file = open(CRUMB_PATH, "a", encoding="utf-8")
+        _crumb_file.write(time.strftime("%H:%M:%S") + " " + msg + chr(10))
+        _crumb_file.flush()
+    except Exception:  # noqa: BLE001
+        _crumb_file = None
+
+
 def _command(line: str, cmd_len: int) -> None:
     arg = line[cmd_len:].strip().lower()
+    if arg.startswith("crumbs"):
+        bits = arg.split()
+        set_crumbs(bits[1] if len(bits) > 1 else "all")
+        return
+    if arg.startswith("calls"):
+        # every UnrealScript call for N seconds -> Binaries/Win32/Plugins/unrealsdk.calls.tsv, the
+        # way to see which engine function builds a screen before hooking it (class-select pickers,
+        # 2026-09-25); the player tick switches it off at the deadline (dlcbundle.calls_trace_tick)
+        bits = arg.split()
+        from . import dlcbundle
+        dlcbundle._calls_trace_start(float(bits[1]) if len(bits) > 1 else 30.0)
+        return
     if arg in ("on", "off"):
         if _option is not None:
             _option.value = arg == "on"        # through the option, so the setting is saved with the mod's
         else:
             set_enabled(arg == "on")
     else:
-        unrealsdk.logging.info(f"{TAG} diagnostic logging is {'on' if enabled else 'off'}; doppeldiag on | off")
+        unrealsdk.logging.info(f"{TAG} diagnostic logging is {'on' if enabled else 'off'}; "
+                               f"doppeldiag on | off | crumbs [off|tick|hooks|all] | calls [seconds]")
 
 
 add_command("doppeldiag", _command)
@@ -182,3 +256,215 @@ def _perf_command(line: str, cmd_len: int) -> None:
 
 
 add_command("doppelperf", _perf_command)
+
+
+# --- what a black texture actually is (doppeltex) ------------------------------------------------
+# Testers without the Ultra HD pack see Gaige's class mods, and her body on the character-select
+# cliff, render black while our mod is on; with the pack, DLC/Mancana supplies its own copies at the
+# same paths and the fault hides. Our packages carry copies of her art at her own paths and the
+# engine keeps whichever loaded first, so the question is what is wrong with the copy it kept. The
+# offsets into CharTextures_tulip.tfc turned out to be right, so this asks the live objects instead:
+# how many mips a texture actually has resident, and what each material on a pawn is sampling.
+GAIGE_TEXTURES = (
+    "Tulip_Char_Mechromancer.Textures.MechromancerBody_Dif",
+    "Tulip_Char_Mechromancer.Textures.MechromancerBody_Msk",
+    "Tulip_Char_Mechromancer.Textures.MechromancerBody_Nrm",
+    "Tulip_Char_Mechromancer.Textures.MechromancerHead_Dif",
+    "Tulip_Char_Mechromancer.Textures.MechromancerClassMod01_Dif",
+    "Tulip_Char_Mechromancer.Textures.MechromancerClassMod01_Msk",
+    "Tulip_Char_Mechromancer.Textures.MechromancerClassMod01_Nrm",
+    "Tulip_Char_Mechromancer.Textures.Mechro_ClassMod_Decal_01",
+)
+GAIGE_MATERIALS = (
+    "Tulip_Char_Mechromancer.Materials.Mati_ClassMod_Mechro_Anarchist",
+    "Tulip_Char_Mechromancer.Materials.Mati_ClassMod_Mechro_Legendary",
+)
+
+
+def _tex_line(path: str) -> str:
+    try:
+        t = unrealsdk.find_object("Texture2D", path)
+    except Exception:  # noqa: BLE001
+        return f"  {path}: NOT LOADED"
+    bits = []
+    for name in ("SizeX", "SizeY", "ResidentMips", "RequestedMips", "TextureFileCacheName",
+                 "NeverStream", "bHasBeenLoadedFromPersistentArchive", "LODBias", "FirstResourceMemMip"):
+        try:
+            bits.append(f"{name}={getattr(t, name)}")
+        except Exception:  # noqa: BLE001
+            pass
+    return f"  {path}: " + " ".join(bits)
+
+
+def _mat_lines(mat, depth: int = 0) -> list:
+    """A material and, for an instance, the textures it overrides and its whole parent chain.
+
+    The chain is what matters: a class mod draws through two runtime instances before it reaches the
+    definition's material, so a walk that stops early says "no textures" about an instance that was
+    never meant to carry any."""
+    pad = "  " + "  " * depth
+    if mat is None:
+        return [pad + "(no material)"]
+    out = [f"{pad}{mat.Class.Name} {mat._path_name()}"]
+    try:
+        for p in mat.TextureParameterValues:
+            v = p.ParameterValue
+            out.append(f"{pad}  {p.ParameterName} = {v._path_name() if v else 'None'}")
+    except Exception:  # noqa: BLE001
+        pass
+    # a runtime instance carries no textures of its own, but it can still turn the result black
+    # through a colour or scalar override (a multiply of zero), so those are worth a line each
+    try:
+        for p in mat.VectorParameterValues:
+            v = p.ParameterValue
+            out.append(f"{pad}  {p.ParameterName} = ({v.R:g}, {v.G:g}, {v.B:g}, {v.A:g})")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for p in mat.ScalarParameterValues:
+            out.append(f"{pad}  {p.ParameterName} = {p.ParameterValue:g}")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        parent = mat.Parent
+    except Exception:  # noqa: BLE001
+        return out
+    if parent is None:
+        out.append(f"{pad}  (no parent)")
+    elif depth >= 8:
+        out.append(f"{pad}  Parent = {parent._path_name()} (chain cut here)")
+    else:
+        out += _mat_lines(parent, depth + 1)
+    return out
+
+
+def _classmod_lines() -> list:
+    """Every class mod object in play, and the material its definition hands the renderer.
+
+    classmods.py gives each of Jack's definitions a runtime OverrideMaterial. If one of those ever
+    landed on a definition of Gaige's, her class mod would draw through a material built from Jack's
+    parameters, which is one of the few ways left for it to come out black."""
+    out = []
+    for com in unrealsdk.find_all("WillowClassMod"):
+        try:
+            d = com.DefinitionData.ItemDefinition
+        except Exception:  # noqa: BLE001
+            continue
+        if d is None:
+            continue
+        try:
+            mat = d.OverrideMaterial
+            out.append(f"  {d._path_name()}  OverrideMaterial={mat._path_name() if mat else 'None'}")
+        except Exception:  # noqa: BLE001
+            out.append(f"  {d._path_name()}  (no OverrideMaterial property)")
+    return out or ["  (no class mod objects)"]
+
+
+def _component_lines(comp) -> list:
+    """One mesh component: the mesh it draws and the material in every slot."""
+    out = []
+    try:
+        mesh = getattr(comp, "SkeletalMesh", None) or getattr(comp, "StaticMesh", None)
+    except Exception:  # noqa: BLE001
+        mesh = None
+    out.append(f"{comp._path_name()}  mesh={mesh._path_name() if mesh else 'None'}")
+    bits = []
+    for name in ("HiddenGame", "bAcceptsLights", "bAcceptsDynamicLights", "CastShadow", "Scale"):
+        try:
+            bits.append(f"{name}={getattr(comp, name)}")
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        le = comp.LightEnvironment
+        bits.append(f"LightEnvironment={le._path_name() if le else 'None'}")
+    except Exception:  # noqa: BLE001
+        pass
+    if bits:
+        out.append("  " + " ".join(bits))
+    try:
+        slots = list(comp.Materials)
+    except Exception:  # noqa: BLE001
+        slots = []
+    if not slots:
+        # an empty Materials array means the component draws the mesh's own defaults
+        try:
+            slots = list(mesh.Materials) if mesh else []
+            out.append("  (component overrides nothing; the mesh's own materials follow)")
+        except Exception:  # noqa: BLE001
+            slots = []
+    for i, mat in enumerate(slots):
+        out.append(f"  [{i}]")
+        out += _mat_lines(mat, 1)
+    if not slots:
+        out.append("  NO MATERIAL IN ANY SLOT")
+    return out
+
+
+def _mesh_components(pawn) -> list:
+    """Every mesh component on the pawn: the body, and whatever is attached to it (the class mod)."""
+    found, seen = [], set()
+    for comp in list(getattr(pawn, "AllComponents", None) or ()):
+        try:
+            if not (hasattr(comp, "SkeletalMesh") or hasattr(comp, "StaticMesh")):
+                continue
+            key = comp._path_name()
+        except Exception:  # noqa: BLE001
+            continue
+        if key not in seen:
+            seen.add(key)
+            found.append(comp)
+    try:
+        for comp in list(pawn.Mesh.AttachedComponents):
+            key = comp._path_name()
+            if key not in seen and (hasattr(comp, "SkeletalMesh") or hasattr(comp, "StaticMesh")):
+                seen.add(key)
+                found.append(comp)
+    except Exception:  # noqa: BLE001
+        pass
+    return found
+
+
+def _tex_command(line: str, cmd_len: int) -> None:
+    args = line[cmd_len:].split()
+    if args:
+        for path in args:
+            try:
+                obj = unrealsdk.find_object("Object", path)
+            except Exception:  # noqa: BLE001
+                unrealsdk.logging.info(f"  {path}: NOT LOADED")
+                continue
+            if "Texture" in obj.Class.Name:
+                unrealsdk.logging.info(_tex_line(path))
+            else:
+                for out in _mat_lines(obj):
+                    unrealsdk.logging.info(out)
+        return
+    unrealsdk.logging.info(f"{TAG} textures:")
+    for path in GAIGE_TEXTURES:
+        unrealsdk.logging.info(_tex_line(path))
+    unrealsdk.logging.info(f"{TAG} class mods in play:")
+    for out in _classmod_lines():
+        unrealsdk.logging.info(out)
+    unrealsdk.logging.info(f"{TAG} class-mod materials:")
+    for path in GAIGE_MATERIALS:
+        try:
+            mat = unrealsdk.find_object("MaterialInstanceConstant", path)
+        except Exception:  # noqa: BLE001
+            unrealsdk.logging.info(f"  {path}: NOT LOADED")
+            continue
+        for out in _mat_lines(mat):
+            unrealsdk.logging.info(out)
+    try:
+        pawn = unrealsdk.find_all("WillowPlayerController")[-1].Pawn
+    except Exception:  # noqa: BLE001
+        pawn = None
+    if pawn is None:
+        unrealsdk.logging.info(f"{TAG} no pawn; load a character to see its materials")
+        return
+    unrealsdk.logging.info(f"{TAG} {pawn._path_name()} mesh components:")
+    for comp in _mesh_components(pawn):
+        for out in _component_lines(comp):
+            unrealsdk.logging.info("  " + out)
+
+
+add_command("doppeltex", _tex_command)

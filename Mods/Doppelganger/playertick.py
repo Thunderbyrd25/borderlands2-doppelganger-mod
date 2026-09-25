@@ -34,6 +34,8 @@ def _guard(name: str, fn, *a) -> None:
 
 @hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
 def _on_player_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("playertick._on_player_tick")
+    diag.crumb("post tick: in")
     diag.frame()
     t = time.perf_counter()
     try:
@@ -57,11 +59,23 @@ def _on_player_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFun
     ours = characterslot.is_doppelganger_fast(obj, pawn)
     t = diag.section("playertick reads+identity", t)
     _guard("skills.player_tick", skills.player_tick, obj, dt, pawn, ours)
+    diag.crumb("post tick: skills done")
     t = diag.section("skills.tick", t)
     _guard("characterslot.mesh_tick", characterslot.mesh_tick, obj, pawn, ours)
+    diag.crumb("post tick: mesh done")
     t = diag.section("characterslot.mesh_tick", t)
     _guard("characterslot.wrist_tick", characterslot.wrist_tick, obj, pawn, ours)
+    # Runs for every character, not just Jack: the customization manager is shared, so his entries
+    # have to be taken back out of it when someone else is playing (see customs.prune_if_not_ours).
+    from . import customs
+    # NOTE 2026-09-24: gating this on `pawn is not None` - so we only prune while someone else is
+    # actually playing - stopped the cliff stand-in appearing, including for a brand new save that
+    # had just been verified working. Reverted pending an explanation; the class-select screen not
+    # letting Jack's head and skin be edited is the symptom that gating was meant to fix, and the
+    # two are evidently the same mechanism pulling in opposite directions.
+    _guard("customs.prune_if_not_ours", customs.prune_if_not_ours, ours)
     diag.section("characterslot.wrist_tick", t)
+    diag.crumb("post tick: out")
 
 
 ALL_HOOKS = (_on_player_tick,)

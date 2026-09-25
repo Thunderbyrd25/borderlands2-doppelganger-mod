@@ -29,13 +29,29 @@ import traceback
 
 import unrealsdk
 from . import diag
+from mods_base import hook
 from unrealsdk import construct_object
 from unrealsdk.commands import add_command
-from unrealsdk.unreal import UObject
+from unrealsdk.hooks import Type
+from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
 from .dlcbundle import TULIP_CONTENT_DIR as TULIP_CONTENT      # the packages' folder, derived from this file's location
 
 TAG = "[Doppelganger] customs:"
+# Borderlands 2 ships CustomizationUsage_ExtraPlayerA..P; Gaige is A, Krieg is B. Jack was on C
+# until 2026-09-24, when Nisha's custom_dlc_loader turned out to hardcode C as well
+# (sdk_mods/custom_dlc_loader/__init__.py:12382). Two characters on one usage means each one's heads
+# and skins are eligible for the other, and whichever of us registers last renames the shared usage
+# object: our log read "usage name 'Lawbringer' -> 'Doppelganger'" on every pass and hers wrote it
+# back. D through H are unclaimed in a Doppelganger + Nisha + Athena install. The slot is not
+# recorded in a save (unlocks key on ProfileEntryID), so moving it costs players nothing.
+#
+# PUT BACK TO C on 2026-09-24, and it must not move again until the packages move with it.
+# build_customs.py bakes ExtraPlayerC into the packages. Setting the class's EligibleUsage to D
+# while the definitions were still tagged C meant the default head and skin - which are applied
+# before _fix_usage() re-tags anything - failed the eligibility check: "Jack's Regular Attire"
+# unequipped itself on every load and the cliff stand-in had nothing to wear. Moving the slot is a
+# package change first and a constant change second, never the other way round.
 USAGE_CLASS = "CustomizationUsage_ExtraPlayerC"
 USAGE_NAME = "Doppelganger"          # CustomizationUsageName: the item card's "<Name> Head Customization"
 CLASS_DEF_PATH = "GD_Doppelganger_Package.Doppelganger"       # characterslot's runtime PlayerClassDefinition
@@ -72,6 +88,149 @@ def _manager():
     return None
 
 
+# WillowCustomizationManager.AllCustomizations is global and survives a character change, so
+# everything register() put in it during Jack's session is still there when the next character loads
+# from the main menu. The Quick Change filters that list by the player's EligibleUsage, which hides
+# Jack's ordinary heads from Gaige - but his DEFAULT head and skin live in GD_DefaultCustoms_*, and
+# Borderlands 2 treats those as always unlocked and lists them anyway. So Gaige was offered "Jack"
+# next to her own default, and only that one (user's screenshots, 2026-09-23).
+#
+# Ours come out of the list whenever the player is not Jack, and register() puts them back when he
+# is. Only definitions this mod added are touched.
+_pruned_for = None
+
+
+_hold_until = 0.0        # after a registration made FOR Jack, the list is his for this long
+_prune_checked_at = 0.0  # the list is scanned at most once a second from the tick
+
+
+def jack_previewed() -> str:
+    """Jack's preview pawn is being dressed (class select, cliff): the list is his for a while, and
+    if another character's preview pruned it, it is put back now. Cheap when nothing is pruned."""
+    global _hold_until
+    _hold_until = time.monotonic() + JACK_HOLD_SECONDS
+    if _pruned_for is True:
+        return register(for_jack=True)
+    return ""
+
+
+def prune_if_not_ours(is_ours: bool, force: bool = False) -> None:
+    """Take Jack's customizations out of the shared manager while someone else is playing.
+
+    Not within JACK_HOLD_SECONDS of register(for_jack=True): while a preview pawn is rebuilt the
+    tick's identity read comes back "not Jack" for a few frames, which pruned the list under the
+    class-select screen's own picker build and greyed Jack's head and skin out on the second click
+    (user, 2026-09-25)."""
+    global _pruned_for, _hold_until
+    if is_ours:
+        _pruned_for = None               # register() owns the list again
+        return
+    if force:
+        # another character's preview pawn is being dressed right now (characterslot's apply hook,
+        # name known): the class-select screen built Gaige's picker before the tick got to prune,
+        # so her first click listed Jack's head (user, 2026-09-25); the hold is for the tick only
+        _hold_until = 0.0
+        _pruned_for = None
+    if not _made or time.monotonic() < _hold_until:
+        return
+    # _pruned_for used to mean "done, skip": the engine re-adds Jack's defaults whenever it rebuilds
+    # the list (opening the class-select screen), so a flag set at boot let them sit there for
+    # Gaige's first picker (doppelcustom list at that screen: all four in AllCustomizations,
+    # 2026-09-25). The list itself is the truth; read it, at most once a second.
+    global _prune_checked_at
+    now = time.monotonic()
+    if not force and now < _prune_checked_at + 1.0:
+        return
+    _prune_checked_at = now
+    m = _manager()
+    if m is None:
+        return
+    try:
+        ours = set(_made.values()) | set(STRAY_DEFAULTS)
+        keep = [c for c in m.AllCustomizations
+                if c is None or c._path_name() not in ours]
+        removed = len(m.AllCustomizations) - len(keep)
+        _pruned_for = True
+        if removed:
+            m.AllCustomizations = keep
+            unrealsdk.logging.info(f"{TAG} {removed} of Jack's customizations taken out of the "
+                                   f"shared list for another character")
+    except Exception:  # noqa: BLE001
+        _pruned_for = True
+
+
+def fix_stray_usage() -> str:
+    """Any customization that loads one of OUR CD_Doppelganger_* packages must be Jack's usage,
+    wherever it happens to live.
+
+    The startup package is built from Gaige's, and it kept her GD_DefaultCustoms_*.Mechro group with
+    Jack's content dropped into it: Skin_Default reads "Jack's Regular Attire" with PackageName
+    CD_Doppelganger_Skin_Default and UsageFlags [ExtraPlayerA]. The registration table only knows the
+    .Doppel group it builds itself, so nothing ever looked at that one and Jack's entries were
+    offered in Gaige's Quick Change (user's screenshot, 2026-09-23). Keyed on PackageName rather than
+    path, so Gaige's own CD_Mechro_* defaults sitting in the same group are left exactly as they are.
+    """
+    fixed = []
+    try:
+        everything = list(unrealsdk.find_all("CustomizationDefinition"))
+    except Exception:  # noqa: BLE001
+        return "stray usage: could not enumerate"
+    for d in everything:
+        try:
+            if not str(d.PackageName).startswith("CD_Doppelganger_"):
+                continue
+            if d._path_name() in STRAY_DEFAULTS:
+                if _bury_stray(d):
+                    fixed.append(d._path_name() + " (buried)")
+                continue
+            if _fix_usage(d):
+                fixed.append(d._path_name())
+        except Exception:  # noqa: BLE001
+            continue
+    if not fixed:
+        return "stray usage: none"
+    return f"stray usage: {len(fixed)} re-tagged to {USAGE_CLASS} ({', '.join(x.split('.')[-1] for x in fixed[:4])})"
+
+
+DEAD_USAGE_CLASS = "CustomizationUsage_ExtraPlayerP"   # no character claims P; a definition tagged with it is listed for nobody
+
+
+def _bury_stray(d: UObject) -> int:
+    """The streaming file's root-level twin of a default gets a usage no character owns, so the
+    engine's own list rebuild (every station open) never lists it for anyone. Taking it out of
+    AllCustomizations was not enough: it came back within ten seconds (log, 2026-09-25 03:11)."""
+    try:
+        usage = unrealsdk.find_class(DEAD_USAGE_CLASS)
+        flags = list(d.UsageFlags)
+        if usage is None or (len(flags) == 1 and flags[0] is usage):
+            return 0
+        d.UsageFlags = [usage]
+        return 1
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _fix_usage(d: UObject) -> int:
+    """Put Jack's usage on one of his customizations. 1 if it had to be changed.
+
+    UsageFlags is what the customization station filters on, and nothing was ever setting it: the
+    definitions are clones of Gaige's and kept her CustomizationUsage_ExtraPlayerA, so Jack's
+    entries were offered to Gaige - a player saw his skin in her station (user, 2026-09-23). The
+    class definition's EligibleUsage was already ExtraPlayerC; this is the other half of the pair.
+    """
+    try:
+        usage = unrealsdk.find_class(USAGE_CLASS)
+        if usage is None:
+            return 0
+        flags = [u for u in d.UsageFlags]
+        if len(flags) == 1 and flags[0] is usage:
+            return 0
+        d.UsageFlags = [usage]
+        return 1
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def set_eligible_usage() -> str:
     d = _find("PlayerClassDefinition", CLASS_DEF_PATH)
     if d is None:
@@ -81,19 +240,35 @@ def set_eligible_usage() -> str:
     # the usage class's display name is what the item card prints ("<Name> Head Customization");
     # BL2 localises it per class in WillowGame.int, and an unused slot inherits "Universal". The
     # installer ships an overlay the way Krieg's DLC does; this covers a session where it did not load
+    # The display name lives on the usage class's ClassDefaultObject, which is global. Never take
+    # one another mod has already named: that is what fought Nisha over 'Lawbringer'. Only an
+    # unclaimed slot (Borderlands 2 leaves the spare ones as "Universal") or one already saying ours
+    # is written; anything else is left exactly as found and reported.
     name = ""
     try:
         cdo = usage.ClassDefaultObject
         name = str(cdo.CustomizationUsageName)
-        if name != USAGE_NAME:
+        if name == USAGE_NAME:
+            pass
+        elif name in ("", "None", "Universal"):
             cdo.CustomizationUsageName = USAGE_NAME
             name = f"{name!r} -> {USAGE_NAME!r}"
+        else:
+            name = f"{name!r}, left alone: another mod named this usage"
     except Exception:
         name = "unreadable"
     return f"EligibleUsage of {d.Name} -> [{USAGE_CLASS}] (usage name {name})"
 
 
 DEF_PACKAGE = "GD_AllCustoms_Doppelganger"
+# The streaming file also carries a second, identical pair of Jack's defaults at its ROOT
+# (GD_Doppelganger_Streaming.Head_Default / Skin_Default: same names, same CD_ packages). Both pairs
+# land in the customization manager's list, so Jack's station listed "Jack" twice, and this pair is
+# not in the registration table so prune_if_not_ours never took it out for another character: it is
+# the "Jack" head Gaige's station offered (her PRI requested exactly this object, 2026-09-25). They
+# are kept out of the list altogether; a save that recorded one still resolves it by path.
+STRAY_DEFAULTS = ("GD_Doppelganger_Streaming.Head_Default", "GD_Doppelganger_Streaming.Skin_Default")
+JACK_HOLD_SECONDS = 5.0    # see prune_if_not_ours
 DEFAULTS_PACKAGE = "GD_DefaultCustoms_Doppelganger"     # BL2's always-unlocked defaults all live in GD_DefaultCustoms_*
 DEF_GROUP = "Doppel"
 _table: list | None = None
@@ -230,11 +405,34 @@ def preload_default_packages() -> str:
     return f"preloaded {done}" if done else "defaults already resident"
 
 
-def register() -> str:
+def register(for_jack: bool = False) -> str:
     """Jack's usage on his class definition, the definitions package loaded and every definition of
     the table rooted and in the manager's list. Idempotent; called after the slot registration and
-    from the class mods' 10 s check."""
-    global _registered_count, ALLOW_APPLY
+    from the class mods' 10 s check.
+
+    `for_jack`: the caller knows this is Jack's own save being loaded (characterslot's
+    FinishSaveGameLoad hook). At the character-select cliff pc.Pawn is the PREVIOUS preview's pawn,
+    so after Gaige was previewed the guard below read "another character is in play" for Jack's own
+    preview and his pruned list was never put back: nothing else runs at the cliff to do it, and
+    the stand-in had no head or skin to wear (user, 2026-09-25)."""
+    global _registered_count, ALLOW_APPLY, _pruned_for
+    # Not while another character is in play. Everything below is global - the shared customization
+    # manager, the on-demand package names, and above all preload_default_packages(), which loads
+    # CD_Doppelganger_Head_Default_SF and so makes GD_DefaultCustoms_Doppelganger.Doppel.Head_Default
+    # resident. Borderlands 2 lists GD_DefaultCustoms_* entries as always-unlocked whatever their
+    # usage says, so simply having it loaded put "Jack" in Gaige's Quick Change - taking it back out
+    # of AllCustomizations afterwards did not help, because that is not where the screen finds it
+    # (user's screenshots, 2026-09-23). At the main menu there is no pawn and this still runs, which
+    # is what the character-select preview needs.
+    from mods_base import get_pc
+    pc = get_pc()
+    if for_jack:
+        global _hold_until
+        _pruned_for = None                       # the list is Jack's again
+        _hold_until = time.monotonic() + JACK_HOLD_SECONDS
+    elif pc is not None and pc.Pawn is not None and not _playing_jack():
+        prune_if_not_ours(False)
+        return "another character is in play; Jack's customizations left out"
     notes = [set_eligible_usage(), register_on_demand_names()]
     how = _load_defs_package()
     notes.append(f"definitions package {how}")
@@ -243,7 +441,7 @@ def register() -> str:
     if m is None:
         return "; ".join(notes) + "; no customization manager yet"
     present = _paths_in(m)
-    added = missing = 0
+    added = missing = wrong_usage = 0
     for row in _load_table():
         path = _def_path(row)
         d = _find("CustomizationDefinition", path)
@@ -255,6 +453,7 @@ def register() -> str:
                 d.ObjectFlags = int(d.ObjectFlags) | RF_ROOTSET
         except Exception:
             pass
+        wrong_usage += _fix_usage(d)
         _made[row["leaf"]] = path
         if path not in present:
             try:
@@ -263,10 +462,19 @@ def register() -> str:
             except Exception:
                 notes.append("append failed: " + traceback.format_exc().splitlines()[-1])
                 break
+    try:
+        strays = [c for c in m.AllCustomizations if c is not None and c._path_name() in STRAY_DEFAULTS]
+        if strays:
+            m.AllCustomizations = [c for c in m.AllCustomizations
+                                   if c is None or c._path_name() not in STRAY_DEFAULTS]
+            notes.append(f"{len(strays)} stray root default(s) taken out of the list")
+    except Exception:
+        notes.append("stray defaults: " + traceback.format_exc().splitlines()[-1][:100])
     _registered_count = len(_made)
     ALLOW_APPLY = bool(_made)
-    notes.append(f"{len(_load_table())} definitions ({added} added to the manager, {missing} missing)")
-    for step in (seed_default_profile, bind_unlocks, join_item_libraries, patch_slot_machine):
+    notes.append(f"{len(_load_table())} definitions ({added} added to the manager, {missing} missing"
+                 + (f", {wrong_usage} re-tagged to {USAGE_CLASS}" if wrong_usage else "") + ")")
+    for step in (fix_stray_usage, seed_default_profile, bind_unlocks, join_item_libraries, patch_slot_machine):
         try:
             notes.append(step())
         except Exception:
@@ -321,13 +529,22 @@ def _missing_defaults(save: UObject, head: UObject, skin: UObject) -> list:
         slots = save.AppliedCustomizations
     except Exception:  # noqa: BLE001
         return []
+    # A save whose customizations were written while Jack's definitions were not resident comes back
+    # with an EMPTY or short AppliedCustomizations, and slots[SKIN_SLOT] then raises "IndexError:
+    # TArray index out of range" - thrown from the one path that would have repaired it, so the
+    # character stays headless for good and the cliff stand-in renders nothing. Observed repeating
+    # once every ten seconds on 2026-09-24 while Jack was invisible in the main menu; re-picking the
+    # head by hand and saving was the only cure. Treat a missing slot as empty.
     out = []
     for slot, default in ((HEAD_SLOT, head), (SKIN_SLOT, skin)):
-        cur = slots[slot]
+        cur = slots[slot] if slot < len(slots) else None
         keep = False
         if cur is not None:
             try:
-                keep = cur._path_name() in ours or cur.Name == default.Name
+                path = cur._path_name()
+                # the streaming file's root-level twin of the default shares its leaf name, so the
+                # name test alone kept it; it is off the station's list now, so it counts as missing
+                keep = path not in STRAY_DEFAULTS and (path in ours or cur.Name == default.Name)
             except Exception:  # noqa: BLE001
                 keep = True                  # unreadable: never clobber what is there
         if not keep:
@@ -340,9 +557,42 @@ def _set_applied_defaults(save: UObject, need: list) -> None:
     AppliedCustomizations is a fixed array: the SDK reads it as a tuple and only takes a whole
     sequence back (writing one slot raised TypeError, 2026-09-17)."""
     slots = list(save.AppliedCustomizations)
+    if len(slots) <= max(HEAD_SLOT, SKIN_SLOT):
+        slots += [None] * (max(HEAD_SLOT, SKIN_SLOT) + 1 - len(slots))   # a damaged save is short
     for d in need:
         slots[HEAD_SLOT if d.Name.startswith("Head") else SKIN_SLOT] = d
     save.AppliedCustomizations = tuple(slots)
+
+
+def migrate_stray_defaults(save: UObject, pri: UObject | None = None) -> str:
+    """A save that recorded the streaming file's root-level twin of a default gets the real one
+    written into that slot, and requested through the PRI when there is one, so the station shows
+    it as equipped and the next save records the proper path (user, 2026-09-25: one "Jack" head
+    listed, none marked equipped)."""
+    if save is None:
+        return ""
+    head, skin = _default_defs()
+    if head is None or skin is None:
+        return ""
+    need = []
+    try:
+        slots = list(save.AppliedCustomizations)
+        for slot, default in ((HEAD_SLOT, head), (SKIN_SLOT, skin)):
+            cur = slots[slot] if slot < len(slots) else None
+            if cur is not None and cur._path_name() in STRAY_DEFAULTS:
+                need.append(default)
+    except Exception:  # noqa: BLE001
+        return "stray defaults: " + traceback.format_exc().splitlines()[-1][:100]
+    if not need:
+        return ""
+    _set_applied_defaults(save, need)
+    if pri is not None:
+        for d in need:
+            try:
+                pri.InitiateCustomizationRequest(NewCustomization=d)
+            except Exception:  # noqa: BLE001
+                pass
+    return f"stray twin in the save replaced by {'/'.join(d.Name for d in need)}"
 
 
 def seed_default_profile() -> str:
@@ -419,7 +669,17 @@ def _wanted_customizations(pri: UObject) -> tuple:
     those is a guess, and it used to be the only one consulted."""
     want, source = {}, {}
 
+    head_def, skin_def = _default_defs()
+
     def offer(d, why):
+        if d is None:
+            return
+        try:
+            if d._path_name() in STRAY_DEFAULTS:      # the root-level twin: use the real default
+                d = head_def if _kind(d) == "Head" else skin_def
+                why += " (stray twin replaced)"
+        except Exception:  # noqa: BLE001
+            pass
         if d is not None and _kind(d) not in want:
             want[_kind(d)] = d
             source[d.Name] = why
@@ -432,9 +692,8 @@ def _wanted_customizations(pri: UObject) -> tuple:
     from . import characterslot
     for _slot, d in characterslot.loaded_customizations():
         offer(d, "from the loaded save")
-    head, skin = _default_defs()
-    offer(head, "the default")
-    offer(skin, "the default")
+    offer(head_def, "the default")
+    offer(skin_def, "the default")
     return want, source
 
 
@@ -1111,6 +1370,52 @@ def probe_emissive(pc: UObject, values=None, masks=None) -> str:
     return chr(10).join(lines) if lines else "no head material found"
 
 
+
+def list_definitions() -> str:
+    """Every resident customization definition of ours: path, name, type, usage, and how many times
+    it sits in each live manager's lists. Written for the doubled "Jack" head entry (2026-09-25)."""
+    from collections import Counter
+    ours = []
+    for d in unrealsdk.find_all("CustomizationDefinition"):
+        try:
+            if d.Name.startswith("Default__"):
+                continue
+            path = d._path_name()
+            if "Doppelganger" not in path and not str(d.PackageName).startswith("CD_Doppelganger_"):
+                continue
+            ours.append(d)
+        except Exception:  # noqa: BLE001
+            continue
+    counts: Counter = Counter()
+    managers = 0
+    for mgr in unrealsdk.find_all("WillowCustomizationManager"):
+        managers += 1
+        for field in ("HeadCustomizations", "SkinCustomizations", "AllCustomizations", "Customizations"):
+            try:
+                for c in getattr(mgr, field):
+                    if c is not None:
+                        counts[(field, c._path_name())] += 1
+            except Exception:  # noqa: BLE001
+                continue
+    lines = [f"{len(ours)} definition(s) of ours resident; {managers} manager(s)"]
+    for d in sorted(ours, key=lambda x: x._path_name()):
+        path = d._path_name()
+        bits = []
+        for attr in ("CustomizationName", "CustomizationUsageName", "PackageName"):
+            try:
+                bits.append(f"{attr.replace('Customization', '')}={getattr(d, attr)!r}")
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            t = d.CustomizationType
+            bits.append(f"type={t._path_name().split('.')[-1] if t is not None else None}")
+        except Exception:  # noqa: BLE001
+            pass
+        seen = {f: n for (f, p2), n in counts.items() if p2 == path}
+        lines.append(f"  {path}  " + " ".join(bits) + (f"  in lists: {seen}" if seen else "  in lists: none"))
+    return chr(10).join(lines)
+
+
 def _command(line: str, cmd_len: int) -> None:
     global ALLOW_APPLY
     parts = line[cmd_len:].split()
@@ -1125,6 +1430,9 @@ def _command(line: str, cmd_len: int) -> None:
             out(f"{TAG} apply allowed={ALLOW_APPLY}")
         elif parts[0] == "usage":
             out(f"{TAG} {set_eligible_usage()}")
+        elif parts[0] == "list":
+            for l in list_definitions().splitlines():
+                out(f"{TAG} {l}")
         elif parts[0] == "register":
             out(f"{TAG} {register()}")
         elif parts[0] == "load":
@@ -1158,3 +1466,30 @@ def _command(line: str, cmd_len: int) -> None:
 
 
 add_command("doppelcustom", _command)
+
+
+# --- the Quick Change station ------------------------------------------------------------------
+#
+# Jack's default head kept appearing in Gaige's station however his definitions were tagged (user,
+# 2026-09-23, four screenshots). Tagging was never going to be enough: the station's list is built
+# by CustomizationGFxMovie.CacheCustomizations, which asks
+# CustomizationDefinition.GetAvailableAndUnauthorizedCustomizationsForPlayer - and that one is
+# native (110 bytes in WillowGame, parameter declarations and nothing else). Whatever it decides
+# about UsageFlags, EligibleUsage and the always-unlocked GD_DefaultCustoms_* groups it decides in
+# C++, so re-tagging the definitions and pruning WillowCustomizationManager.AllCustomizations both
+# left the head exactly where it was.
+#
+# CacheCustomizations is script, though, and it parks the answer on the movie in six arrays before
+# the screen reads them. Taking Jack's entries out there is the first point in the chain we can
+# actually reach.
+# The Quick Change station once had a POST hook on CustomizationGFxMovie:CacheCustomizations that
+# removed Jack's entries from the movie's cached arrays while another character was at the station.
+# It crashed the NEXT character load: Gaige at a station, save-quit, load Jack -> fatal in load,
+# every time, and never with the hook off (bisected 2026-09-25; the movie object is reused across
+# characters and the engine still held the arrays it had just been handed). It was also unnecessary:
+# with the hook off Jack's head still stays out of Gaige's list, the usage tag does that. Do not
+# put it back; if his entries ever show for another character again, gate the DEFINITIONS before
+# the cache is built (a PRE hook), never edit the cache after.
+ALL_HOOKS = ()
+
+

@@ -875,6 +875,7 @@ def _force_can_play_as(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    diag.hcrumb("characterslot._force_can_play_as")
     if _is_ours(obj):
         return Block, True
     return None
@@ -887,6 +888,7 @@ def _force_content_licensed(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    diag.hcrumb("characterslot._force_content_licensed")
     if _is_ours(obj):
         return Block, True
     return None
@@ -899,6 +901,7 @@ def _force_content_installed(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    diag.hcrumb("characterslot._force_content_installed")
     if _is_ours(obj):
         return Block, True
     return None
@@ -911,6 +914,7 @@ def _force_content_can_consume(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    diag.hcrumb("characterslot._force_content_can_consume")
     if _is_ours(obj):
         return Block, True
     return None
@@ -923,6 +927,7 @@ def _force_package_licensed(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    diag.hcrumb("characterslot._force_package_licensed")
     if _is_ours(args.DownloadablePackageDef):
         return Block, True
     return None
@@ -935,6 +940,7 @@ def _force_package_installed(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    diag.hcrumb("characterslot._force_package_installed")
     if _is_ours(args.DownloadablePackageDef):
         return Block, True
     return None
@@ -947,6 +953,7 @@ def _force_dlc_content_licensed(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    diag.hcrumb("characterslot._force_dlc_content_licensed")
     if _is_ours(args.DownloadableContentDef):
         return Block, True
     return None
@@ -959,6 +966,7 @@ def _force_dlc_content_installed(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    diag.hcrumb("characterslot._force_dlc_content_installed")
     if _is_ours(args.DownloadableContentDef):
         return Block, True
     return None
@@ -971,6 +979,7 @@ def _force_has_purchase_info(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    diag.hcrumb("characterslot._force_has_purchase_info")
     if _is_ours(args.DlcDef):
         return Block, True
     return None
@@ -989,6 +998,7 @@ def _force_default_save_game(
     ret: UObject,
     func: BoundFunction,
 ) -> tuple[type[Block], UObject] | None:
+    diag.hcrumb("characterslot._force_default_save_game")
     leaf = {_CHARACTER_NAME: _SAVE_GAME_NAME, _BOOST_CHARACTER_NAME: _BOOST_SAVE_GAME_NAME}.get(str(args.CharacterName))
     if leaf is not None:
         save_game = _safe_find_object("PlayerSaveGame", f"{_PACKAGE_NAME}.{leaf}")
@@ -1013,6 +1023,7 @@ def _force_licensed_to_save_game(
     ret: bool,
     func: BoundFunction,
 ) -> tuple[type[Block], bool] | None:
+    diag.hcrumb("characterslot._force_licensed_to_save_game")
     if (
         args.SaveGame is not None
         and args.SaveGame.PlayerClassDefinition is not None
@@ -1312,6 +1323,7 @@ def _block_customization_for_doppelganger(
     ret: None,
     func: BoundFunction,
 ) -> tuple[type[Block], None] | None:
+    diag.hcrumb("characterslot._block_customization_for_doppelganger")
     global _applies_logged, _loaded_customizations
     from . import customs
     pawn = obj.Pawn
@@ -1323,6 +1335,23 @@ def _block_customization_for_doppelganger(
     except Exception:  # noqa: BLE001
         pass
     ours = name in (_CHARACTER_NAME, _BOOST_CHARACTER_NAME)
+    if ours:
+        # the class-select screen dresses Jack's preview through this call, and a second click on
+        # him rebuilt the pawn while the tick's identity read said "not Jack" for a few frames,
+        # which pruned his list under the picker build and greyed head and skin out (2026-09-25)
+        try:
+            note = customs.jack_previewed()
+            if note:
+                diag.info(f"[Doppelganger] customs: Jack previewed: {note}")
+        except Exception:  # noqa: BLE001
+            pass
+    elif name is not None:
+        # a named other character is being dressed: take Jack's entries out before its picker is
+        # built, not on the next tick (a first click on Gaige in class select listed "Jack")
+        try:
+            customs.prune_if_not_ours(False, force=True)
+        except Exception:  # noqa: BLE001
+            pass
     blocked = ours and not customs.ALLOW_APPLY
     slots = _save_customizations(args.NewSaveGame) if args.NewSaveGame is not None else []
     if ours and slots:
@@ -1358,6 +1387,7 @@ def _log_customization_request(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    diag.hcrumb("characterslot._log_customization_request")
     """Every head and skin change, ours and the player's alike. Whatever runs last is what the next
     save records, so the order of these against the apply above is the whole question."""
     global _applies_logged
@@ -1382,6 +1412,7 @@ def _log_clear_customizations(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    diag.hcrumb("characterslot._log_clear_customizations")
     global _applies_logged
     if _applies_logged < 24:
         _applies_logged += 1
@@ -1479,6 +1510,7 @@ def _clear_unloaded_dlc_flag(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    diag.hcrumb("characterslot._clear_unloaded_dlc_flag")
     try:
         register_doppelganger_slot()
     except Exception as e:  # noqa: BLE001
@@ -1531,6 +1563,7 @@ def _fix_unloaded_dlc_load_result(
     ret: object,
     func: BoundFunction,
 ) -> tuple[type[Block], object] | None:
+    diag.hcrumb("characterslot._fix_unloaded_dlc_load_result")
     _ensure_cooldown_pool()
     try:
         save_game = args.SaveGame
@@ -1541,6 +1574,13 @@ def _fix_unloaded_dlc_load_result(
             and class_def.Outer is not None
             and class_def.Outer.Name == _PACKAGE_NAME
         )
+        if is_ours:
+            from . import customs
+            diag.info("[Doppelganger] customs: Jack save load: " + customs.register(for_jack=True))
+            note = customs.migrate_stray_defaults(save_game, obj.PlayerReplicationInfo)
+            if note:
+                diag.info(f"[Doppelganger] customs: Jack save load: {note}")
+            classmods.ensure_materials("Jack save load")   # before the stand-in that shows his class mod
         if is_ours and int(args.LoadResult) == 4:  # LGR_UnloadedDLCFailure
             args.LoadResult = 1  # LGR_Success
             args.bShouldRefreshStandIn = True
@@ -1564,6 +1604,7 @@ def _reregister_before_roster_read(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    diag.hcrumb("characterslot._reregister_before_roster_read")
     register_doppelganger_slot()
 
 
@@ -1583,6 +1624,7 @@ def _reregister_on_level_start(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    diag.hcrumb("characterslot._reregister_on_level_start")
     _ensure_cooldown_pool()
     fix_fire_recoil_action()      # cheap once it has been done; the shared hold is everyone's
     register_doppelganger_slot()
@@ -1599,6 +1641,7 @@ def _reregister_before_character_select_switch(
     ret: None,
     func: BoundFunction,
 ) -> None:
+    diag.hcrumb("characterslot._reregister_before_character_select_switch")
     _ensure_cooldown_pool()
     register_doppelganger_slot()
 
@@ -1839,6 +1882,7 @@ def _dress_standin(standin: UObject, why: str) -> None:
 
 @hook("WillowGame.PlayerStandIn:PostInitBodyComposition", Type.POST)
 def _on_standin_body_built(obj: UObject, args: WrappedStruct, ret: object, func: BoundFunction) -> None:
+    diag.hcrumb("characterslot._on_standin_body_built")
     try:
         if _standin_is_jack(obj):
             from . import customs
@@ -1850,6 +1894,7 @@ def _on_standin_body_built(obj: UObject, args: WrappedStruct, ret: object, func:
 
 @hook("WillowGame.PlayerStandIn:Destroyed", Type.PRE)
 def _on_standin_destroyed(obj: UObject, args: WrappedStruct, ret: object, func: BoundFunction) -> None:
+    diag.hcrumb("characterslot._on_standin_destroyed")
     _standin_wrist_components.pop(obj.Name, None)
     from . import customs
     customs.forget_standin(obj.Name)
@@ -1996,6 +2041,7 @@ def _menu_props_state(pc: UObject, menu_open: bool) -> str:
 
 @hook("WillowGame.StatusMenuExGFxMovie:Start", Type.POST)
 def _on_status_menu_start(obj: UObject, args: WrappedStruct, ret: object, func: BoundFunction) -> None:
+    diag.hcrumb("characterslot._on_status_menu_start")
     global _status_menu_open
     _status_menu_open = True
     try:
@@ -2019,6 +2065,7 @@ def _on_status_menu_start(obj: UObject, args: WrappedStruct, ret: object, func: 
 
 @hook("WillowGame.StatusMenuExGFxMovie:OnClose", Type.PRE)
 def _on_status_menu_close(obj: UObject, args: WrappedStruct, ret: object, func: BoundFunction) -> None:
+    diag.hcrumb("characterslot._on_status_menu_close")
     global _status_menu_open
     _status_menu_open = False
     try:
@@ -2295,16 +2342,19 @@ def _early_register(where: str) -> None:
 
 @hook("WillowGame.WillowGFxMenuHelperSaveGame:Init", Type.PRE)
 def _register_on_save_helper_init(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("characterslot._register_on_save_helper_init")
     _early_register("WillowGFxMenuHelperSaveGame:Init")
 
 
 @hook("WillowGame.WillowGFxMenuHelperSaveGame:BeginGetSaveList", Type.PRE)
 def _register_on_save_list(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("characterslot._register_on_save_list")
     _early_register("WillowGFxMenuHelperSaveGame:BeginGetSaveList")
 
 
 @hook("WillowGame.WillowGFxMovie:Start", Type.PRE)
 def _register_on_frontend_start(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("characterslot._register_on_frontend_start")
     try:
         cls = str(obj.Class.Name)
     except Exception:

@@ -262,7 +262,20 @@ def refresh(reason: str, load: bool = False) -> str:
 
 
 def release(reason: str) -> None:
-    """Drop every reference (another character is being played): GC may purge the content."""
+    """Deliberately nothing, since 2026-09-25. Kept so the callers and the console keep working.
+
+    It used to drop every reference while another character was played so GC could purge our
+    content. That purge is the Gaige -> save-quit -> Jack "crash in load" (fatal, execute of
+    unmapped 0x006C0049, exe-only stack, four dumps): the class-mod definitions and balances sit
+    in Borderlands 2's asset libraries and the equipped-item paths by POINTER once resolved, the
+    purge freed them, the tick's dialog binder reloaded the package mid-session at new addresses
+    (log: "BodyClass_Mechromancer: not found directly, fallback load_package" during Gaige's Quick
+    Change), and Jack's next equip called through the old ones (crumbs: skills._on_equipped x2,
+    then the fault). Timing-dependent - it needs a GC between the release and the reload - which is
+    why single-run bisects pointed at three wrong causes first. ~50 MB stays resident for every
+    character; that is the price of handing cooked objects to native tables."""
+    _log(f"release skipped ({reason}): our content stays rooted for the whole session")
+    return
     global _rooted_count
     if _rooted_count == 0:
         return

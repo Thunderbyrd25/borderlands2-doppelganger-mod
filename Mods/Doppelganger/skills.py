@@ -25,6 +25,8 @@ Console: `doppelskill grade <leaf>` | `attr <path>` | `set <path> <value>` |
 `fire <leaf> <event>` | `active` | `gear`.
 """
 import math
+import json
+import os
 import random
 import time
 import traceback
@@ -696,6 +698,12 @@ def reset_session() -> None:
     _merger_socket_backup.clear()
     _tracked_projectiles.clear()
     _merger_hit_dist.clear()
+    _amp_pending.clear()               # paths from a world that has gone; nothing to pay them out of
+    _amp_base.clear()
+    _amp_boosted.clear()
+    global _slag_fixed
+    _slag_fixed = False                  # the package is reloaded per map with its cooked value back
+    _amp_watch.clear()
     reset_commitment_loop()
     _screen_queue.clear()
     forget_action_skill_keys()
@@ -900,6 +908,7 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
     for our hand-spawned pawns).
     """
     global _clone_slot
+    diag.crumb("on_clone_spawned: in")
     pc = _pc()
     if pc is None:
         return
@@ -913,10 +922,14 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
             _log_once(f"instdata:{name}:{label}", f"instance data {name} -> clone on the {label} (returned {r})")
         except Exception:
             _log_once(f"instdata:fail:{label}", f"SetInstanceData({name}) on the {label} failed: " + traceback.format_exc().splitlines()[-1])
+    diag.crumb("on_clone_spawned: instance data done")
     if grade("YouHaveMyShield", pc) > 0:
+        diag.crumb("on_clone_spawned: share_shield in")
         share_shield(pc, pawn)
+        diag.crumb("on_clone_spawned: share_shield out")
     else:
         _fill_bonus_shield(pawn)
+    diag.crumb("on_clone_spawned: shield done")
     if badass:
         arm_badass(pawn)
         try:                                     # TPS: the badass spawn branches trigger the Promote lines on Jack himself
@@ -933,8 +946,10 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
     bolster = BOLSTER_HEALTH_PER_GRADE * _bolster_grade_at_start
     if bolster > 0:
         set_attr("GD_Quince_JackClone.Misc.Att_Bolster_TotalHealthBonus", pawn, bolster)
+    diag.crumb("on_clone_spawned: bolster done")
     if grade("Collaborate", pc) > 0:          # the same route for Collaborate's share, from the first frame
         push_collaborate_to_clones("clone spawned", force=True)
+    diag.crumb("on_clone_spawned: out")
 
 
 # TPS: the badass clone's AI tree (AIDef_DigiJack_BaseAndBadass, priority node children
@@ -1104,6 +1119,7 @@ def _fx_dump(ps_leaf: str) -> str:
 
 @hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_badass_blast_pre")
 def _on_badass_blast_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_badass_blast_pre")
     try:
         outer = obj.Outer._path_name()
         if "BadassBlast" not in outer and "BadassShot" not in outer:
@@ -1120,6 +1136,7 @@ def _on_badass_blast_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunc
 
 @hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.POST, hook_identifier="doppel_badass_blast")
 def _on_badass_blast(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_badass_blast")
     global _badass_probe
     try:
         outer = obj.Outer._path_name()
@@ -1152,7 +1169,9 @@ def share_shield(pc: UObject, pawn: UObject) -> None:
         for item in list(player.EquippedItems):
             if item is None or "Shield" not in str(item.Class.Name):
                 continue
+            diag.crumb("share_shield: CreateClone in")
             copy = item.CreateClone()
+            diag.crumb("share_shield: CreateClone out")
             if copy is None:
                 _log_once("shield:none", "You Have My Shield: CreateClone returned None")
                 return
@@ -1160,12 +1179,808 @@ def share_shield(pc: UObject, pawn: UObject) -> None:
                 copy.bDropOnDeath = False
             except Exception:
                 pass
+            diag.crumb("share_shield: GiveTo in")
             copy.GiveTo(Other=pawn, bReady=True, bPlayPickupSound=False)
+            diag.crumb("share_shield: GiveTo out")
             _log_once("shield:ok", f"You Have My Shield: {item.Class.Name} copied to a clone; clone shield now {pawn.GetMaxShieldStrength():.0f}")
             return
         _log_once("shield:noitem", "You Have My Shield: no shield equipped")
     except Exception:
         _log_once("shield:fail", "You Have My Shield failed: " + traceback.format_exc().splitlines()[-1])
+
+
+# You Have My Shield hands the clone a copy of the item, which is how BL2 shares a shield with
+# Deathtrap, so a nova, spike or amp should fire from the clone the same way it does from Gaige's:
+# those behaviours live on the shield's own parts and are driven by the holder's shield events, not
+# by anything the player's pawn does. What is worth checking is whether our hand-spawned pawns end
+# up carrying the item the way a population-spawned Deathtrap does - the capacity actually applied,
+# and the parts that carry the behaviour actually present (user, 2026-09-23). `doppelskill shield`
+# prints both for the player and every clone that is out.
+# --- Winning: the kill-skill shield restore -------------------------------------------------------
+# Killing an enemy should hand back a slice of the shield. The graph is a faithful port (diffed
+# against TPS on 2026-09-23: the behaviour graph, the restore calc and the per-level attribute are
+# all identical, and the ShieldMaxValue_Player repoint from 2026-09-13 is in place and resolves).
+# The restore is Init_Winning_ShieldRestore_Calc = Att_Winning_ShieldRestorePerLevel x
+# SkillGradeModifiers.Winning, so a zero in either term is a restore of nothing, which is what the
+# user sees. These are the live terms.
+WINNING_TERMS = (
+    ("grade attribute", "Quince_Doppel_GreaterGood.SkillGradeModifiers.Winning"),
+    ("restore per level", "Quince_Doppel_GreaterGood.Misc.Att_Winning_ShieldRestorePerLevel"),
+    ("shield current", "D_Attributes.ShieldResourcePool.ShieldCurrentValue"),
+    ("shield max", "D_Attributes.ShieldResourcePool.ShieldMaxValue"),
+)
+
+
+# --- Winning: the restore on a refreshed kill skill ------------------------------------------------
+# Winning's shield restore lives on its behaviour graph's OnActivated event, so it only runs when
+# the skill turns on. Kill something while it is already running and the kill only refreshes the
+# duration - OnActivated does not fire again and no shield comes back (user, 2026-09-23). Its own
+# numbers confirm the arithmetic: `doppelskill winning` read the grade attribute as 0.0 with the
+# skill down and 5.0 with it up, and the restore is ShieldMaxValue x per-level x grade.
+#
+# So the refresh case is done here, and only the refresh case: at PRE the skill has not been turned
+# on for this kill yet, so a grade attribute above zero means it was already running and the graph
+# will not do it. A fresh activation is left alone and restores itself as it always did.
+WINNING_SKILL = "Quince_Doppel_GreaterGood.Skills.Winning"
+WINNING_GRADE_ATTR = "Quince_Doppel_GreaterGood.SkillGradeModifiers.Winning"
+WINNING_PER_LEVEL = "Quince_Doppel_GreaterGood.Misc.Att_Winning_ShieldRestorePerLevel"
+SHIELD_CURRENT_ATTR = "D_Attributes.ShieldResourcePool.ShieldCurrentValue"
+_winning_pending = 0.0
+_winning_logged = 0
+_winning_paid = 0
+
+
+# Not SkillDefinition:OnKilledEnemy - that never fires for Jack's skills at all (the mod's own
+# probe on it logged nothing in a whole session, 2026-09-23). The enemy's own death does.
+@hook("WillowGame.WillowAIPawn:Died", Type.PRE, hook_identifier="doppel_winning_refresh")
+def _on_winning_kill(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    global _winning_pending, _winning_logged
+    diag.hcrumb("skills._on_winning_kill")
+    try:
+        pc = _pc()
+        if pc is None or not _ours(pc):
+            return
+        killer = args.Killer
+        if killer is None or killer is not pc:          # the player's own kill, not a clone's
+            kp = getattr(killer, "Pawn", None) if killer is not None else None
+            if kp is None or pc.Pawn is None or kp._path_name() != pc.Pawn._path_name():
+                return
+        pawn = pc.Pawn
+        if pawn is None:
+            return
+        g = attr_value(WINNING_GRADE_ATTR, pawn) or 0.0
+        if g <= 0.0:
+            return                       # not running yet: its own OnActivated will do the restore
+        per = attr_value(WINNING_PER_LEVEL, pawn) or 0.0
+        mx = float(pawn.GetMaxShieldStrength())
+        add = mx * per * g
+        if add <= 0.0:
+            return
+        # Queued, not applied here: putting shield on from inside a kill callback would fire the
+        # shield's own events inside the engine's event, which is the shape of the 2026-09-23 hang.
+        _winning_pending += add
+        if _winning_logged < 5:
+            _winning_logged += 1
+            unrealsdk.logging.info(f"{TAG} Winning: kill with the skill already up, "
+                                   f"restoring {add:.0f} shield ({per:.0%} x grade {g:.0f} of {mx:.0f})")
+    except Exception:  # noqa: BLE001
+        _log_once("winning:kill", "Winning refresh restore failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def winning_tick() -> None:
+    """Pay the queued Winning restore, from the tick rather than from inside the kill event."""
+    global _winning_pending
+    if _winning_pending <= 0.0:
+        return
+    add, _winning_pending = _winning_pending, 0.0
+    pc = _pc()
+    pawn = pc.Pawn if pc is not None else None
+    if pawn is None:
+        return
+    try:
+        global _winning_paid
+        mx = float(pawn.GetMaxShieldStrength())
+        cur = float(pawn.GetShieldStrength())
+        if cur >= mx:
+            if _winning_paid < 5:
+                _winning_paid += 1
+                unrealsdk.logging.info(f"{TAG} Winning: shield already full ({cur:.0f}/{mx:.0f}), "
+                                       f"nothing restored - any recharge pause here is not ours")
+            return
+        want = min(mx, cur + add)
+        # Through the pool attribute, which is what Winning's own graph writes (its SimpleMath adds
+        # to ShieldCurrentValue). SetShieldStrength cuts an in-progress recharge short, which the
+        # engine's own restore does not do (user, 2026-09-23).
+        via = "ShieldCurrentValue" if set_attr(SHIELD_CURRENT_ATTR, pawn, want) else "SetShieldStrength"
+        if via != "ShieldCurrentValue":
+            pawn.SetShieldStrength(ShieldValue=want)
+        if _winning_paid < 5:
+            _winning_paid += 1
+            unrealsdk.logging.info(f"{TAG} Winning: restore written through {via} "
+                                   f"({cur:.0f} -> {want:.0f} of {mx:.0f})")
+    except Exception:  # noqa: BLE001
+        _log_once("winning:pay", "Winning restore failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def winning_report(pc: UObject) -> list:
+    lines = [f"Winning: tree grade {grade('Winning', pc)}"]
+    pawn = pc.Pawn if pc is not None else None
+    if pawn is None:
+        return lines + ["  no pawn"]
+    vals = {}
+    for label, path in WINNING_TERMS:
+        v = attr_value(path, pawn)
+        vals[label] = v
+        lines.append(f"  {label}: {v}")
+    g, per = vals.get("grade attribute"), vals.get("restore per level")
+    if g is not None and per is not None:
+        lines.append(f"  -> restore would be {per} x {g} = {per * g:.1f} shield per kill"
+                     f"{' (nothing, because a term is zero)' if per * g == 0 else ''}")
+    return lines
+
+
+# --- Sponsored By: which branch a gun actually takes ----------------------------------------------
+# The Maliwan bonus deals a second helping of the gun's own element: the skill's DamagedEnemy event
+# runs Behavior_Conditional_19, whose four conditions read D_Attributes.WeaponDamageType
+# .WeaponDamage_Is_<element> and fire CE_DoDamage_<element>, and each of those ends in a
+# Behavior_CauseDamage carrying that element's impact damage type.
+#
+# The port of that graph is complete for Borderlands 2: TPS's ice condition (WeaponDamage_Is_Ice)
+# is already WeaponDamage_Is_Amp here and its CauseDamage already carries GD_Amp.DamageType
+# .DmgType_Amp_Impact, which is slag - "Amp" is what Borderlands 2 calls slag throughout, and its
+# resolver matches DmgType_Amp_Impact, the type slag guns really use. So nothing in the data
+# explains slag doing nothing (user, 2026-09-23), and this prints the live numbers instead: which
+# element attribute the equipped gun actually raises, and whether the Maliwan flag is up.
+ELEMENT_ATTRS = ("Incendiary", "Shock", "Corrosive", "Amp", "Explosive")
+MALIWAN_ON = "Quince_Doppel_FreeEnterprise.Misc.Att_SponsoredBy_MaliwanOn"
+
+
+# --- Sponsored By: the slag element condition ------------------------------------------------------
+# Sponsored By's element conditional has one AttributeExpressionEvaluator per element. The slag one
+# reads D_Attributes.WeaponDamageType.WeaponDamage_Is_Amp through an import whose ClassPackage says
+# WillowGame, but AttributeDefinition lives in Engine - so UE3 cannot resolve the import's class and
+# the reference comes back None. The condition can then never be true and every slag shot falls
+# through to the Normal branch, which is exactly what the game did while the other four elements
+# worked (found 2026-09-23 with upk_check_imports.py, after the package looked byte-perfect).
+#
+# Fixed here rather than in the package: the 4-byte edit to the import table is undone by the
+# in-game asset build, which rebuilds that file from its delta. Repointing the live object costs
+# nothing and survives the rebuild.
+SLAG_ATTR = "D_Attributes.WeaponDamageType.WeaponDamage_Is_Amp"
+# _path_name writes subobjects as Outer:Sub.Sub, which is the form find_object wants.
+SPONSORED_ELEMENT_COND = ("Quince_Doppel_FreeEnterprise.Skills.SponsoredBy"
+                          ":BehaviorProviderDefinition_0.Behavior_Conditional_19")
+_slag_fixed = False
+
+
+def fix_sponsored_slag() -> str:
+    """Give the slag condition back its attribute. Once per session; no-op when it is already set."""
+    global _slag_fixed
+    if _slag_fixed:
+        return ""
+    try:
+        cond = unrealsdk.find_object("Behavior_Conditional", SPONSORED_ELEMENT_COND)
+    except Exception:  # noqa: BLE001
+        cond = None
+    if cond is None:
+        return ""                        # the skill's package is not resident yet
+    slag = _attr(SLAG_ATTR)
+    if slag is None:
+        return ""
+    _slag_fixed = True
+    try:
+        fixed = []
+        conditions = [c for c in cond.Conditions]      # a new list: the property refuses its own
+        for i, c in enumerate(conditions):
+            ev = getattr(c, "Condition", None)
+            if ev is None:
+                continue
+            expr = ev.Expression
+            if expr.AttributeOperand1 is not None:
+                continue
+            expr.AttributeOperand1 = slag
+            ev.Expression = expr
+            fixed.append(int(c.ConditionId))
+        if not fixed:
+            return "Sponsored By: every element condition already had its attribute"
+        return (f"Sponsored By: gave condition(s) {fixed} back WeaponDamage_Is_Amp "
+                f"(the import's ClassPackage names the wrong package, so it loaded as None)")
+    except Exception:  # noqa: BLE001
+        return "Sponsored By: slag condition fix failed: " + traceback.format_exc().splitlines()[-1]
+
+
+# --- Sponsored By: raising its DamagedEnemy event ourselves ----------------------------------------
+# The skill's manufacturer bonus is driven by a DamagedEnemy damage event on the SkillDefinition;
+# its graph then picks the element (Behavior_Conditional_19 reading WeaponDamage_Is_<element>) and
+# runs the matching Behavior_CauseDamage. Every part of that is correct in the package - with a slag
+# gun in hand WeaponDamage_Is_Amp measured 1.0, and the slag branch has the same damage inputs as
+# the shock branch. It simply never runs: a whole session of probes caught the conditional 0 times
+# and the five CauseDamage nodes 0 times (2026-09-23). Borderlands 2 is not raising the event for an
+# imported skill, the same way SkillDefinition:OnKilledEnemy never fires for Jack's skills either.
+#
+# So it is raised here, through the same BehaviorKernel route the mod already uses for TPS's Oz*
+# events, with the enemy handed over as the event's output so the damage lands on it.
+SPONSORED_DAMAGE_SOURCES = ("Bullet", "Rocket")     # the event's own constraints
+_sponsored_raised = 0
+_sponsored_guard = False
+
+
+# Sponsored By's manufacturer bonus works for every element except slag (user, 2026-09-23), which
+# rules out the whole graph being dead and rules out my reading that the bonus is the parent's
+# Behavior_CauseDamage chain - those probes caught nothing while the skill was demonstrably working.
+# The Maliwan boost's own graph is four Behavior_AttemptStatusEffect nodes (Amp/slag, Corrosive,
+# Incendiary, Shock) behind an IntSwitchRange, so the status-effect route is the one to watch.
+_remote_probe = 0
+
+
+@hook("WillowGame.Behavior_RemoteCustomEvent:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_remote_probe")
+def _on_remote_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """Which CE_DoDamage_<element> the conditional raises. CE_DoDamage_Cryo is the slag branch here
+    (TPS's ice slot, repointed); if it is never raised, the conditional is not choosing pin 4 and
+    the fault is upstream of the damage node."""
+    global _remote_probe
+    if _remote_probe >= 16:
+        return
+    try:
+        if "Quince_Doppel" not in obj._path_name():
+            return
+        _remote_probe += 1
+        unrealsdk.logging.info(f"{TAG} custom event: {obj.CustomEventName} raised by {obj._path_name()}")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_status_probe = 0
+
+
+@hook("WillowGame.Behavior_AttemptStatusEffect:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_status_probe")
+def _on_attempt_status(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    global _status_probe
+    if _status_probe >= 16:
+        return
+    try:
+        outer = obj.Outer._path_name()
+        if "Quince_Doppel" not in outer:
+            return
+        _status_probe += 1
+        se = obj.StatusEffect
+        unrealsdk.logging.info(f"{TAG} status effect: {outer.split('.')[-2]}.{obj.Name} -> "
+                               f"{se.Name if se is not None else 'none'} on "
+                               f"{args.ContextObject.Name if args.ContextObject is not None else '?'}")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _sponsored_damaged_enemy(pc: UObject, enemy: UObject) -> None:
+    global _sponsored_raised, _sponsored_guard
+    if _sponsored_guard or enemy is None or pc is None:
+        return
+    if grade("SponsoredBy", pc) <= 0:
+        return
+    _sponsored_guard = True              # the bonus damage re-enters this path; do not stack
+    try:
+        if fire("SponsoredBy", "DamagedEnemy", pc=pc, params=event_params(pc, enemy)):
+            if _sponsored_raised < 6:
+                _sponsored_raised += 1
+                unrealsdk.logging.info(f"{TAG} Sponsored By: raised DamagedEnemy on {enemy.Name}")
+    except Exception:  # noqa: BLE001
+        _log_once("sponsored:fire", "Sponsored By raise failed: " + traceback.format_exc().splitlines()[-1])
+    finally:
+        _sponsored_guard = False
+
+
+def sponsored_report(pc: UObject) -> list:
+    lines = [f"Sponsored By: grade {grade('SponsoredBy', pc)}"]
+    pawn = pc.Pawn if pc is not None else None
+    if pawn is None:
+        return lines + ["  no pawn"]
+    on = attr_value(MALIWAN_ON, pawn)
+    lines.append(f"  Maliwan bonus flag: {on} (1 means the Maliwan branch is live)")
+    w = None
+    try:
+        w = pawn.Weapon
+        if w is None:
+            lines.append("  no weapon held")
+        else:
+            dd = w.DefinitionData
+            man = getattr(dd, "ManufacturerDefinition", None)
+            el = getattr(dd, "ElementalPartData", None)
+            lines.append(f"  weapon {w.Name}: manufacturer {man.Name if man is not None else '?'}, "
+                         f"elemental part {el.Name if el is not None else 'none (non-elemental)'}")
+    except Exception:  # noqa: BLE001
+        lines.append("  weapon unreadable: " + traceback.format_exc().splitlines()[-1])
+    # Read on the pawn and on the weapon: the skill's evaluators use the skill's own context, and
+    # which of the two these resolve against is exactly what is in question.
+    hits = 0
+    for leaf in ELEMENT_ATTRS:
+        path = "D_Attributes.WeaponDamageType.WeaponDamage_Is_" + leaf
+        on_pawn = attr_value(path, pawn)
+        on_weap = attr_value(path, w) if w is not None else None
+        if (on_pawn or 0) >= 1 or (on_weap or 0) >= 1:
+            hits += 1
+            mark = "  <- this is the branch that should fire"
+        else:
+            mark = ""
+        lines.append(f"  WeaponDamage_Is_{leaf}: pawn {on_pawn}, weapon {on_weap}{mark}")
+    if hits == 0:
+        lines.append("  NOTE: no element is raised at all, which is correct for a non-elemental gun. "
+                     "Hold the SLAG gun you want tested when running this - Amp is slag in BL2.")
+    return lines
+
+
+# --- amp shields on the clones -------------------------------------------------------------------
+# An amp shield is BL2's "impact" shield, and GD_Shields.Skills.Impact_Shield_Skill is all weapon:
+# it post-adds D_Attributes.Shield.ImpactShield_DamageBonus to D_Attributes.Weapon.WeaponDamage and
+# sets EnableWeaponFireSkillEvent, which is what spends the charge. A Digi-Jack has no WillowWeapon
+# at all - it fires wrist lasers from anim notifies - so a clone handed a copy of the Bee or any
+# other amp shield simply did nothing with it (user, 2026-09-23), while novas and spikes worked,
+# because those hang off shield events the clone does get.
+#
+# The shot is amped here instead, where a clone's damage lands: spend the shield's own consumption
+# out of the clone's charge and add the shield's own bonus. That reads the way it does for the
+# player - amped while there is charge to pay for it, ordinary once the shield is down - without
+# inventing numbers, since both come off the equipped shield through the clone.
+AMP_ENABLED = True          # `doppelskill amp on|off`: takes the clone amp out of the damage path entirely
+# How the bonus reaches the engine, settled by measurement on 2026-09-23:
+#
+#   WillowAIPawn.TakeDamage's Damage is a by-value parameter, so writing it in a hook does nothing
+#   and the documented way round that is Block + call the function again. That re-enters the native
+#   damage pipeline from inside itself - TakeDamage even carries the Pipeline object that call owns
+#   - and it hung the game every time (breadcrumbs ended inside this hook three runs running; with
+#   the re-invoke switched off the hang stopped and the bonus stopped landing, which named it).
+#
+#   WillowPawn.AdjustDamage is the engine's own "adjust the damage about to be applied" step and
+#   its InDamage parameter is an OUT parameter (property flags 0x180 = Parm|Out), so a value
+#   written there is passed back to the caller by the engine itself. No Block, no second call, no
+#   re-entry. WillowAIPawn does not override it, so enemies come through WillowPawn's.
+AMP_BONUS_ATTR = "D_Attributes.Shield.ImpactShield_DamageBonus"
+AMP_DRAIN_ATTR = "D_Attributes.Shield.ImpactShield_ConsumptionOnEmpower"
+_amp_seen = False
+# Shield to spend, per clone path, applied from the tick. The drain is NOT written inside the
+# damage hook: SetShieldStrength there fires the shield's own events, and on a nova that damages
+# enemies, which re-enters TakeDamage, which drains again. The guard below was set one line too
+# late to stop it and the game hung (Application Hang, 2026-09-23, while testing amp shields; no
+# amp line ever reached the log because the freeze began before it). Queue it, drain it from the
+# tick - the same rule as the clone cleanup queue.
+_amp_pending: dict = {}
+
+
+_amp_probe = 0
+
+
+def amp_numbers(holder) -> tuple:
+    """(bonus damage per shot, shield spent per shot) for this clone's shield; (0, 0) if not an amp.
+
+    Read off the player first, then the clone. Impact_Shield_Skill is what raises
+    ImpactShield_DamageBonus, and a shield grants its skills to the character wearing it; a clone
+    handed the item with GiveTo never gets that skill run, so the attribute reads 0 on the clone
+    however good its shield is - which is why the first build of this logged nothing at all and
+    amped nothing (2026-09-23). You Have My Shield gives the clone a copy of the player's shield,
+    so the player's resolved numbers are that same shield's numbers."""
+    global _amp_probe
+    for ctx, label in ((_pc().Pawn if _pc() is not None else None, "player"), (holder, "clone")):
+        if ctx is None:
+            continue
+        bonus = attr_value(AMP_BONUS_ATTR, ctx) or 0.0
+        if bonus > 0.0:
+            return bonus, max(0.0, attr_value(AMP_DRAIN_ATTR, ctx) or 0.0)
+    if _amp_probe < 3:
+        _amp_probe += 1
+        diag.info(f"{TAG} amp: no amp bonus resolves on the player or the clone "
+                  f"({AMP_BONUS_ATTR} reads 0 on both); not an amp shield, or the shield's skill is not running")
+    return 0.0, 0.0
+
+
+def _clone_behind(args):
+    """The Digi-Jack that caused this damage, or None. The causer is the projectile, whose
+    Instigator is the pawn; InstigatedBy is only its controller."""
+    from . import digijack
+    if not digijack._clones:
+        return None
+    pawn = None
+    try:
+        causer = args.DamageCauser
+        if causer is not None:
+            pawn = causer.Instigator
+        if pawn is None:
+            by = args.InstigatedBy
+            pawn = by.Pawn if by is not None else None
+        if pawn is None:
+            return None
+        path = pawn._path_name()
+    except Exception:  # noqa: BLE001
+        return None
+    return pawn if any(e["path"] == path for e in digijack._clones) else None
+
+
+# How the bonus reaches the shot, after three routes through the damage call failed (2026-09-23):
+#
+#   TakeDamage.Damage is by value, so writing it does nothing; Block + call it again does work but
+#   re-enters the native damage pipeline and hangs the game. WillowPawn.AdjustDamage's InDamage is
+#   an OUT parameter and the write does survive the call ("our value survived", measured) - the
+#   caller simply goes on using its own figure.
+#
+#   So the damage call is left alone entirely. Projectile_WristLaserBlast's own graph works its
+#   damage out as ProjectileDamage x Att_DigiJack_DamageBonusFromSkills (a BinaryMath multiply of
+#   those two variables), and the clone damage skills already drive that attribute with MT_Scale
+#   effects. Its BASE value is what they scale, so putting 1 + bonus/D there - D being what the
+#   clone's shot currently lands for - comes out as exactly D + bonus, through the engine's own
+#   arithmetic. No hook in the damage path, nothing to re-enter.
+#
+#   D is measured rather than assumed: the AdjustDamage hook below watches what the clone's
+#   unamped shots land for. That means no amp until a clone has landed one ordinary hit, and it
+#   means the bonus is a per-shot average rather than exactly BL2's flat add on a crit - the
+#   honest cost of not being able to touch the damage itself.
+# Two ways to land it, because the faithful one has a history:
+#
+#  "damage"     Block WillowAIPawn.TakeDamage and call it again with the bonus added. This is the
+#               only route that gives BL2's real amp - a flat add on that shot, crits and all - and
+#               it is what was working before the hangs. The hang is re-entrancy, and the thing
+#               being re-entered is named in the parameter list: TakeDamage carries the
+#               WillowDamagePipeline the outer call is in the middle of using, and BL2 reuses
+#               pipeline objects (WillowDamagePipeline.ResetToDefaults). Handing that same live
+#               object to a nested call is what spins. Pipeline is Parm|Optional, so the re-invoke
+#               now passes None and the engine sorts itself out a clean one.
+#  "multiplier" No damage hook at all: set the base of the attribute the projectile's own graph
+#               multiplies ProjectileDamage by. Cannot hang, but it scales the shot instead of
+#               adding to it and needs one ordinary hit first to size itself. The fallback.
+#  "projectile" The default, and the one that keeps BL2's real amp without touching the damage
+#               call. The wrist laser's own graph works its damage out as
+#               D_Attributes.Projectile.ProjectileDamage x the clone multiplier, and the projectile
+#               exists, with its own attribute values, before it hits anything. Adding bonus/mult
+#               to the projectile's ProjectileDamage at spawn therefore lands exactly `bonus` extra
+#               on that one shot: flat, per shot, one damage number, and nothing hooked anywhere in
+#               the damage path. Set at PostBeginPlay, which the mod already hooks for clone shots.
+# Default: "multiplier". "projectile" is disproved - ProjectileDamage reads 0 on the projectile at
+# PostBeginPlay (2026-09-23), so either it does not resolve against the projectile or its damage is
+# filled in after spawn; either way the write lands where nothing reads it.
+AMP_MODE = "projectile"
+PROJECTILE_DAMAGE_ATTR = "D_Attributes.Projectile.ProjectileDamage"
+AMP_MAX_REINVOKES_PER_FRAME = 32     # a backstop: if anything ever does run away, amping stops for
+_amp_reinvokes = 0                   # the rest of the frame instead of taking the game with it
+_amp_reentry = False
+
+CLONE_DMG_MULT = "GD_Quince_JackClone.Misc.Att_DigiJack_DamageBonusFromSkills"
+_amp_base: dict = {}        # clone path -> what its ordinary shot lands for
+_amp_boosted: dict = {}     # clone path -> the base value we wrote, so ours is not measured back
+# Every clone of a given level shoots for the same amount, so the reading is not really per clone:
+# keeping the last one means a fresh clone is amped from its first shot instead of having to land an
+# ordinary one first, which is what "the amp only works from the second attack" was (user,
+# 2026-09-23). Only the very first clone of a session has an unamped opening shot now. Cleared with
+# everything else on a map change, so a level-up's numbers get measured again rather than carried.
+_amp_base_last = 0.0
+# ...and remembered between launches, keyed on the clone's level, so the very first clone of a fresh
+# game is amped too. Without this there is exactly one unamped shot per launch: the reading has to
+# come from somewhere, and the only source is a shot that has already landed.
+_AMP_BASE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "amp_base.json")
+_amp_base_by_level: dict = {}
+
+
+def _amp_base_load() -> None:
+    global _amp_base_by_level
+    try:
+        with open(_AMP_BASE_FILE, encoding="utf-8") as f:
+            _amp_base_by_level = {str(k): float(v) for k, v in json.load(f).items()}
+    except Exception:  # noqa: BLE001; a missing or unreadable file just means measure it again
+        _amp_base_by_level = {}
+
+
+def _amp_base_remember(level: int, d: float) -> None:
+    key = str(int(level))
+    if abs(_amp_base_by_level.get(key, 0.0) - d) < 1.0:
+        return
+    _amp_base_by_level[key] = d
+    try:
+        with open(_AMP_BASE_FILE, "w", encoding="utf-8") as f:
+            json.dump(_amp_base_by_level, f, indent=2, sort_keys=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_amp_base_load()
+
+
+def _amp_should(clone) -> float:
+    """The bonus this clone's shield should be adding right now, or 0."""
+    bonus, drain = amp_numbers(clone)
+    if bonus <= 0.0:
+        return 0.0
+    full = float(clone.GetMaxShieldStrength())
+    charge = float(clone.GetShieldStrength())
+    if full <= 0.0 or charge < full or charge < drain:
+        return 0.0
+    return bonus
+
+
+# The projectile's ProjectileDamage reads 0 at PostBeginPlay: it is filled in after the spawn, not
+# unreadable. A projectile is in the air for many frames, so the damage can be read a frame or two
+# later and the bonus written onto that one shot while it is still travelling - flat, exact, on the
+# very first shot, and with nothing hooked in the damage path. If the reading never arrives the log
+# says so and `doppelskill amp mode multiplier` is the fallback.
+_amp_watch: dict = {}          # projectile path -> [clone path, frames left]
+AMP_WATCH_FRAMES = 6
+_amp_watch_logged = 0
+
+
+def _resolve(path: str):
+    try:
+        return unrealsdk.find_object("Object", path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@hook("WillowGame.WillowProjectile:PostBeginPlay", Type.POST, hook_identifier="doppel_clone_amp_proj")
+def _on_clone_amp_projectile(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """Note a clone's shot; its damage is not readable yet, so the work happens from the tick."""
+    if not AMP_ENABLED or AMP_MODE != "projectile":
+        return
+    from . import digijack
+    if not digijack._clones:
+        return
+    try:
+        clone = obj.Instigator
+        if clone is None:
+            return
+        cpath = clone._path_name()
+        if any(e["path"] == cpath for e in digijack._clones):
+            _amp_watch[obj._path_name()] = [cpath, AMP_WATCH_FRAMES]
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _amp_watch_tick() -> None:
+    """Load the bonus onto clone shots now in flight, as soon as their damage is readable."""
+    global _amp_watch_logged, _amp_seen
+    if not _amp_watch:
+        return
+    for ppath, entry in list(_amp_watch.items()):
+        cpath, left = entry
+        entry[1] = left - 1
+        proj = _resolve(ppath)
+        if proj is None or left <= 0:
+            del _amp_watch[ppath]
+            if proj is not None and _amp_watch_logged == 0:
+                # It never became readable in AMP_WATCH_FRAMES. Say so once rather than quietly
+                # doing nothing: it means this route cannot work and multiplier is the one to use.
+                _log_once("amp:unread", f"amp: a clone's shot never reported a ProjectileDamage "
+                                        f"within {AMP_WATCH_FRAMES} frames; try `doppelskill amp mode multiplier`")
+            continue
+        try:
+            cur = attr_value(PROJECTILE_DAMAGE_ATTR, proj)
+            if not cur:                       # not filled in yet; look again next frame
+                continue
+            del _amp_watch[ppath]
+            clone = _resolve(cpath)
+            if clone is None:
+                continue
+            bonus, drain = amp_numbers(clone)
+            if bonus <= 0.0:
+                continue
+            full = float(clone.GetMaxShieldStrength())
+            charge = float(clone.GetShieldStrength()) - _amp_pending.get(cpath, 0.0)
+            if full <= 0.0 or charge < full or charge < drain:
+                continue
+            mult = attr_value(CLONE_DMG_MULT, clone) or 1.0
+            if mult <= 0.0:
+                mult = 1.0
+            if not set_attr(PROJECTILE_DAMAGE_ATTR, proj, float(cur) + bonus / mult):
+                continue
+            if drain > 0.0:
+                _amp_pending[cpath] = _amp_pending.get(cpath, 0.0) + drain
+            if not _amp_seen:
+                _amp_seen = True
+                unrealsdk.logging.info(f"{TAG} amp: a clone's shield amps (+{bonus:.0f} per shot for {drain:.0f} shield)")
+            if _amp_watch_logged < 6:
+                _amp_watch_logged += 1
+                unrealsdk.logging.info(
+                    f"{TAG} amp: shot in flight {float(cur):.0f} -> {float(cur) + bonus / mult:.0f} "
+                    f"(x{mult:.2f} = +{bonus:.0f} on the hit), {AMP_WATCH_FRAMES - left + 1} frame(s) after spawn")
+        except Exception:  # noqa: BLE001
+            _amp_watch.pop(ppath, None)
+            _log_once("amp:watch", "amp in-flight load failed: " + traceback.format_exc().splitlines()[-1])
+
+
+@hook("WillowGame.WillowAIPawn:TakeDamage", Type.PRE, hook_identifier="doppel_clone_amp_dmg")
+def _on_clone_amp_damage(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    """BL2's amp, on the clone's shot: the flat bonus added to the damage actually being applied."""
+    global _amp_reentry, _amp_reinvokes, _amp_seen
+    diag.hcrumb("skills._on_clone_amp_damage")
+    if not AMP_ENABLED or AMP_MODE != "damage" or _amp_reentry:
+        return None
+    if _amp_reinvokes >= AMP_MAX_REINVOKES_PER_FRAME:
+        return None
+    clone = _clone_behind(args)
+    if clone is None:
+        return None
+    _amp_reentry = True              # before anything, not after; see the 2026-09-23 hang
+    try:
+        diag.hcrumb("amp: numbers")
+        bonus, drain = amp_numbers(clone)
+        if bonus <= 0.0:
+            return None
+        path = clone._path_name()
+        diag.hcrumb("amp: shield read")
+        full = float(clone.GetMaxShieldStrength())
+        charge = float(clone.GetShieldStrength()) - _amp_pending.get(path, 0.0)
+        if full <= 0.0 or charge < full or charge < drain:
+            return None
+        if drain > 0.0:              # paid from the tick, never from inside the damage stack
+            _amp_pending[path] = _amp_pending.get(path, 0.0) + drain
+        before = float(args.Damage)
+        args.Damage = before + bonus
+        args.Pipeline = None         # the live pipeline is the outer call's; let this one get its own
+        if not _amp_seen:
+            _amp_seen = True
+            unrealsdk.logging.info(f"{TAG} amp: a clone's shield amps (+{bonus:.0f} per shot for {drain:.0f} shield)")
+        _amp_reinvokes += 1
+        diag.hcrumb("amp: reinvoke in")
+        try:
+            return Block, func(args)
+        finally:
+            diag.hcrumb("amp: reinvoke out")
+    except Exception:  # noqa: BLE001
+        _log_once("amp:fail", "clone amp failed: " + traceback.format_exc().splitlines()[-1])
+    finally:
+        _amp_reentry = False
+    return None
+
+
+@hook("WillowGame.WillowPawn:AdjustDamage", Type.PRE, hook_identifier="doppel_clone_amp_pre")
+def _on_clone_amp_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """Watch only: what a clone's ordinary shot lands for, so the multiplier can be sized."""
+    global _amp_base_last
+    diag.hcrumb("skills._on_clone_amp_pre")
+    if not AMP_ENABLED:
+        return
+    clone = _clone_behind(args)
+    if clone is None:
+        # Not a clone's shot. If it is the player's, Sponsored By's manufacturer bonus wants to know.
+        try:
+            pc = _pc()
+            by = args.InstigatedBy
+            if (pc is not None and by is not None and by is pc
+                    and str(args.DamageType.Name if args.DamageType is not None else "").find("Skill") < 0):
+                _sponsored_damaged_enemy(pc, obj)
+        except Exception:  # noqa: BLE001
+            pass
+        return
+    try:
+        path = clone._path_name()
+        d = float(args.InDamage)
+        if path in _amp_boosted:
+            # Carrying our multiplier, so this is an amped hit, not a base reading: it is also the
+            # moment the shield pays for it. The Bee's consumption is 0, so nothing is spent and it
+            # amps every shot, which is the Bee; a shield that does charge for it drops below full
+            # here and stops amping until it has recharged.
+            if d > 0.0:
+                _, drain = amp_numbers(clone)
+                if drain > 0.0:
+                    _amp_pending[path] = _amp_pending.get(path, 0.0) + drain
+            return
+        if d > 0.0:
+            _amp_base[path] = _amp_base_last = d
+            try:
+                _amp_base_remember(int(clone.GetExpLevel()), d)
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_amp_logged_attr = 0
+
+
+def amp_tick() -> None:
+    """Put the amp on (or take it off) each live clone's damage multiplier, and pay any drain."""
+    global _amp_logged_attr, _amp_seen, _amp_reinvokes
+    from . import digijack
+    _amp_reinvokes = 0
+    if not AMP_ENABLED:
+        return
+    _amp_watch_tick()
+    live = set()
+    for entry in list(digijack._clones):
+        path = entry.get("path")
+        clone = digijack._resolve_pawn(path)
+        if clone is None:
+            continue
+        live.add(path)
+        try:
+            bonus = _amp_should(clone) if AMP_MODE == "multiplier" else 0.0
+            base = _amp_base.get(path) or _amp_base_last
+            if not base:                       # nothing measured yet this launch: last time's
+                try:
+                    base = _amp_base_by_level.get(str(int(clone.GetExpLevel())), 0.0)
+                except Exception:  # noqa: BLE001
+                    base = 0.0
+            want = (1.0 + bonus / base) if (bonus > 0.0 and base > 0.0) else 1.0
+            if abs(want - _amp_boosted.get(path, 1.0)) < 0.001:
+                continue
+            if not set_attr(CLONE_DMG_MULT, clone, want):
+                continue
+            if want > 1.0:
+                _amp_boosted[path] = want
+            else:
+                _amp_boosted.pop(path, None)
+            if not _amp_seen and bonus > 0.0:
+                _amp_seen = True
+                unrealsdk.logging.info(f"{TAG} amp: a clone's shield amps (+{bonus:.0f} per shot)")
+            if _amp_logged_attr < 6:
+                _amp_logged_attr += 1
+                unrealsdk.logging.info(
+                    f"{TAG} amp: {clone.Name} damage multiplier {want:.2f} "
+                    f"(ordinary shot {base:.0f} + {bonus:.0f} bonus)")
+        except Exception:  # noqa: BLE001
+            _log_once("amp:attr", "amp multiplier failed: " + traceback.format_exc().splitlines()[-1])
+    for path in [p for p in list(_amp_boosted) + list(_amp_base) if p not in live]:
+        _amp_boosted.pop(path, None)
+        _amp_base.pop(path, None)
+    for path, spend in list(_amp_pending.items()):
+        del _amp_pending[path]
+        pawn = digijack._resolve_pawn(path)
+        if pawn is None:
+            continue
+        try:
+            pawn.SetShieldStrength(ShieldValue=max(0.0, float(pawn.GetShieldStrength()) - spend))
+        except Exception:  # noqa: BLE001
+            _log_once("amp:drain", "amp drain failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def _shield_of(holder):
+    try:
+        for it in list(holder.EquippedItems):
+            if it is not None and "Shield" in str(it.Class.Name):
+                return it
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _shield_line(holder, label: str) -> str:
+    try:
+        cur, mx = holder.GetShieldStrength(), holder.GetMaxShieldStrength()
+    except Exception:  # noqa: BLE001
+        cur = mx = -1.0
+    item = _shield_of(holder)
+    if item is None:
+        return f"  {label}: no shield item equipped; strength {cur:.0f}/{mx:.0f}"
+    parts = []
+    try:
+        dd = item.DefinitionData
+        for slot in ("ItemDefinition", "BalanceDefinition", "AlphaPartData", "BetaPartData",
+                     "GammaPartData", "DeltaPartData", "EpsilonPartData", "ZetaPartData"):
+            v = getattr(dd, slot, None)
+            if v is not None:
+                parts.append(f"{slot[:-8] if slot.endswith('PartData') else slot}={v.Name}")
+    except Exception:  # noqa: BLE001
+        pass
+    seqs = []
+    try:
+        for s in item.BehaviorProviderDefinition.BehaviorSequences:
+            seqs.append(str(s.BehaviorSequenceName))
+    except Exception:  # noqa: BLE001
+        pass
+    bonus, drain = amp_numbers(holder)
+    amp = f"amp +{bonus:.0f} per shot for {drain:.0f} shield" if bonus > 0.0 else "not an amp shield"
+    return (f"  {label}: {item.Class.Name} strength {cur:.0f}/{mx:.0f}; {amp}; "
+            f"parts [{', '.join(parts) or 'unreadable'}]; sequences {seqs or '(none on the item)'}")
+
+
+def shield_report(pc: UObject) -> list:
+    from . import digijack
+    lines = [f"You Have My Shield: grade {grade('YouHaveMyShield', pc)}"]
+    if pc is not None and pc.Pawn is not None:
+        lines.append(_shield_line(pc.Pawn, "player"))
+    out = 0
+    for entry in list(digijack._clones):
+        pawn = digijack._resolve_pawn(entry["path"])
+        if pawn is None:
+            continue
+        out += 1
+        lines.append(_shield_line(pawn, pawn.Name))
+    if not out:
+        lines.append("  no clone is out; cast the action skill and run this again")
+    return lines
 
 
 CLONE_DIED_LISTENERS = ("Teamwork", "Commitment", "Collaborate", "Optimism", "Leadership")
@@ -1547,6 +2362,7 @@ def _ci_release(pawn_name: str, slot: str | None, why: str) -> int:
 
 @hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.POST, hook_identifier="doppel_ci_spawn")
 def _on_ci_spawn(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_ci_spawn")
     """A Compounding sequence just spawned its counter: adopt it, attach it to the enemy."""
     if not _ci_node_is_ours(obj):
         return
@@ -1597,6 +2413,7 @@ def _on_ci_spawn(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) ->
 
 @hook("GearboxFramework.Behavior_Destroy:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_ci_destroy")
 def _on_ci_destroy(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_ci_destroy")
     """The sequence's own Destroy of its counter (its FX_ProjectileN variable is empty in BL2)."""
     if not _ci_node_is_ours(obj):
         return
@@ -1656,6 +2473,7 @@ _delegation_seen: set[str] = set()
 
 @hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.POST, hook_identifier="doppel_delegation_spawn")
 def _on_delegation_spawn(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_delegation_spawn")
     try:
         if obj.Outer._path_name().replace(":", ".") != DELEGATION_BPD:
             return
@@ -1746,6 +2564,7 @@ def _v(x) -> str:
 
 @hook("WillowGame.Behavior_FireBeam:ApplyBehaviorToContext", Type.POST, hook_identifier="doppel_merger_beam")
 def _on_merger_beam(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_merger_beam")
     global _merger_beams_until
     try:
         if obj.Outer._path_name().replace(":", ".") != MERGER_BEAM_BPD:
@@ -2405,6 +3224,7 @@ _leadership_revive_def: UObject | None = None
 
 @hook("WillowGame.WillowHUDGFxMovie:DisplayGenericRevive", Type.PRE, hook_identifier="doppel_leadership_revive")
 def _on_generic_revive(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_generic_revive")
     """Leadership's "Corporate Benefits. Leadership!" goes into the HUD's second-wind clip;
     the same clip the engine's own DisplaySecondWind() writes "SECOND WIND" into a moment
     later, so the message was never seen (2026-09-14). Remember it; the banner is repeated
@@ -2423,6 +3243,7 @@ def _on_generic_revive(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
 
 @hook("WillowGame.WillowHUDGFxMovie:DisplaySecondWind", Type.POST, hook_identifier="doppel_leadership_secondwind")
 def _on_second_wind(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_second_wind")
     global _in_revive_replay
     try:
         if _in_revive_replay or _leadership_revive_def is None or time.monotonic() - _leadership_revive_at > 2.0:
@@ -2576,6 +3397,7 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
     # the imported particles' runtime materials, from the first tick on any instance: a Gaige client
     # draws a remote Jack's Potential nova and barrage comet from the same package (2026-09-17: the
     # tick existed but nothing called it; the nova's crackle sheets drew the package stand-in)
+    diag.crumb("skills: fx materials")
     _fx_materials_tick()
     if not ours:
         return
@@ -2584,43 +3406,66 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
     if _health_snapshot_due and time.monotonic() >= _health_snapshot_due:
         _health_snapshot_due = 0.0
         _snapshot_clone_health("after")
+    diag.crumb("skills: refresh attributes")
     try:
         _refresh_attributes(obj)
     except Exception:
         _log_once("tick", "attribute refresh failed: " + traceback.format_exc().splitlines()[-1])
     t = diag.section("skills.tick refresh_attributes", t)
+    diag.crumb("skills: delegation")
     _delegation_tick(time.monotonic())
     t = diag.section("skills.tick delegation", t)
+    diag.crumb("skills: merger")
     _merger_tick(time.monotonic())
     t = diag.section("skills.tick merger", t)
+    diag.crumb("skills: kill skills")
     _kill_skill_tick(time.monotonic())
+    diag.crumb("skills: com sweep")
     _com_sweep_tick(time.monotonic())
     _comskills_tick(time.monotonic())
+    diag.crumb("skills: revive module")
     _revive_module_restore_tick(obj)
     t = diag.section("skills.tick killskill+sweep+revive", t)
     try:
+        diag.crumb("skills: on my mark")
         _omm_tick(obj)
         t = diag.section("skills.tick omm", t)
+        diag.crumb("skills: projectile tracker")
         _projectile_tracker_tick()
         t = diag.section("skills.tick projectile_tracker", t)
+        diag.crumb("skills: laser surplus")
         _laser_surplus_census()
         t = diag.section("skills.tick laser_surplus_census", t)
+        diag.crumb("skills: disillusion")
         _disillusion_tick(obj)
+        diag.crumb("skills: ally")
         _ally_tick(obj)
+        diag.crumb("skills: screen fx")
         _screen_fx_bar_tick(obj)
+        diag.crumb("skills: key hold")
         _skill_key_hold_tick(obj)
         t = diag.section("skills.tick disillusion+fxbar+keyhold", t)
         if not _ls_fixed:                    # the once-per-session package fix-ups (laser, Integrity burst) from the first tick, not the first throw
             _laser_surplus_fixups()
+        if not _slag_fixed:
+            msg = fix_sponsored_slag()
+            if msg:
+                unrealsdk.logging.info(f"{TAG} {msg}")
     except Exception:
         _log_once("omm:tick", "On My Mark tick failed: " + traceback.format_exc().splitlines()[-1])
     try:
+        diag.crumb("skills: inspire")
         inspire_screen_tick(obj)             # the Inspire word, once its line has finished
         _rainbow_tick()                      # and the trail's colour, swept while it is on screen
+        diag.crumb("skills: collaborate")
         collaborate_tick()                   # the clones' share of Collaborate, when the stacks move
         from . import progression
         progression.tick()                   # the single-point row rule, once per session
+        diag.crumb("skills: progression")
         progression.points_tick(obj)         # and the unspent-point count, when a setting changed
+        diag.crumb("skills: amp")
+        amp_tick()                           # the clones' amp shields, spent outside the damage stack
+        winning_tick()                       # and Winning's restore when a kill refreshed it
     except Exception:
         _log_once("progression:tick", "progression tick failed: " + traceback.format_exc().splitlines()[-1])
     global _last_weapon_path
@@ -2631,10 +3476,12 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
                 _last_weapon_path = w._path_name()      # so the first swap after a load already counts
         except Exception:
             pass
+    diag.crumb("skills: tick out")
 
 
 @hook("WillowGame.WillowPlayerController:GFxMenuClosed", Type.POST)
 def _on_menu_closed(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_menu_closed")
     global _gear_dirty
     if not _ours(obj):
         return
@@ -2661,6 +3508,7 @@ _currency_logged = 0
 
 @hook("WillowGame.WillowPlayerController:OnCurrencyChanged", Type.POST)
 def _on_currency_changed(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_currency_changed")
     """Money Is Power: a stack per cash pickup, stacks lost on money spent (TPS's OnPickup /
     OnPaidCashForUse). The engine hands the delta in: OnCurrencyChanged(ChangedCurrency
     {FormOfCurrency, StatName, CurrentAmount, LastKnownAmount}); the replicated
@@ -2690,6 +3538,7 @@ _pickups_logged = 0
 
 @hook("WillowGame.WillowPickup:PickedUpBy", Type.PRE)
 def _on_picked_up(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_picked_up")
     """Money Is Power's stack: a cash pickup taken by our pawn (WillowPickup.PickedUpBy(P), the
     pickup's Inventory is the currency item)."""
     global _pickups_logged
@@ -2732,6 +3581,7 @@ def _on_picked_up(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunct
 
 @hook("WillowGame.WillowInventoryManager:OnEquipped", Type.POST)
 def _on_equipped(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_equipped")
     global _gear_dirty
     _gear_dirty = True
 
@@ -2791,6 +3641,7 @@ def branch_points(pc: UObject) -> list:
 
 @hook("WillowGame.CustomizationGFxMovie:CacheSkillBranchDescriptions", Type.POST)
 def _on_customization_cache(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_customization_cache")
     """
     The quick-change station's Respec entry is enabled from bHasSpentSkillPoints, which this
     function computes after WillowPlayerPawnDataManager.LoadSkillTreeDefinition(SkillTreePath)
@@ -2818,6 +3669,7 @@ _kill_logged = 0
 
 @hook("WillowGame.SkillDefinition:OnKilledEnemy", Type.POST)
 def _on_skill_killed_enemy(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_skill_killed_enemy")
     """Diagnostic: which kills reach Jack's kill-event skills (does BL2 route Digi-Jack kills here?)."""
     global _kill_logged
     if _kill_logged >= 20:
@@ -2834,8 +3686,29 @@ def _on_skill_killed_enemy(obj: UObject, args: WrappedStruct, ret: None, func: B
 _heal_logged = 0
 
 
+_sponsored_fired = 0
+
+
 @hook("WillowGame.Behavior_CauseDamage:ApplyBehaviorToContext", Type.PRE)
 def _on_cause_damage(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_cause_damage")
+    # Which of Sponsored By's five element branches actually runs. Everything about the slag branch
+    # checks out on paper - the condition reads WeaponDamage_Is_Amp (measured at 1.0 with a slag gun
+    # in hand), it routes to a CauseDamage carrying DmgType_Amp_Impact, and its damage inputs are
+    # the same variables as the shock branch that works. So the question left is whether the node
+    # runs at all, and that can only be answered here (2026-09-23).
+    global _sponsored_fired
+    if _sponsored_fired < 12:  # noqa: SIM102
+        try:
+            outer = obj._path_name()
+            if "Quince_Doppel" in outer:
+                _sponsored_fired += 1
+                dt = obj.DamageTypeDefinition
+                unrealsdk.logging.info(f"{TAG} skill damage: {outer} -> "
+                                       f"{dt.Name if dt is not None else 'no damage type'} on "
+                                       f"{args.ContextObject.Name if args.ContextObject is not None else '?'}")
+        except Exception:  # noqa: BLE001
+            pass
     """Diagnostic: Take Their Freedom's heal nodes (how many fire per kill, on what)."""
     global _heal_logged
     if _heal_logged >= 24:
@@ -2861,6 +3734,7 @@ _explode_logged = 0
 
 @hook("WillowGame.Behavior_Explode:ApplyBehaviorToContext", Type.PRE)
 def _on_explode(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_explode")
     """Diagnostic: which explosion definitions the Digi-Jack graphs actually run (the burst on spawn)."""
     global _explode_logged
     if _explode_logged >= 12:
@@ -2906,6 +3780,7 @@ def _on_explode(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
 
 @hook("WillowGame.Behavior_IncrementPlayerStat:ApplyBehaviorToContext", Type.PRE)
 def _on_cash_stat(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_cash_stat")
     """Money Is Power's stack, the reliable way: BL2's cash items (GD_Currency.A_Item.Currency*) run
     OnUsed -> Behavior_IncrementPlayerStat(STAT_PLAYER_DOLLARS_COLLECTED_FROM_CASH_DROPS) when
     picked up; the pickup actor itself has no inventory left by the time PickedUpBy runs."""
@@ -2931,6 +3806,7 @@ _swaps_logged = 0
 
 @hook("WillowGame.WillowPlayerPawn:WeaponChanged", Type.POST)
 def _on_weapon_changed(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_weapon_changed")
     """Sponsored By: TPS raised OzOnOldWeaponSwapped(SkillInstigator, OldWeapon) on every swap and the
     skill's graph checks the manufacturer of THAT gun ("the last gun you held"). BL2 only has
     OnWeaponSwapped(NewWeapon), which made the boost follow the gun swapped TO, so the graph
@@ -2972,6 +3848,7 @@ _cache_throws_logged = 0
 
 @hook("WillowGame.WillowPlayerController:CanAffordGrenadeCost", Type.PRE)
 def _on_can_afford_grenade(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    diag.hcrumb("skills._on_can_afford_grenade")
     """Jack's Cache with an empty grenade pouch: TPS's JacksCache_Active also set
     CanThrowGrenadeWithoutAmmo (no such attribute in BL2, sunk on import), so at 0 grenades the
     input never reached the throw-override path the skill listens on. While the cached throw is
@@ -3008,6 +3885,7 @@ _merges_logged = 0
 
 @hook("WillowGame.WillowDamageTypeDefinition:DisplayRecentDamageForPlayer", Type.PRE)
 def _on_display_damage(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    diag.hcrumb("skills._on_display_damage")
     """One damage number for an Integrity hit (TPS shows 35, BL2 showed 25 then 10): the graph's
     bonus is a second damage event two frames later, so its popup is a separate record. When the
     conditional has just fired for this enemy, the hit's popup is shown with the bonus folded in
@@ -3140,8 +4018,78 @@ def _integrity_burst(pawn: UObject) -> None:
         _log_once("integrity:burst", "Integrity burst failed: " + traceback.format_exc().splitlines()[-1])
 
 
+_sponsored_cond = 0
+_sponsored_cmp = 0
+
+
+@hook("WillowGame.Behavior_CompareFloat:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_sponsored_cmp")
+def _on_sponsored_compare(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """The first node the DamagedEnemy event runs. The event is now being raised (confirmed), but
+    the element conditional after this still never fires, so the chain stops at or before here."""
+    global _sponsored_cmp
+    if _sponsored_cmp >= 8:
+        return
+    try:
+        if "SponsoredBy" in obj.Outer._path_name():
+            _sponsored_cmp += 1
+            unrealsdk.logging.info(f"{TAG} Sponsored By: {obj.Name} ran (ValueB={obj.ValueB})")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @hook("WillowGame.Behavior_Conditional:ApplyBehaviorToContext", Type.PRE)
 def _on_integrity_conditional(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    diag.hcrumb("skills._on_integrity_conditional")
+    # None of Sponsored By's five CauseDamage nodes ever fired in a whole session (2026-09-23), for
+    # any element, so the chain stops before them. This is the node that picks the element; if it
+    # never appears either, the skill's DamagedEnemy event is not reaching the graph at all - the
+    # same shape as SkillDefinition:OnKilledEnemy never firing for Jack's skills.
+    global _sponsored_cond
+    if _sponsored_cond < 10:
+        try:
+            # Only the element conditional: the manufacturer ones ate the whole budget last run.
+            if obj.Name == "Behavior_Conditional_19":
+                _sponsored_cond += 1
+                # What each evaluator says right now: shock routes and fires, slag never does,
+                # though WeaponDamage_Is_Amp measures 1.0 with a slag gun in hand.
+                # Read each evaluator the way the engine does - against the behaviour's OWN
+                # context - as well as against the pawn, which is what `doppelskill sponsored`
+                # measures. The damage nodes report their context as the PlayerController, and a
+                # slag shot falls through to CE_DoDamage_Normal while shock routes correctly, so
+                # the two readings are expected to disagree (2026-09-23).
+                pc = _pc()
+                pawn = pc.Pawn if pc is not None else None
+                ctx = args.ContextObject
+                says = []
+                # Report every condition, including the broken one. The slag condition (id4)
+                # silently vanished from this list, which is why slag always falls through to the
+                # Normal branch: its evaluator or its attribute is None at runtime even though the
+                # package has it wired (2026-09-23).
+                for c in obj.Conditions:
+                    cid = int(c.ConditionId)
+                    ev = getattr(c, "Condition", None)
+                    if ev is None:
+                        says.append(f"id{cid}: Condition is None")
+                        continue
+                    try:
+                        a = ev.Expression.AttributeOperand1
+                    except Exception as e:  # noqa: BLE001
+                        says.append(f"id{cid}: {ev.Name} expression unreadable ({e!r})")
+                        continue
+                    if a is None:
+                        says.append(f"id{cid}: {ev.Name} AttributeOperand1 is None")
+                        continue
+                    ap = a._path_name()
+                    says.append(f"id{cid}:{a.Name}=ctx {attr_value(ap, ctx)}/pawn {attr_value(ap, pawn)}")
+                if _sponsored_cond == 1:
+                    # Is the slag attribute even resident? If the object is missing, the import
+                    # cannot resolve and the condition is dead however well the package is wired.
+                    slag = _attr("D_Attributes.WeaponDamageType.WeaponDamage_Is_Amp")
+                    unrealsdk.logging.info(f"{TAG} Sponsored By: WeaponDamage_Is_Amp resident: {slag}")
+                unrealsdk.logging.info(f"{TAG} Sponsored By: element test on "
+                                       f"{ctx.Name if ctx is not None else '?'}; " + ", ".join(says))
+        except Exception:  # noqa: BLE001
+            pass
     """Integrity's 'enemy below 40% health' test. TPS's HealthStateExpressionEvaluator has
     bUsePercentage/HealthPercentage; BL2's only bDead/bInjured/bHealthy and, given the enemy's
     MIND as context, it says no whatever the flags (traced: bHealthy=True still fired nothing).
@@ -3717,6 +4665,7 @@ def _laser_surplus_census() -> None:
 
 @hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_ls_spawnnode")
 def _on_ls_spawn_node(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_ls_spawn_node")
     try:
         if "LaserSurplus" not in obj.Outer._path_name():
             return
@@ -3742,16 +4691,19 @@ def _grenade_probe_log(name: str, obj, args) -> None:
 
 @hook("WillowGame.WillowPlayerController:StartThrowGrenadeSkill", Type.POST, hook_identifier="doppel_ls_startthrow")
 def _on_start_throw_grenade_skill(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_start_throw_grenade_skill")
     _grenade_probe_log("StartThrowGrenadeSkill", obj, args)
 
 
 @hook("WillowGame.WillowPlayerController:GrenadeThrowComplete", Type.POST, hook_identifier="doppel_ls_throwdone")
 def _on_grenade_throw_complete(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_grenade_throw_complete")
     _grenade_probe_log("GrenadeThrowComplete", obj, args)
 
 
 @hook("WillowGame.WillowPlayerController:ThrowGrenade", Type.PRE, hook_identifier="doppel_ls_throw")
 def _on_throw_grenade(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_throw_grenade")
     """Once per real throw. ThrowGrenade runs on every press of the key; during a throw already
     in progress too (bThrowingGrenade set), and with an empty pouch; so both are gated out.
     Covers the basic grenade (no WillowGrenadeMod involved) and modded ones alike."""
@@ -3775,6 +4727,7 @@ def _on_throw_grenade(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
 
 @hook("WillowGame.WillowGrenadeMod:SpawnProjectile", Type.POST, hook_identifier="doppel_ls_spawn")
 def _on_grenade_mod_spawn(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_grenade_mod_spawn")
     """The grenade mod spawning its projectile: the player's throw, or ours (On My Mark)."""
     if diag.enabled:
         _grenade_probe_log("WillowGrenadeMod.SpawnProjectile" + (" [ours]" if _omm_spawning else ""), obj, args)
@@ -4296,6 +5249,7 @@ def on_ally_damaged(pawn: UObject, damage: float, instigator: UObject | None) ->
 
 @hook("WillowGame.WillowPlayerPawn:TakeDamage", Type.PRE, hook_identifier="doppel_ally_damage")
 def _on_player_pawn_damaged(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_player_pawn_damaged")
     """Every player pawn's hits reach the host; the other players' are Jack's allies' (same team)."""
     try:
         if int(obj.Role) != 3:                            # only the authority sees real damage
@@ -4331,6 +5285,7 @@ def _path_of(obj) -> str:
 
 @hook("GearboxFramework.GearboxDialogComponent:TriggerEvent", Type.PRE, hook_identifier="doppel_dlg_trigger")
 def _on_dialog_trigger(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_dialog_trigger")
     try:
         tag = getattr(args, "EventTag", None) or getattr(args, "Tag", None)
         _dialog_probe_log("TriggerEvent", obj, args, f"tag={tag.Name if tag is not None else None} args={[n for n in dir(args) if not n.startswith('_')][:8]}")
@@ -4340,6 +5295,7 @@ def _on_dialog_trigger(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
 
 @hook("GearboxFramework.GearboxDialogComponent:Talk", Type.PRE, hook_identifier="doppel_dlg_talk")
 def _on_dialog_talk(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_dialog_talk")
     try:
         _dialog_probe_log("Talk", obj, args, f"args={[(n, getattr(args, n)) for n in dir(args) if not n.startswith('_')][:6]}")
     except Exception:
@@ -4348,6 +5304,7 @@ def _on_dialog_talk(obj: UObject, args: WrappedStruct, ret, func: BoundFunction)
 
 @hook("GearboxFramework.GearboxDialogAct_Chance:Activate", Type.PRE, hook_identifier="doppel_dlg_chance")
 def _on_dialog_chance(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_dialog_chance")
     try:
         if "Doppel" in _path_of(obj):
             _dialog_probe_log("Chance.Activate", obj, args, f"chance={getattr(obj, 'Chance', '?')}")
@@ -4357,6 +5314,7 @@ def _on_dialog_chance(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
 
 @hook("WillowGame.WillowDialogAct_Talk:Activate", Type.PRE, hook_identifier="doppel_dlg_talkact")
 def _on_dialog_talk_act(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_dialog_talk_act")
     try:
         if "Doppel" in _path_of(obj):
             td = list(obj.TalkData)
@@ -4443,6 +5401,7 @@ def _play_ak(pawn: UObject, path: str) -> bool:
 
 @hook("GearboxFramework.Behavior_TriggerDialogEvent:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_inspire_dialog")
 def _on_dialog_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_dialog_event")
     """Inspire's graph reaches its dialog lines in BL2, but the "inspired" sound/screen effect sat
     on the CE_InspireOthers_Iterate branch behind OzBehavior_ArrayAt (TPS-only, neutralised): play
     the sound for the local player here. (The screen particle needs its TPS materials re-shadered.)"""
@@ -4528,6 +5487,7 @@ INSPIRE_SPEAK_MIN = 0.4              # a StopTalking this soon is the previous l
 
 @hook("GearboxFramework.GearboxDialogComponent:StopTalking", Type.POST, hook_identifier="doppel_stoptalk")
 def _on_stop_talking(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_stop_talking")
     """The line has ended: the word and its sting follow it.
 
     This used to insist the component was the pawn's own, and never matched: Jack's lines play
@@ -4597,6 +5557,7 @@ def _chatter_holds(name: str) -> bool:
 
 @hook("GearboxFramework.GearboxDialogComponent:TriggerEvent", Type.PRE, hook_identifier="doppel_chatter")
 def _on_dialog_chatter(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    diag.hcrumb("skills._on_dialog_chatter")
     """The lines the mod triggers itself, which come through the pawn's own component."""
     try:
         pc = _pc()
@@ -4612,6 +5573,7 @@ def _on_dialog_chatter(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
 @hook("GearboxFramework.Behavior_TriggerDialogEvent:ApplyBehaviorToContext", Type.PRE,
       hook_identifier="doppel_chatter_graph")
 def _on_graph_chatter(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    diag.hcrumb("skills._on_graph_chatter")
     """And the ones the Pre-Sequel's own skill graphs trigger, which do not reach the component hook
     at all: Sponsored By, Leadership, Promote the Ranks and the rest were still talking with the
     setting off (user, 2026-09-22). Every such node lives under the skill that speaks it, so a node
@@ -4634,6 +5596,7 @@ _remote_inspire_logged = 0
 
 @hook("GearboxFramework.GearboxDialogComponent:TalkReplicated", Type.PRE, hook_identifier="doppel_remote_inspire")
 def _on_remote_inspire(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_remote_inspire")
     """Another player's Jack inspires (or is disillusioned): his line arrives here on every other
     machine with its event tag, and TPS showed the screen effect and played the sting for the
     whole party. The local player's own lines go through _on_dialog_event instead (co-op, 2026-09-17)."""
@@ -4749,6 +5712,7 @@ def _skill_key_hold_tick(pc: UObject) -> None:
 
 @hook("WillowGame.WillowUIInteraction:InputKey", Type.PRE)
 def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_input_key")
     """Potential: 'you can use your Action Skill while in Fight For Your Life'. TPS did that
     natively; BL2's downed input mode never lets the action-skill key reach StartActionSkill (the
     press leaves no trace at all), so the raw key is caught here; the same hook the SDK's own
@@ -4789,7 +5753,7 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
         _log_once("ffyl:cast", "Potential FFYL cast failed: " + traceback.format_exc().splitlines()[-1])
 
 
-ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter)
+ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter, _on_clone_amp_pre, _on_clone_amp_damage, _on_clone_amp_projectile, _on_winning_kill, _on_sponsored_compare, _on_attempt_status, _on_remote_event)
 # probes only: registered while diagnostic logging is on (diag.set_enabled)
 diag.DIAG_HOOKS += [_on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act]
 
@@ -4802,11 +5766,35 @@ def _command(line: str, cmd_len: int) -> None:
     out = unrealsdk.logging.info
     try:
         if not parts or parts[0] == "help":
-            out(f"{TAG} doppelskill grade <leaf> | attr <path> | set <path> <value> | fire <leaf> <event> | active | gear | respec | tree | starttime | inspire [inspired|disillusioned] [now]")
+            out(f"{TAG} doppelskill grade <leaf> | attr <path> | set <path> <value> | fire <leaf> <event> | active | gear | shield | sponsored | winning | amp [on|off|mode projectile|damage|multiplier] | level [up|xp|set] | respec | tree | starttime | inspire [inspired|disillusioned] [now]")
         elif parts[0] == "grade":
             out(f"{TAG} {parts[1]}: grade {grade(parts[1], pc)}")
         elif parts[0] == "comsweep":
             out(f"{TAG} " + com_sweep(pc, parts[1] if len(parts) > 1 else None))
+        elif parts[0] == "level":
+            from . import progression
+            for line in progression.level_command(pc, parts[1:]):
+                out(f"{TAG} {line}")
+        elif parts[0] == "amp":
+            global AMP_ENABLED, AMP_MODE
+            if len(parts) > 2 and parts[1] == "mode":
+                want = parts[2].lower()
+                AMP_MODE = next((m for m in ("projectile", "damage", "multiplier")
+                                 if m.startswith(want)), "projectile")
+                out(f"{TAG} amp mode: {AMP_MODE}")
+            elif len(parts) > 1:
+                AMP_ENABLED = parts[1] != "off"
+            out(f"{TAG} clone amp shields: {'on' if AMP_ENABLED else 'off'}"
+                f"{'' if AMP_ENABLED else ' (the hook returns before it reads anything)'}")
+        elif parts[0] == "winning":
+            for line in winning_report(pc):
+                out(f"{TAG} {line}")
+        elif parts[0] == "sponsored":
+            for line in sponsored_report(pc):
+                out(f"{TAG} {line}")
+        elif parts[0] == "shield":
+            for line in shield_report(pc):
+                out(f"{TAG} {line}")
         elif parts[0] == "tracked":
             out(f"{TAG} " + tracked_report(pc))
         elif parts[0] == "comskills":

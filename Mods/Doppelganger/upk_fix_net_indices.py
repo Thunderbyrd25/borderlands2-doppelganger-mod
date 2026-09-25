@@ -2,7 +2,14 @@
 Give every object of our packages a NetIndex the package map can serve, and every inner package a
 net-object count that covers them.
 
-    python upk_fix_net_indices.py [--dry] [--stock <file-or-dir> ...] <package.upk> ...
+    python upk_fix_net_indices.py [--dry] [--only=A,B] [--stock <file-or-dir> ...] <package.upk> ...
+
+--only limits the rewrite to the named top-level packages. Run WITHOUT it against an untouched
+copy of the file first: on a stock Borderlands 2 Startup.upk this reports 11 stock packages it
+would renumber (EngineMaterials, UI_CharacterPortraits, the GD_Weap_* ...), because a Gearbox
+icon SwfMovie and its packed Texture2D share an object path and the stock match misses one of
+the pair. Those are false positives, and rewriting them changes the stock file's replication;
+--only keeps the fix to the packages the build actually added.
 
 A replicated reference is (package, NetIndex); the NetIndex is the first int of an export's data
 (the second for components), and the inner package's GenerationNetObjectCount in the export table
@@ -135,7 +142,7 @@ def stock_scan(sources):
     return stock
 
 
-def fix(path, stock, dry=False):
+def fix(path, stock, dry=False, only=None):
     tb = Table(path)
     t = bytearray(tb.t)
     if tb.table_end < max(off + sz for (_, _, _, _, sz, off) in tb.k.exports):
@@ -147,6 +154,8 @@ def fix(path, stock, dry=False):
             continue
         name = tb.k.obj_path(top)
         objs = [i for i in tb.objects_of(top) if tb.netindex_pos(i) is not None]
+        if only is not None and name not in only:
+            continue
         gens = tb.rows[top - 1]["gens"]
         budget = gens[-1] if gens else 0
         used = set()
@@ -214,8 +223,9 @@ def fix(path, stock, dry=False):
 
 def main(argv):
     dry = "--dry" in argv
+    only = next((set(a.split("=", 1)[1].split(",")) for a in argv if a.startswith("--only=")), None)
     sources, files = [], []
-    it = iter(a for a in argv if a != "--dry")
+    it = iter(a for a in argv if a != "--dry" and not a.startswith("--only="))
     for a in it:
         if a == "--stock":
             sources.append(next(it))
@@ -224,7 +234,7 @@ def main(argv):
     stock = stock_scan(sources or DEFAULT_STOCK)
     print(f"stock: {len(stock)} package names from the scan")
     for f in files:
-        report = fix(f, stock, dry)
+        report = fix(f, stock, dry, only)
         touched = [r for r in report if r[2] or r[3] != r[4]]
         print(f"{os.path.basename(f)}: {len(report)} packages, {len(touched)} changed" + (" (dry)" if dry else ""))
         for name, n, changed, old, new, is_stock in touched:

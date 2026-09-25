@@ -83,6 +83,12 @@ def _remote_jacks(pc: UObject) -> list:
                 out.append(pawn)
         except Exception:  # noqa: BLE001
             continue
+    if out:
+        try:
+            from . import classmods
+            classmods.ensure_materials("remote Jack")      # his class mod draws on this machine
+        except Exception:  # noqa: BLE001
+            pass
     return out
 
 

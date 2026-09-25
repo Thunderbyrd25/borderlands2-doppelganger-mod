@@ -21,3 +21,11 @@ Mods/Doppelganger/assets/removed.txt
 # Build artefacts: a staged release zip and umodel exports
 Mods/release candidates/
 UmodelSaved/
+
+# Measured clone shot damage, written by the mod at runtime (see skills.py amp_base)
+Mods/Doppelganger/amp_base.json
+
+# Laser port scratch: decompressed packages and build outputs (600 MB), never source
+Mods/Lasers/work/
+# Written by the mod at runtime (the Inspire language swap, assets.py)
+Mods/Doppelganger/assets/inspire_overrides.json

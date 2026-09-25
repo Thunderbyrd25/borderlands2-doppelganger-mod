@@ -751,6 +751,7 @@ _damage_logged = 0
 
 @hook("WillowGame.WillowAIPawn:TakeDamage", Type.PRE)      # WillowAIPawn overrides TakeDamage: a WillowPawn hook never sees a clone
 def _diag_take_damage(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("digijack._diag_take_damage")
     """Damage diagnostics: what damages a Digi-Jack (first 40 hits per session), so enemy fire is visible in the log.
     Also the Accountability bridge: TPS raised OzOnFriendlyDamaged on the master's skills for every hit a Digi-Jack took."""
     global _damage_logged
@@ -772,6 +773,7 @@ def _diag_take_damage(obj: UObject, args: WrappedStruct, ret: None, func: BoundF
 
 @hook("WillowGame.WillowAIPawn:Died", Type.PRE)
 def _diag_died(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("digijack._diag_died")
     # An enemy killed by a Digi-Jack counts as Jack's kill in TPS (kill skills, Best Foot
     # Forward, Jack's Cache); BL2 credits pet kills to nobody's skills.
     if not _is_digijack_pawn(obj):
@@ -1334,6 +1336,7 @@ _dumped_name_state = False
 
 _active = False
 _pc: UObject | None = None
+_live_pc: UObject | None = None    # the controller from the last PlayerTick; see _game_now
 _action_skill: UObject | None = None
 _bar_hidden_until = 0.0
 
@@ -1439,14 +1442,19 @@ def _game_now() -> float:
     mod's game-speed changes (the native duration honoured them, the decay
     did not).
     """
+    # Off the controller the engine ticked last, not the one cached when the skill started. Both
+    # are the same object in play; they differ for the frames after a save and quit, where the
+    # cached one has been freed with its world and reading through it is an access violation that
+    # the except below cannot catch (2026-09-23).
     try:
-        return float(_pc.WorldInfo.TimeSeconds)
+        return float((_live_pc or _pc).WorldInfo.TimeSeconds)
     except Exception:
         return time.monotonic()
 
 
 @hook("WillowGame.ActionSkill:OnActionSkillStarted")
 def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("digijack._on_started")
     global _active, _pc, _action_skill, _started_call_count
     global _started_time, _last_decay_apply_time
     global _last_spawn_attempt_time
@@ -1597,6 +1605,7 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
 
 @hook("WillowGame.ActionSkill:OnActionSkillEnded")
 def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("digijack._on_ended")
     global _active, _action_skill
     global _cached_mesh_component, _cached_ai_class, _cached_actor_class, _cached_pool_manager
     if not _active:
@@ -1719,6 +1728,7 @@ _remote_clones: dict[str, dict] = {}      # pawn path -> state
 
 @hook("WillowGame.WillowAIPawn:PostBeginPlay", Type.POST)
 def _on_remote_clone_begin(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("digijack._on_remote_clone_begin")
     try:
         if int(obj.Role) == 3:                       # ROLE_Authority: our own spawn, dressed by the spawn path
             return
@@ -1820,7 +1830,8 @@ def _clones_still_present(pc: UObject) -> bool:
 
 @hook("WillowGame.WillowPlayerController:PlayerTick")
 def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
-    global _last_tick_time, _heartbeat_accum, _active, _pc, _action_skill
+    diag.hcrumb("digijack._on_tick")
+    global _last_tick_time, _heartbeat_accum, _active, _pc, _action_skill, _live_pc
     global _cached_mesh_component, _cached_max_health, _cached_pool_manager, _cached_ai_class, _cached_actor_class
     global _cached_collision_values, _cached_archetype, _cached_badass_archetype, _cached_balance_fields, _early_end_refund
     global _saved_aiclass_values, _saved_display_name, _deathtrap_sounds_done, _deathtrap_ai_retargeted
@@ -1839,19 +1850,33 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # OnActionSkillEnded, which has already set _active False by the time we
     # get here.
     _step("tick in")
+    _live_pc = obj                # see _game_now: the one controller that is certainly not stale
     assets.poll()                 # the background asset build's log lines, and the DLC install once it is done
+    # Whether this is really gameplay, settled before anything below can reach a cached object.
+    # The steps in this prelude deliberately run outside the _active check, and the reset that
+    # clears every cache is further down, so each of them used to run once more after a save and
+    # quit - against a controller, an ActionSkill and a pawn the engine had already freed with
+    # their world. That is the crash a player reported and the user reproduced as action skill ->
+    # hold to recall -> save and quit: the minidump has an access violation inside pyunrealsdk
+    # reading a property off the freed WillowPlayerController, whose pointer by then held a stale
+    # float rather than an object (2026-09-23). The recall is what makes it reproducible. The
+    # cooldown refund is the only prelude step that touches the controller every frame, and it
+    # only does so for the END_EARLY_REFUND_SECONDS window that an early end opens; the crash
+    # lands when the world goes away inside those three seconds.
+    in_play = obj.Pawn is not None
     if _remote_clones:
         _tend_remote_clones()
     remotejack.tick(obj)          # other players' Jacks: their Merger beams and wrist-laser props (co-op only, returns at once otherwise)
-    if _pending_cleanup:
+    if _pending_cleanup and in_play:
         try:
             _drain_pending_cleanup()
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] drain failed:\n{traceback.format_exc()}")
     # Jack's voice from the first line, not the first cast (cheap: returns at once when bound / throttled).
     _step("deferred end")
-    _finish_deferred_end()      # runs even when nothing was queued, so the deferred deactivation cannot get stuck
-    _apply_cooldown_refund_tick()
+    if in_play:
+        _finish_deferred_end()  # runs even when nothing was queued, so the deferred deactivation cannot get stuck
+        _apply_cooldown_refund_tick(obj)
     _step("reap")
     _reap_zombies()
     _step("dialog bind")
@@ -1890,6 +1915,16 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
             _dead_paths.clear()
             _badass_paths.clear()
             _zombies.clear()
+            # The deferred retirement queue goes with the world as well. It used to survive: a
+            # skill ends early, its clones go into the queue on a DEREZ_SECONDS timer, the player
+            # travels before it drains, and the next tick in the new map resolves those paths
+            # again. Nothing says the new world has not reused them - Loader.TheWorld's
+            # WillowAIPawn numbering starts over per map - so the drain could hide, zero the health
+            # of and destroy an unrelated actor that had just spawned there, and _ending_derez was
+            # still holding coordinated-effect objects belonging to the map that had gone.
+            _pending_cleanup.clear()
+            _pending_not_before.clear()
+            _ending_derez.clear()
             # Every package object cached by reference goes stale across a save-quit /
             # level load: the 2026-09-13 crash after "save and quit, re-enter, cast"
             # was _apply_shared_data writing to a dead AIClassDefinition (setattr ->
@@ -2600,6 +2635,7 @@ _suppressed_logged: set[str] = set()
 
 @hook("WillowGame.WillowProjectile:PostBeginPlay", Type.POST)
 def _suppress_retiring_projectiles(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("digijack._suppress_retiring_projectiles")
     """A retiring clone keeps its attack loop (see _freeze_ai); its bolts and lobs are destroyed as they spawn."""
     if not _clones and not _ending_derez and not _dead_paths:
         return
@@ -5693,6 +5729,43 @@ def _queue_cleanup_all(reason: str) -> None:
     _clones.clear()
 
 
+# Save and quit, or travel, while clones are still retiring. Ending the skill early does not
+# destroy the clones, it queues them on a DEREZ_SECONDS timer (see _queue_cleanup_all), and
+# _ending_derez holds the coordinated effects playing on them; the world can then go away
+# underneath all of it, leaving the queues pointing at freed actors.
+#
+# This is hygiene, not the fix for the recall-then-quit crash it was first written for: the
+# minidump put that one in the cooldown refund instead (see the note in the tick prelude), and the
+# queues had already drained a second before it. Worth keeping anyway - it closes the window the
+# level-change branch of the tick cannot, because a save and quit tears the world down before that
+# branch runs.
+#
+# Nothing is destroyed here on purpose. The pawns and their effects are about to be collected with
+# the world, so reaching for them is the crash rather than the cleanup - all we have to do is stop
+# holding references and stop the drain from waking up again.
+def abandon_clones(reason: str) -> int:
+    n = len(_clones) + len(_pending_cleanup) + len(_ending_derez)
+    _clones.clear()
+    _pending_cleanup.clear()
+    _pending_not_before.clear()
+    _ending_derez.clear()
+    if n:
+        diag.info(f"[Doppelganger] dropped {n} clone reference(s) untouched: {reason}")
+    return n
+
+
+@hook("WillowGame.WillowPlayerController:ReturnToTitleScreen", Type.PRE)
+def _on_return_to_title(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("digijack._on_return_to_title")
+    abandon_clones("save and quit")
+
+
+@hook("WillowGame.WillowPlayerController:PreClientTravel", Type.PRE)
+def _on_pre_client_travel(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("digijack._on_pre_client_travel")
+    abandon_clones("travel")
+
+
 def _drain_pending_cleanup() -> None:
     """Destroy anything queued, from our own tick rather than the engine's."""
     if not _pending_cleanup:
@@ -5711,6 +5784,9 @@ def _drain_pending_cleanup() -> None:
     drained_last = not _pending_cleanup
     for path in pending:
         pawn = _resolve_pawn(path)
+        if pawn is not None and not _is_digijack_pawn(pawn):
+            diag.info(f"[Doppelganger] queue: {path} no longer resolves to a clone; left alone")
+            continue
         if pawn is None:
             continue
         try:
@@ -6040,28 +6116,32 @@ _refund_last_time: float | None = None
 _refund_direction = 0                    # +1: the pool counts down (subtract), -1: counts up (add); 0: not measured yet
 
 
-def _apply_cooldown_refund_tick() -> None:
+def _apply_cooldown_refund_tick(pc: UObject) -> None:
     """After an early end: once the engine has the cooldown running, drain the refund off the pool
     over END_EARLY_REFUND_SECONDS (TPS boosts the consumption rate for 3 s rather than refunding at
     once). BL2 fills the pool at CAST (StartActiveSkillCooldown fired with the next activation, not
     at the end, 2026-09-15), so the pool is edited here from the tick. The pool's direction is
     measured on the first slice rather than assumed."""
     global _early_end_refund, _refund_last_time, _refund_direction
-    if _early_end_refund <= 0.0 or _active or _pc is None:
+    # `pc` is the controller the engine is ticking right now, never the module-level _pc that was
+    # captured when the skill started: this runs after the skill has ended, which is exactly when
+    # a save and quit can free the cached one underneath it. A native read through a dangling
+    # UObject is an access violation, not a Python exception, so the try below cannot catch it.
+    if _early_end_refund <= 0.0 or _active or pc is None:
         _refund_last_time = None
         return
     try:
-        if not _pc.IsActionSkillOnCooldown():
+        if not pc.IsActionSkillOnCooldown():
             _refund_last_time = None
             return
-        pool = _pc.SkillCooldownPool.Data
+        pool = pc.SkillCooldownPool.Data
         if pool is None:
             return
         now = _game_now()
         if _refund_last_time is None:
             _refund_last_time = now
             diag.info(f"[Doppelganger] cooldown refund: {_early_end_refund:.1f}s over {END_EARLY_REFUND_SECONDS:.0f}s "
-                                   f"(remaining {float(_pc.GetSkillCooldownTimeRemaining()):.1f}s, pool {float(pool.GetCurrentValue()):.1f} of {float(pool.GetMaxValue()):.1f})")
+                                   f"(remaining {float(pc.GetSkillCooldownTimeRemaining()):.1f}s, pool {float(pool.GetCurrentValue()):.1f} of {float(pool.GetMaxValue()):.1f})")
             return
         dt = max(0.0, min(0.5, now - _refund_last_time))
         _refund_last_time = now
@@ -6069,10 +6149,10 @@ def _apply_cooldown_refund_tick() -> None:
             return
         slice_ = min(_early_end_refund, _early_end_refund_rate() * dt)
         current = float(pool.GetCurrentValue())
-        before = float(_pc.GetSkillCooldownTimeRemaining())
+        before = float(pc.GetSkillCooldownTimeRemaining())
         if _refund_direction == 0:
             pool.SetCurrentValue(Value=max(0.0, current - slice_))
-            after = float(_pc.GetSkillCooldownTimeRemaining())
+            after = float(pc.GetSkillCooldownTimeRemaining())
             if after > before + 0.01:                    # the pool counts up: refund by adding
                 _refund_direction = -1
                 pool.SetCurrentValue(Value=min(float(pool.GetMaxValue()), current + slice_))
@@ -6087,7 +6167,7 @@ def _apply_cooldown_refund_tick() -> None:
         if _early_end_refund <= 0.001:
             _early_end_refund = 0.0
             _refund_last_time = None
-            diag.info(f"[Doppelganger] cooldown refund done: remaining {float(_pc.GetSkillCooldownTimeRemaining()):.1f}s")
+            diag.info(f"[Doppelganger] cooldown refund done: remaining {float(pc.GetSkillCooldownTimeRemaining()):.1f}s")
     except Exception:
         _early_end_refund = 0.0
         _refund_last_time = None
@@ -6179,6 +6259,7 @@ def _on_deferred_skill_time(
     ret: None,
     func: BoundFunction,
 ) -> tuple[type[Block], float] | None:
+    diag.hcrumb("digijack._on_deferred_skill_time")
     """
     Report our remaining duration when the HUD asks the skill for it.
 
@@ -6212,6 +6293,7 @@ def _on_deferred_skill_time(
 
 @hook("WillowGame.ActionSkill:OnActionSkillTick")
 def _on_skill_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("digijack._on_skill_tick")
     """
     Per-frame guard that runs BEFORE DeathtrapActionSkill's own tick body.
 
@@ -6274,6 +6356,9 @@ LOG_STEPS = False        # per-frame breadcrumbs of the skill tick (a debugging 
 
 
 def _step(name: str) -> None:
+    # diag.info goes to the buffered SDK log, which a freeze loses; diag.crumb goes to
+    # doppel_crumbs.log a line at a time, which it does not. See `doppeldiag crumbs on`.
+    diag.crumb(name)
     if LOG_STEPS:
         diag.info("[Doppelganger] . " + name)
 

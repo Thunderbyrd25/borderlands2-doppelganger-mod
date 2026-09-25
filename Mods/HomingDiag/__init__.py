@@ -33,7 +33,8 @@ from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
 LOG = "[HomingDiag]"
 DEF_LEAF = "Projectile_WristLaserBlast"
-TRACK_SECONDS = 1.5
+DEF_LEAVES = (DEF_LEAF, "Projectile_DigiJack_BadassShot_Child")     # the badass barrage's homing children too
+TRACK_SECONDS = 6.0
 SAMPLE_INTERVAL = 0.1
 MAX_TRACKED = 24
 
@@ -56,7 +57,7 @@ def _now() -> float:
 
 def _is_wrist_bolt(proj: UObject) -> bool:
     d = _safe(lambda: proj.Definition)
-    return d is not None and str(_safe(lambda: d.Name, "")) == DEF_LEAF
+    return d is not None and str(_safe(lambda: d.Name, "")) in DEF_LEAVES
 
 
 def _vec(v) -> tuple[float, float, float]:
@@ -148,7 +149,7 @@ def _flush_pending(now: float) -> None:
         if d is not None:
             unrealsdk.logging.info(f"{LOG} other  {_name(proj)} def={_name(d)} by {_name(_safe(lambda: proj.Instigator))} "
                                    f"phys={_safe(lambda: int(proj.Physics), '?')} speed={_len(_safe(lambda: _vec(proj.Velocity), (0.0, 0.0, 0.0))):.0f}")
-            if _name(d) != DEF_LEAF:
+            if _name(d) not in DEF_LEAVES:
                 _probe(proj, d)
             _pending_defs.pop(path, None)
         elif proj is None or now - t0 > 1.0:
@@ -166,7 +167,8 @@ def _probe(proj, d) -> None:
         unrealsdk.logging.info(f"{LOG} probe  {_name(proj)} {len(comps)} components")
         for c in comps[:16]:
             unrealsdk.logging.info(f"{LOG}   comp {_name(c)} class={_name(_safe(lambda: c.Class))} staticmesh={_name(_safe(lambda: c.StaticMesh))} "
-                                   f"template={_name(_safe(lambda: c.Template))} hiddengame={_safe(lambda: bool(c.HiddenGame))} attached={_safe(lambda: bool(c.bAttached))}")
+                                   f"template={_name(_safe(lambda: c.Template))} hiddengame={_safe(lambda: bool(c.HiddenGame))} attached={_safe(lambda: bool(c.bAttached))} "
+                                   f"active={_safe(lambda: bool(c.bIsActive))} auto={_safe(lambda: bool(c.bAutoActivate))} scale={_safe(lambda: float(c.Scale))}")
         atts = _safe(lambda: list(d.BodyComposition.Attachments), []) or []
         for k, a in enumerate(atts[:12]):
             unrealsdk.logging.info(f"{LOG}   att[{k}] name={_safe(lambda: str(a.Data.Name))} type={_safe(lambda: int(a.Data.Type), '?')} "

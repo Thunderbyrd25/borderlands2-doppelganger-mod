@@ -9,6 +9,13 @@ trailers and must NOT be emptied this way.
 
 Usage:  python upk_neutralize.py <in.upk> <out.upk> <export path prefix> [...]
         python upk_neutralize.py <in.upk> <out.upk> --retype=<class path> <export path> [...]
+        python upk_neutralize.py <in.upk> <out.upk> --exact <export path> [...]
+
+--exact matches the named exports and nothing under them. The default is a prefix
+match, which also takes an object's subobjects: retyping the four TPS
+OzParticleModuleLocationLine modules swallowed their eight child
+DistributionVectorParticleParameter objects as well, and those are a class BL2 has
+and a component header the new class would not account for.
 
 --retype=<class path> re-classes the listed exports to an existing class import
 of the file (e.g. WillowGame.Behavior_DebugMessage) and empties their data;
@@ -27,7 +34,7 @@ NATIVE = {"Material", "MaterialInstanceConstant", "Texture2D", "StaticMesh", "Sk
           "PhysicsAsset", "Package", "ShaderCache"}
 
 
-def main(src, out, prefixes, to_package=False, force_package=False, retype=None):
+def main(src, out, prefixes, to_package=False, force_package=False, retype=None, exact=False):
     p = Package(src)
     d = p.buf
     none_idx = p.name_index["None"]
@@ -42,7 +49,7 @@ def main(src, out, prefixes, to_package=False, force_package=False, retype=None)
             cls = p.obj_path(e["class"]).split(".")[-1]
         except Exception:
             continue
-        if not any(path == x or path.startswith(x + ".") for x in prefixes):
+        if not any(path == x or (not exact and path.startswith(x + ".")) for x in prefixes):
             continue
         if retype:
             struct.pack_into("<i", d, e["entry_pos"], -(new_cls + 1))
@@ -101,4 +108,5 @@ def main(src, out, prefixes, to_package=False, force_package=False, retype=None)
 if __name__ == "__main__":
     args = [a for a in sys.argv[3:] if not a.startswith("--")]
     retype = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--retype=")), None)
-    main(sys.argv[1], sys.argv[2], args, "--natives-to-package" in sys.argv, "--force-package" in sys.argv, retype)
+    main(sys.argv[1], sys.argv[2], args, "--natives-to-package" in sys.argv, "--force-package" in sys.argv,
+         retype, "--exact" in sys.argv)

@@ -29,6 +29,7 @@ from unrealsdk.commands import add_command
 from unrealsdk.hooks import Block, Type
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
+from . import diag
 from .wwise_bank_tool import Bank, Pck, fnv1_32
 
 DLC_NAME = "doppelganger"
@@ -353,11 +354,13 @@ def ensure_installed(where: str) -> None:
 # hooks (listed in __init__'s build_mod; hooks in submodules are not discovered on their own)
 @hook("Engine.DownloadableContentEnumerator:InstallAllDLC", Type.PRE)
 def _on_install_all(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("dlcbundle._on_install_all")
     register_with(obj)
 
 
 @hook("WillowGame.DevelopmentDownloadableContentEnumerator:InstallAllDLC", Type.PRE)
 def _on_install_all_dev(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("dlcbundle._on_install_all_dev")
     register_with(obj)
 
 
@@ -368,14 +371,14 @@ CALLS_TRACE_SECONDS = 0.0            # 0 = off
 _calls_trace_until = 0.0
 
 
-def _calls_trace_start() -> None:
+def _calls_trace_start(seconds: float | None = None) -> None:
     global _calls_trace_until
-    if CALLS_TRACE_SECONDS <= 0:
+    if (seconds or CALLS_TRACE_SECONDS) <= 0:
         return
     try:
         unrealsdk.hooks.log_all_calls(True)
-        _calls_trace_until = time.monotonic() + CALLS_TRACE_SECONDS
-        unrealsdk.logging.info(f"{_LOG} calls trace armed for {CALLS_TRACE_SECONDS:.0f}s (unrealsdk.calls.tsv)")
+        _calls_trace_until = time.monotonic() + (seconds or CALLS_TRACE_SECONDS)
+        unrealsdk.logging.info(f"{_LOG} calls trace armed for {(seconds or CALLS_TRACE_SECONDS):.0f}s (unrealsdk.calls.tsv)")
     except Exception as e:
         unrealsdk.logging.info(f"{_LOG} log_all_calls unavailable: {e}")
 
@@ -394,6 +397,7 @@ def calls_trace_tick() -> None:
 
 @hook("Engine.DownloadableContentEnumerator:InstallAllDLC", Type.POST)
 def _after_install_all(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("dlcbundle._after_install_all")
     if _registered_via is not None:
         _fire_installed("InstallAllDLC")
     _calls_trace_start()
@@ -401,12 +405,14 @@ def _after_install_all(obj: UObject, args: WrappedStruct, ret: None, func: Bound
 
 @hook("WillowGame.DevelopmentDownloadableContentEnumerator:InstallAllDLC", Type.POST)
 def _after_install_all_dev(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("dlcbundle._after_install_all_dev")
     if _registered_via is not None:
         _fire_installed("InstallAllDLC (dev)")
 
 
 @hook("WillowGame.FrontendGFxMovie:Start", Type.PRE)
 def _on_frontend(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("dlcbundle._on_frontend")
     ensure_installed("FrontendGFxMovie:Start")
 
 
@@ -424,6 +430,7 @@ MAX_REFUSED_LOADS = 4          # the menu preload is one or two; a session that 
 
 @hook("WillowGame.WillowPlayerPawnDataManager:LoadDataPackage", Type.PRE)
 def _hold_streaming_until_installed(obj: UObject, args: WrappedStruct, ret: bool, func: BoundFunction):
+    diag.hcrumb("dlcbundle._hold_streaming_until_installed")
     """Refusing this is only meant to stop the menu's preload of Jack's data before the bundle maps
     his audio. It used to refuse for as long as the bundle was not installed, and a session where
     the install never happened could then never finish loading a map with Jack in it: the level came

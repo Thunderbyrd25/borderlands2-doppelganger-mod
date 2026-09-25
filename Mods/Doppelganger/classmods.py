@@ -211,6 +211,35 @@ def _presentations() -> str:
     return f"{added} presentations added to BL2's lists"
 
 
+_materials_done = False
+
+
+def ensure_materials(why: str = "") -> str:
+    """The runtime class-mod materials, built once per session the first time Jack is actually in play:
+    a Jack save finishing its load (characterslot), or a remote Jack pawn showing up (remotejack).
+
+    Until 2026-09-24 this ran inside setup(), at DLC refresh, on every machine and in every session.
+    With it there, Gaige's body on the character-select cliff rendered black for players without the
+    Ultra HD pack; with the pass disabled and nothing else changed, textured. The cause is somewhere in
+    SetParent / the parameter binds on 25 instances of BL2's shared Master_ClassMod_02 at that moment
+    (copying the cooked TPS instance as a template instead crashes the render thread: it inherits
+    bHasStaticPermutationResource with no resource behind it). So the pass now waits for a session
+    that needs the materials at all, which a Gaige session never does."""
+    global _materials_done
+    if _materials_done:
+        return "already built"
+    defs = [_find("ClassModDefinition", f"{COM_GROUP}.ClassMod_Doppelganger_{leaf}") for leaf in COMS]
+    if any(d is None for d in defs):
+        return "package objects missing"
+    try:
+        note = _runtime_materials(defs)
+    except Exception:
+        note = "materials failed: " + traceback.format_exc().splitlines()[-1][:160]
+    _materials_done = not note.startswith("materials failed")
+    _log(f"runtime materials ({why or 'on demand'}): {note}")
+    return note
+
+
 def _runtime_materials(defs: list) -> str:
     """Give each definition an OverrideMaterial instanced from BL2's own class-mod master, with the TPS
     instance's parameters copied over (same route as the FX materials in skills.py)."""
@@ -345,10 +374,6 @@ def setup(force: bool = False) -> str:
         notes.append(_presentations())
     except Exception:
         notes.append("presentations failed: " + traceback.format_exc().splitlines()[-1][:160])
-    try:
-        notes.append(_runtime_materials(defs))
-    except Exception:
-        notes.append("materials failed: " + traceback.format_exc().splitlines()[-1][:160])
     parts = _prefix_parts()
     try:
         notes.append(_join_main_game_libraries(defs, parts, balances))
@@ -362,6 +387,7 @@ def setup(force: bool = False) -> str:
 
 @hook("WillowGame.WillowGameViewportClient:NotifyDlcRefreshComplete", Type.PRE)
 def _on_dlc_refresh_complete(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("classmods._on_dlc_refresh_complete")
     """The menu's DLC pass is over and the startup last-save load follows (~15 s later); a save
     holding one of our COMs decodes through the asset libraries, so they must exist by then."""
     from . import rooting
@@ -391,6 +417,7 @@ _pickup_rotations_logged = 0
 
 @hook("WillowGame.WillowItem:AttachMeshToPickup", Type.POST)
 def _on_attach_mesh_to_pickup(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("classmods._on_attach_mesh_to_pickup")
     global _pickup_rotations_logged
     try:
         if obj.Class.Name != "WillowClassMod":
@@ -523,7 +550,12 @@ def tick() -> None:
     _next_try = now + (10.0 if _done else 3.0)
     if _done:
         reg = _registered()
-        mats = _materials_applied()
+        # The materials left setup() on 2026-09-24 (they are built on demand, see ensure_materials);
+        # this tick only ever runs with Jack in play, so ask for them here too. It used to gate the
+        # customization re-registration below on _materials_applied(), which setup() no longer makes
+        # true, so after another character's preview pruned Jack's list nothing ever put it back and
+        # his cliff stand-in had no head or skin to wear (user, 2026-09-25).
+        ensure_materials("tick")
         from . import customs
         try:
             from mods_base import get_pc
@@ -534,9 +566,9 @@ def tick() -> None:
             customs.ensure_pawn_customized(characterslot.character_pawn(pc))
         except Exception:
             pass
-        if reg and mats and _pools_bound() and customs.registered():
+        if reg and _pools_bound() and customs.registered():
             return
-        if reg and mats and _pools_bound():          # only the customization list needs re-adding
+        if reg and _pools_bound():                   # only the customization list needs re-adding
             _log("customs: " + customs.register())
             return
     try:

@@ -5,11 +5,17 @@ Find which (LZO-compressed, cooked) packages of a game carry given names in thei
 
 Reads only the summary and the compressed chunks that cover the name table (python-lzo),
 so a whole BL2 install scans in a minute; use it to find where an object is cooked before
-decompressing that one package with Gildor's decompress.exe. Uncompressed packages are read
-directly.
+decompressing that one package. Uncompressed packages are read directly.
+
+A fully compressed package has no readable summary at all, so there is no chunk table to seek
+with: those go through upk_decompress_full, which inflates the whole file. Both games keep their
+script packages and their Startup that way, and before this they came back as "??" with a bogus
+buffer length, which reads like a broken tool rather than a package it cannot open.
 """
 import os, struct, sys
 import lzo
+
+import upk_decompress_full as full
 
 TAG = 0x9E2A83C1
 
@@ -24,6 +30,12 @@ def fstring(t, p):
 
 
 def names_of(path):
+    if full.is_fully_compressed(path):
+        t = full.decompress(path)
+        p = 12
+        _, p = fstring(t, p)
+        nc, no = struct.unpack_from("<ii", t, p + 4)
+        return read_names(t, nc, no)
     with open(path, "rb") as f:
         t = f.read(64 * 1024)
         if len(t) < 32 or struct.unpack_from("<I", t, 0)[0] != TAG:
