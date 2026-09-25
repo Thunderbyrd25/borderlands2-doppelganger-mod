@@ -282,26 +282,32 @@ def _steer_beams(pc: UObject, pawn: UObject, st: dict) -> None:
 
 
 # --- entry ----------------------------------------------------------------------------------------------------
+_coop = False
+_coop_check_at = 0.0
+COOP_CHECK_SECONDS = 2.0
+
+
 def tick(pc: UObject) -> None:
     """Every frame from digijack's PlayerTick hook, on every instance, for whoever the local player is."""
-    global _scan_next, _map_started, _last_world
+    global _scan_next, _map_started, _last_world, _coop_check_at, _coop
     try:
-        if pc is None or pc.Pawn is None:
-            return
-        if _net_mode(pc) == 0:
-            return
-        # Solo play is an online session too (NetMode 2, "Creating online session" at the menu),
-        # so this used to run every frame for a player alone, with a find_all over the pawns once
-        # a second (21 ms worst, doppelperf 2026-09-25). Other players means other PRIs.
-        try:
-            # the PRI array holds the menu stand-ins' PRIs too, so it read 2+ alone (doppelperf, 2026-09-25):
-            # a listen server knows its player count; a client (no Game) is always in someone's game
-            game = pc.WorldInfo.Game
-            if game is not None and int(game.NumPlayers) <= 1:
-                return
-        except Exception:  # noqa: BLE001
-            return
         now = time.monotonic()
+        # Whether anyone else is here is decided once every COOP_CHECK_SECONDS: the five property
+        # reads it takes were 210 us of every frame for a player alone (doppelperf, 2026-09-25).
+        # Solo play is an online session too (NetMode 2), and the PRI array holds the menu
+        # stand-ins' PRIs, so the listen server's own player count is the test; a client (no
+        # Game object) is always in someone's game.
+        if now >= _coop_check_at:
+            _coop_check_at = now + COOP_CHECK_SECONDS
+            _coop = False
+            if pc is not None and pc.Pawn is not None and _net_mode(pc) != 0:
+                try:
+                    game = pc.WorldInfo.Game
+                    _coop = game is None or int(game.NumPlayers) > 1
+                except Exception:  # noqa: BLE001
+                    _coop = False
+        if not _coop:
+            return
         try:
             world = pc.WorldInfo._path_name()
         except Exception:  # noqa: BLE001
