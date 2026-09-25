@@ -699,7 +699,13 @@ def recount_points(pc: UObject, why: str, force: bool = False) -> str:
     except Exception:  # noqa: BLE001
         return "unreadable: " + traceback.format_exc().splitlines()[-1]
     want = max(0, earned_points(level) - spent)
-    key = (level, spent, want)
+    # The key carries the balance the engine currently shows. Without it, one write per (level,
+    # spend) was all this ever did: the engine recomputes unspent from its own uncapped formula on
+    # a reload or a skill-screen open (78 at level 80 with the first point at 3, against the cap's
+    # 68) and handed the difference back, and "already corrected" let it stand - a capped character
+    # came back from a save and quit with 10 spare points (user, 2026-09-25). A changed balance is a
+    # new case; the settle test above still keeps this to at most one write a second.
+    key = (level, spent, want, have)
     if have == want:
         _last_recount = key
         return f"level {level}: {spent} spent, {have} unspent, correct"
