@@ -367,7 +367,7 @@ def setup(force: bool = False) -> str:
         else:
             notes.append(f"pool {leaf} missing")
     notes.append("class pools set")
-    notes.append(_ensure_lobelia_entry())
+    notes.append(_ensure_class_lists())
     for b in balances:
         try:
             b.DlcItemSet = None          # never DLC content: the licence gate would refuse it (see the module doc)
@@ -577,7 +577,16 @@ def _materials_applied() -> bool:
 # with a weight of the same shape built for his class id, and put back if the list is refilled; not
 # while the list is still empty, so whatever fills it is not pre-empted.
 LOBELIA_ALL = "GD_Lobelia_Itempools.ClassModPools.Pool_ClassMod_Lobelia_All"
-LOBELIA_WEIGHT = "Doppelganger_LobeliaWeight"        # in Transient, like the stock ones
+# Tina's alignment class mods (Dragon Keep, "Aster") come from GD_Aster_ItemPools.ClassModPools.
+# Pool_ClassMod_00_Aster: the storage lockers' Aster_ClassMod list, the cash chests and Buttstallion.
+# On disk it lists the six classes' pools at a plain 1 each; Jack's Pool_ClassMod_Doppelganger_08_Aster
+# was never in it, so the Sorcerer only came from `doppelcom give` (user, 2026-09-25). Same repair as
+# the tubby list, in whichever shape the list has at runtime.
+ASTER_LIST = "GD_Aster_ItemPools.ClassModPools.Pool_ClassMod_00_Aster"
+CLASS_LISTS = (                          # (label, list, Jack's pool leaf, name for his class-check weight)
+    ("lobelia", LOBELIA_ALL, POOLS["LobeliaClassMods"], "Doppelganger_LobeliaWeight"),
+    ("aster", ASTER_LIST, POOLS["AsterClassMods"], "Doppelganger_AsterWeight"),
+)
 
 
 def _describe_probability(p) -> str:
@@ -590,17 +599,17 @@ def _describe_probability(p) -> str:
         return "unreadable"
 
 
-def _lobelia_weight(class_id, template):
+def _class_weight(class_id, template, name: str):
     """Jack's weight, a copy of a stock one (template: its ValueFormula's other terms) with its own two
     attributes and resolvers aimed at his class id. Never shares the stock objects."""
-    existing = _find("AttributeInitializationDefinition", f"Transient.{LOBELIA_WEIGHT}")
+    existing = _find("AttributeInitializationDefinition", f"Transient.{name}")
     if existing is not None:
         return existing
     transient = _find("Package", "Transient")
-    init = construct_object("AttributeInitializationDefinition", transient, LOBELIA_WEIGHT, 0, template)
+    init = construct_object("AttributeInitializationDefinition", transient, name, 0, template)
 
-    def attribute(name, source, ctx_cls, val_cls):
-        attr = construct_object("AttributeDefinition", init, name, 0, source)
+    def attribute(attr_name, source, ctx_cls, val_cls):
+        attr = construct_object("AttributeDefinition", init, attr_name, 0, source)
         ctx = construct_object(ctx_cls, attr, f"{ctx_cls}_0")
         val = construct_object(val_cls, attr, f"{val_cls}_0")
         val.PlayerClassId = class_id
@@ -618,50 +627,72 @@ def _lobelia_weight(class_id, template):
     return init
 
 
-def _ensure_lobelia_entry() -> str:
-    pool = _find("ItemPoolDefinition", LOBELIA_ALL)
-    ours = _find("ItemPoolDefinition", f"{POOL_GROUP}.{POOLS['LobeliaClassMods']}")
+def _is_class_weight(init) -> bool:
+    """A stock entry weighted by the class check (the runtime Lobelia shape), not a plain weight."""
+    try:
+        chain = init.ValueFormula.Multiplier.BaseValueAttribute.ValueResolverChain
+        return len(chain) > 0 and chain[0].Class.Name == "PlayerClassAttributeValueResolver"
+    except Exception:
+        return False
+
+
+def _ensure_class_list_entry(label: str, list_path: str, leaf: str, weight_name: str) -> str:
+    """Jack's pool in one of the lists that hold a pool per class, weighted like the stock entries:
+    with the class-check shape, his own weight object (_class_weight); with a plain weight (Tina's
+    list as it is on disk: six pools at 1 each), a copy of it."""
+    pool = _find("ItemPoolDefinition", list_path)
+    ours = _find("ItemPoolDefinition", f"{POOL_GROUP}.{leaf}")
     class_id = _find("PlayerClassIdentifierDefinition", CLASS_ID_PATH)
     if pool is None or ours is None or class_id is None:
-        return f"lobelia: {'list' if pool is None else 'our pool' if ours is None else 'class id'} not resident"
+        return f"{label}: {'list' if pool is None else 'our pool' if ours is None else 'class id'} not resident"
     items = pool.BalancedItems
     if not len(items):
-        return "lobelia: list still empty"
+        return f"{label}: list still empty"
     ours_path = ours._path_name()
     mine, template = None, None
     for b in items:
         entry_pool = b.ItmPoolDefinition
         if entry_pool is not None and entry_pool._path_name() == ours_path:
             mine = b
-        elif template is None and b.Probability.InitializationDefinition is not None:
+        elif template is None and entry_pool is not None:
             template = b
     if template is None:
-        return "lobelia: no stock entry to copy the weight from"
-    weight_path = f"Transient.{LOBELIA_WEIGHT}"
-    if mine is not None:
-        init = mine.Probability.InitializationDefinition
-        if init is not None and init._path_name() == weight_path:
-            return "lobelia: our pool listed"
-    weight = _lobelia_weight(class_id, template.Probability.InitializationDefinition)
+        return f"{label}: no stock entry to copy the weight from"
     ref = template.Probability
-    if mine is not None:                     # the entry 0.9.7-dev added with the Assassin's weight
+    class_shaped = _is_class_weight(ref.InitializationDefinition)
+    weight = _class_weight(class_id, ref.InitializationDefinition, weight_name) if class_shaped else ref.InitializationDefinition
+    if mine is not None:
+        cur = mine.Probability.InitializationDefinition
+        cur_path = cur._path_name() if cur is not None else None
+        want_path = weight._path_name() if weight is not None else None
+        if cur_path == want_path and float(mine.Probability.BaseValueConstant) == float(ref.BaseValueConstant):
+            return f"{label}: our pool listed"
         mine.Probability.InitializationDefinition = weight
+        mine.Probability.BaseValueConstant = float(ref.BaseValueConstant)
+        mine.Probability.BaseValueScaleConstant = float(ref.BaseValueScaleConstant)
         how = "re-weighted"
     else:
         prob = unrealsdk.make_struct("AttributeInitializationData", BaseValueConstant=float(ref.BaseValueConstant),
-                                     BaseValueAttribute=None, InitializationDefinition=weight,
+                                     BaseValueAttribute=None if class_shaped else ref.BaseValueAttribute,
+                                     InitializationDefinition=weight,
                                      BaseValueScaleConstant=float(ref.BaseValueScaleConstant))
         items.emplace_struct(ItmPoolDefinition=ours, InvBalanceDefinition=None, Probability=prob,
                              bDropOnDeath=bool(template.bDropOnDeath))
         mine = items[len(items) - 1]
         how = f"added as entry {len(items)}"
-    formula = weight.ValueFormula
-    note = (f"lobelia: {ours.Name} {how} of {pool.Name} ({_describe_probability(mine.Probability)}; "
-            f"multiplier {formula.Multiplier.BaseValueAttribute.ValueResolverChain[0].PlayerClassId.Name}, "
-            f"level {formula.Level.BaseValueAttribute.ValueResolverChain[0].PlayerClassId.Name}; "
-            f"template {template.ItmPoolDefinition.Name if template.ItmPoolDefinition else None})")
+    shape = "a plain weight, as the stock entries"
+    if class_shaped:
+        formula = weight.ValueFormula
+        shape = (f"class check {formula.Multiplier.BaseValueAttribute.ValueResolverChain[0].PlayerClassId.Name}, "
+                 f"drop weight {formula.Level.BaseValueAttribute.ValueResolverChain[0].PlayerClassId.Name}")
+    note = (f"{label}: {ours.Name} {how} of {pool.Name} ({_describe_probability(mine.Probability)}; {shape}; "
+            f"template {template.ItmPoolDefinition.Name})")
     unrealsdk.logging.info(f"{TAG} class mods: {note}")      # rare: once per session, again only if the list is refilled
     return note
+
+
+def _ensure_class_lists() -> str:
+    return "; ".join(_ensure_class_list_entry(*row) for row in CLASS_LISTS)
 
 
 def tick() -> None:
@@ -715,7 +746,7 @@ def tick() -> None:
         _t = diag.section("classmods.tick customs ensure_*", _t)
         pools, creg = _pools_bound(), customs.registered()
         diag.section("classmods.tick pools+registered", _t)
-        _ensure_lobelia_entry()                  # logs its own adds
+        _ensure_class_lists()                    # logs its own adds
         if reg and pools and creg:
             return
         if reg and pools:                            # only the customization list needs re-adding
@@ -1267,6 +1298,7 @@ ROLL_ALIASES = {
     # (the class id's LobeliaClassMods, Jack's Pool_ClassMod_Doppelganger_07_Lobelia)
     "lobelia": "GD_Lobelia_Itempools.ClassModPools.Pool_ClassMod_Lobelia_All",
     "legendary": "GD_Itempools.ClassModPools.Pool_ClassMod_06_Legendary",
+    "aster": "GD_Aster_ItemPools.ClassModPools.Pool_ClassMod_00_Aster",      # Tina's alignment class mods
 }
 
 

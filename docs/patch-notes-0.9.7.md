@@ -20,6 +20,7 @@ Digi-Jacks and skills
 
 Class mods
 - Tubbies now drop Jack's Legendary Economist, Antagonist and Protagonist, weighted toward your own class the same way as everyone else's (Ultimate Vault Hunter Mode only, as in vanilla).
+- Jack's Tiny Tina's Assault on Dragon Keep class mod (the Sorcerer) now drops from the same places as the other characters' (Dragon Keep's storage lockers, cash chests and Buttstallion), weighted toward your own class.
 - Projection now actually grants its Hyperion gun damage and Hyperion accuracy (a tighter resting crosshair on Hyperion guns), and the card says so.
 
 Skill points
