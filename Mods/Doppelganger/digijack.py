@@ -1866,6 +1866,49 @@ def _ground_watchdog(now: float) -> None:
             pass
 
 
+# --- arrival watch: does the player fall after a map change? -----------------------------------------
+# User report 2026-09-25: with clones out, travelling into some maps drops Jack through the floor.
+# Nothing in the mod writes the player's physics, collision or location (every such write is on a
+# clone found by WillowAIPawn class), so this measures before anything is changed: for 20 s after the
+# player's pawn is new it samples Z / Physics / Base at 4 Hz and writes one line if the player drops
+# more than 1000 units, with how long ago clones or the skill were last active. Silent otherwise.
+_arrival = {"pawn": "", "until": 0.0, "z0": 0.0, "next": 0.0, "logged": False}
+_last_clone_activity = 0.0
+_low_spawn_health_logged = 0
+
+
+def _arrival_watch(now: float, pc) -> None:
+    global _last_clone_activity
+    if _clones or _active:
+        _last_clone_activity = now
+    try:
+        pawn = pc.Pawn
+        if pawn is None or pawn.Class.Name != "WillowPlayerPawn":
+            return
+        path = pawn._path_name()
+    except Exception:  # noqa: BLE001
+        return
+    a = _arrival
+    if path != a["pawn"]:
+        a.update(pawn=path, until=now + 20.0, z0=float(pawn.Location.Z), next=now + 0.25, logged=False)
+        return
+    if a["logged"] or now > a["until"] or now < a["next"]:
+        return
+    a["next"] = now + 0.25
+    try:
+        z = float(pawn.Location.Z)
+        if z < a["z0"] - 1000.0:
+            a["logged"] = True
+            base = pawn.Base
+            unrealsdk.logging.warning(
+                f"[Doppelganger] arrival watch: player fell {a['z0'] - z:.0f} units within "
+                f"{20.0 - (a['until'] - now):.1f}s of arriving (z {a['z0']:.0f} -> {z:.0f}, physics {int(pawn.Physics)}, "
+                f"base {base.Name if base is not None else None}, collideWorld {bool(pawn.bCollideWorld)}, "
+                f"clones/skill last active {now - _last_clone_activity:.1f}s ago, clones now {len(_clones)})")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _clone_watch_tick(now: float) -> None:
     global _clone_watch_next
     if now >= _clone_watch_until or now < _clone_watch_next:
@@ -2070,6 +2113,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         _sync_head_slot(_now_tick)
         _prewarm_head(_now_tick)
         _head_choices_tick(_now_tick, obj)
+        _arrival_watch(_now_tick, obj)
         _clone_watch_tick(_now_tick)
         _head_watch_tick(_now_tick)
     _ts = _tick_lap("assets poll", _ts)
@@ -4988,6 +5032,14 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
 
 
 def _cleanup_pawn(clone: UObject) -> None:
+    try:
+        skills.release_shield_copy(_pawn_path(clone), "cleanup")      # You Have My Shield's copy goes first
+    except Exception:  # noqa: BLE001
+        pass
+    _cleanup_pawn_body(clone)
+
+
+def _cleanup_pawn_body(clone: UObject) -> None:
     """
     Full cleanup for a clone pawn (ours OR the native one). Confirmed in-game that manually
     replicating individual visual/HUD hide steps (bHidden, Mesh.SetHidden(),
@@ -6763,13 +6815,34 @@ def abandon_clones(reason: str) -> int:
 @hook("WillowGame.WillowPlayerController:ReturnToTitleScreen", Type.PRE)
 def _on_return_to_title(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     diag.hcrumb("digijack._on_return_to_title")
+    try:
+        skills.release_all_shield_copies("save and quit")
+    except Exception:  # noqa: BLE001
+        pass
     abandon_clones("save and quit")
 
 
 @hook("WillowGame.WillowPlayerController:PreClientTravel", Type.PRE)
 def _on_pre_client_travel(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     diag.hcrumb("digijack._on_pre_client_travel")
+    try:
+        skills.release_all_shield_copies("travel")
+    except Exception:  # noqa: BLE001
+        pass
     abandon_clones("travel")
+
+
+# Fast travel and level transitions never call PreClientTravel (none in the 2026-09-26 calls trace):
+# the old map is streamed out by CommitMapChange, and PreCommitMapChange is the last point before
+# that where the map is still whole. The population system destroys its own AI here; our clones are
+# not population actors, so You Have My Shield's copies are ours to remove (see skills._shield_copies).
+@hook("Engine.GameInfo:PreCommitMapChange", Type.PRE)
+def _on_pre_commit_map_change(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("digijack._on_pre_commit_map_change")
+    try:
+        skills.release_all_shield_copies("map change")
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.error("[Doppelganger] shield copies at map change: " + traceback.format_exc().splitlines()[-1])
 
 
 def _drain_pending_cleanup() -> None:
@@ -7516,15 +7589,29 @@ def _tick_lifecycle() -> None:
                 if not entry.get("hp_logged") and now - entry.get("spawned", now) >= 0.5:
                     entry["hp_logged"] = True     # SetMaxHealth does not stick on pool-backed health; the clone skill scales it (v40)
                     diag.info(f"[Doppelganger] clone health settled at {pawn.GetMaxHealth():.0f} (x {entry.get('health_mult', 1.0):.2f} over the engine's level value)")
-                    # Optimism: the pool has settled, so the missing health can be taken now (max unchanged).
+                    # The pool has settled, so the clone's health is set here: max x Optimism's spawn
+                    # fraction (1.0 without it). Always, not only for Optimism: gear given to the clone
+                    # at spawn can leave its current health far below its max. An adaptive shield under
+                    # You Have My Shield (whose Special02 slot is a max-health modifier) left clones at
+                    # about 1 of 29996, so the first decay tick at 2 s "decayed" them (user, 2026-09-25).
                     frac = entry.get("spawn_health_fraction", 1.0)
-                    if frac < 1.0:
-                        try:
-                            pawn.SetHealth(pawn.GetMaxHealth() * frac)
+                    try:
+                        max_h = pawn.GetMaxHealth()
+                        before = pawn.GetHealth()
+                        want = max_h * frac
+                        if abs(before - want) > 1.0:
+                            pawn.SetHealth(want)
                             health = pawn.GetHealth()
-                            diag.info(f"[Doppelganger] Optimism: clone spawned at {frac:.0%} health -> {health:.0f}/{pawn.GetMaxHealth():.0f}")
-                        except Exception:
-                            unrealsdk.logging.error("[Doppelganger] Optimism spawn health failed: " + traceback.format_exc().splitlines()[-1])
+                            if frac < 1.0:
+                                diag.info(f"[Doppelganger] Optimism: clone spawned at {frac:.0%} health -> {health:.0f}/{max_h:.0f}")
+                            elif before < want * 0.5:
+                                global _low_spawn_health_logged
+                                _low_spawn_health_logged += 1
+                                if _low_spawn_health_logged <= 6:
+                                    unrealsdk.logging.info(f"[Doppelganger] clone {pawn.Name} came out at {before:.0f}/{max_h:.0f} "
+                                                           f"health (gear on the clone); set to {health:.0f}")
+                    except Exception:
+                        unrealsdk.logging.error("[Doppelganger] clone spawn health failed: " + traceback.format_exc().splitlines()[-1])
                 due = entry.setdefault("next_decay", entry.get("spawned", now) + DECAY_START_SECONDS)
                 ticks = 0
                 while now >= due and ticks < 10:

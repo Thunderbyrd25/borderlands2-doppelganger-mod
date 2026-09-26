@@ -17,6 +17,9 @@ Digi-Jacks and skills
 - Delegation keeps working after the first pair of Digi-Jacks.
 - Winning now restores shield when a Digi-Jack dies with Leadership.
 - Compound Interest is no longer consumed by damage that isn't from a gun (for example an Antagonist shield's slag ball).
+- With You Have My Shield and an adaptive shield, Digi-Jacks no longer come out nearly dead and die straight away.
+- With You Have My Shield, travelling while Digi-Jacks are out no longer ends in an endless loading screen or Jack falling through the floor.
+- Kill skills no longer run out while the game is paused (inventory, menus).
 
 Class mods
 - Tubbies now drop Jack's Legendary Economist, Antagonist and Protagonist, weighted toward your own class the same way as everyone else's (Ultimate Vault Hunter Mode only, as in vanilla).

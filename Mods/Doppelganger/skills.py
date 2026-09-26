@@ -937,7 +937,8 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
     diag.crumb("on_clone_spawned: instance data done")
     if grade("YouHaveMyShield", pc) > 0:
         diag.crumb("on_clone_spawned: share_shield in")
-        share_shield(pc, pawn)
+        if YHMS_SHARE:
+            share_shield(pc, pawn)
         diag.crumb("on_clone_spawned: share_shield out")
     else:
         _fill_bonus_shield(pawn)
@@ -1194,11 +1195,77 @@ def share_shield(pc: UObject, pawn: UObject) -> None:
             diag.crumb("share_shield: GiveTo in")
             copy.GiveTo(Other=pawn, bReady=True, bPlayPickupSound=False)
             diag.crumb("share_shield: GiveTo out")
+            try:
+                _shield_copies[pawn._path_name()] = copy._path_name()
+            except Exception:  # noqa: BLE001
+                pass
             _log_once("shield:ok", f"You Have My Shield: {item.Class.Name} copied to a clone; clone shield now {pawn.GetMaxShieldStrength():.0f}")
             return
         _log_once("shield:noitem", "You Have My Shield: no shield equipped")
     except Exception:
         _log_once("shield:fail", "You Have My Shield failed: " + traceback.format_exc().splitlines()[-1])
+
+
+# Each clone's copy of the player's shield, and its removal (user, 2026-09-26: with You Have My
+# Shield specced, travelling with clones out ended in an infinite load or Jack falling through the
+# floor). BL2's TryToShareShields makes the same copy for Deathtrap (IsSkillActive(ShareShieldsSkill),
+# CreateClone, bDropOnDeath = False, GiveTo; read off its bytecode) and nothing removes it because
+# Deathtrap is destroyed and the copy with it. Our clones refuse Destroy() and linger as zombies, so
+# every Digi-Jack of a cast, replacements included, left a live copy of the player's shield in the
+# world, and the travel ran with all of them. The copy now goes when its clone is cleaned up, and the
+# live clones' copies just before a travel or a save and quit. YHMS_SHARE off (doppelskill yhmsshare)
+# skips the copy entirely, for telling our copy apart from the rest of the skill.
+#
+# The first version of this never removed anything (still infinite loads, 2026-09-26). The traced
+# fast travel showed why, twice over: Destroy() from Python never runs (see release_shield_copy), and
+# fast travel never calls PreClientTravel, so the travel release never fired either. The old map goes
+# out through PrepareMapChange/CommitMapChange, and in that trace the travel came 3 s after the cast,
+# with both clones alive and each copy's Chimera skill running on its clone's mind in Docks_P. During
+# the commit the Docks_P minds went, and from then on nothing that walks WorldInfo's controller list
+# found Jack's controller: AllowPausing, the FakeEntry SeqAct_Teleport and
+# TeleportToFinalDestinationAfterLoad all skipped him, so he was never put at the station (falling
+# through the floor) and the loading movie was never taken down (infinite load). The release now runs
+# at GameInfo.PreCommitMapChange (digijack), where the population system destroys the map's own AI.
+YHMS_SHARE = True
+_shield_copies: dict = {}        # clone pawn path -> its shield copy's path
+
+
+def release_shield_copy(pawn_path: str | None, why: str) -> str:
+    path = _shield_copies.pop(pawn_path or "", None)
+    if not path:
+        return "none"
+    try:
+        item = unrealsdk.find_object("WillowShield", path)
+    except Exception:  # noqa: BLE001
+        item = None
+    if item is None:
+        return "already gone"
+    # Behavior_Destroy, not Destroy. Destroy is native(279), and the SDK calls through ProcessEvent,
+    # which drops any function with a native index without running it: the 2026-09-26 calls trace
+    # has our Destroy() on both copies with no Destroyed after it. Actor.Behavior_Destroy is plain
+    # script, `if (Role == ROLE_Authority) Destroy();`, and nothing between Actor and WillowShield
+    # overrides it.
+    try:
+        item.Behavior_Destroy()
+        gone = bool(item.bDeleteMe)
+    except Exception:  # noqa: BLE001
+        _log_once("shield:release", "You Have My Shield: removing a clone's shield copy failed: "
+                  + traceback.format_exc().splitlines()[-1], always=True)
+        return "failed"
+    return f"destroyed ({path.split('.')[-1]} {'gone' if gone else 'STILL THERE'})"
+
+
+def release_all_shield_copies(why: str) -> int:
+    n, results = 0, []
+    for pawn_path in list(_shield_copies):
+        r = release_shield_copy(pawn_path, why)
+        results.append(r)
+        if r.startswith("destroyed"):
+            n += 1
+    if results:
+        unrealsdk.logging.info(f"{TAG} You Have My Shield: {n} of {len(results)} clone shield "
+                               f"cop{'y' if len(results) == 1 else 'ies'} removed ({why}): {', '.join(results)}")
+    return n
 
 
 # You Have My Shield hands the clone a copy of the item, which is how BL2 shares a shield with
@@ -2152,32 +2219,59 @@ def _trigger_kill_skills(pc: UObject) -> str:
         ok = pc.UpdateKillSkills(bEnable=True)
     pc.KillSkillTimeRemaining = duration
     pc.DurationOfLastKillSkillActivation = duration
-    _kill_skills_until = time.monotonic() + duration
+    _kill_skills_until = _game_clock(pc) + duration
+    global _kill_timer_seen
+    _kill_timer_seen = None
     return f"{'refreshed' if running else f'UpdateKillSkills(True) -> {ok}'} (timer was {remaining:.2f}) for {graded}, {duration:.1f}s"
 
 
 _kill_skills_until = 0.0
 _kill_skill_probe_at = 0.0
+_kill_timer_seen = None          # (game time, KillSkillTimeRemaining) once the deadline has passed
+
+
+def _game_clock(pc) -> float:
+    """WorldInfo.TimeSeconds: stands still while the game is paused (inventory, menus)."""
+    try:
+        return float(pc.WorldInfo.TimeSeconds)
+    except Exception:  # noqa: BLE001
+        return time.monotonic()
 
 
 def _kill_skill_tick(now: float) -> None:
-    """Does the engine run KillSkillTimeRemaining down and switch the skills off? Probe once a
-    second after a Leadership kill; if the timer is not moving, end them ourselves."""
-    global _kill_skill_probe_at, _kill_skills_until
+    """Does the engine run KillSkillTimeRemaining down and switch the skills off? A fallback for a
+    timer that never moves after a Leadership kill. On the game clock: the wall clock kept running
+    while the game was paused, so the kill skills were ended in the inventory while the engine's own
+    timer stood still (user, 2026-09-26). And only a timer that has stopped is ended: a real kill
+    refreshes the engine's timer past our deadline, and that one is running, not stuck."""
+    global _kill_skill_probe_at, _kill_skills_until, _kill_timer_seen
     if not _kill_skills_until:
         return
     pc = _pc()
     if pc is None:
         return
-    if now >= _kill_skills_until + 0.5:
-        _kill_skills_until = 0.0
-        try:
-            if float(pc.KillSkillTimeRemaining) > 0.5 and any(active_skill(k_, pc) is not None for k_ in KILL_SKILLS):
-                pc.KillSkillTimeRemaining = 0.0
-                pc.ForceKillSkillsOff()
-                diag.info(f"{TAG} kill-skill timer never ran down: ForceKillSkillsOff() from the mod")
-        except Exception:
-            _log_once("killskill:off", "ForceKillSkillsOff failed: " + traceback.format_exc().splitlines()[-1])
+    gt = _game_clock(pc)
+    if gt < _kill_skills_until + 0.5:
+        return
+    try:
+        cur = float(pc.KillSkillTimeRemaining)
+        if cur <= 0.5 or not any(active_skill(k_, pc) is not None for k_ in KILL_SKILLS):
+            _kill_skills_until, _kill_timer_seen = 0.0, None        # ended on its own
+            return
+        if _kill_timer_seen is None:
+            _kill_timer_seen = (gt, cur)
+            return
+        t0, v0 = _kill_timer_seen
+        if gt - t0 < 1.0:
+            return
+        _kill_skills_until, _kill_timer_seen = 0.0, None
+        if cur < v0 - 0.2:
+            return                                                  # running down: the engine has it
+        pc.KillSkillTimeRemaining = 0.0
+        pc.ForceKillSkillsOff()
+        diag.info(f"{TAG} kill-skill timer stuck at {cur:.1f}s: ForceKillSkillsOff() from the mod")
+    except Exception:
+        _log_once("killskill:off", "ForceKillSkillsOff failed: " + traceback.format_exc().splitlines()[-1])
 
 
 # Init_Collaborate_DamageBonus_Calc works out the clones' share from two designer attributes on the
@@ -6268,6 +6362,12 @@ def _command(line: str, cmd_len: int) -> None:
             out(f"{TAG} doppelskill grade <leaf> | attr <path> | set <path> <value> | fire <leaf> <event> | active | gear | shield | sponsored | winning | amp [on|off|mode projectile|damage|multiplier] | level [up|xp|set] | respec | tree | starttime | inspire [inspired|disillusioned] [now]")
         elif parts[0] == "grade":
             out(f"{TAG} {parts[1]}: grade {grade(parts[1], pc)}")
+        elif parts[0] == "yhmsshare":
+            global YHMS_SHARE
+            if len(parts) > 1:
+                YHMS_SHARE = parts[1].lower() in ("on", "1", "true")
+            out(f"{TAG} You Have My Shield: shield copy to clones {'on' if YHMS_SHARE else 'OFF'}; "
+                f"{len(_shield_copies)} cop{'y' if len(_shield_copies) == 1 else 'ies'} tracked")
         elif parts[0] == "comsweep":
             out(f"{TAG} " + com_sweep(pc, parts[1] if len(parts) > 1 else None))
         elif parts[0] == "level":

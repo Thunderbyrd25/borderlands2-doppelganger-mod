@@ -48,6 +48,7 @@ HOOKS = (
     digijack._suppress_retiring_projectiles,
     digijack._on_return_to_title,
     digijack._on_pre_client_travel,
+    digijack._on_pre_commit_map_change,
     *playertick.ALL_HOOKS,
     *skills.ALL_HOOKS,
     *characterslot.ALL_HOOKS,
