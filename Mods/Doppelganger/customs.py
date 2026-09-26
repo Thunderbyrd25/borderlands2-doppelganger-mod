@@ -979,11 +979,14 @@ def patch_slot_machine() -> str:
         ours = _find("ItemPoolDefinition", path)
         if ours is None or path in have:
             continue
+        # BL2's BalancedInventoryData is ItmPoolDefinition / InvBalanceDefinition / Probability /
+        # bDropOnDeath; ProbabilityDisplayString is TPS's, and passing it made both calls raise, so the
+        # five skins never reached the slot machine (TypeError in the log, 2026-09-25)
         try:
             prob = unrealsdk.make_struct("AttributeInitializationData", BaseValueConstant=1.0, BaseValueScaleConstant=1.0)
-            pool.BalancedItems.emplace_struct(ItmPoolDefinition=ours, InvBalanceDefinition=None, Probability=prob, ProbabilityDisplayString="100.00%", bDropOnDeath=True)
+            pool.BalancedItems.emplace_struct(ItmPoolDefinition=ours, InvBalanceDefinition=None, Probability=prob, bDropOnDeath=True)
         except Exception:
-            pool.BalancedItems.emplace_struct(ItmPoolDefinition=ours, InvBalanceDefinition=None, ProbabilityDisplayString="100.00%", bDropOnDeath=True)
+            pool.BalancedItems.emplace_struct(ItmPoolDefinition=ours, InvBalanceDefinition=None, bDropOnDeath=True)
             last = pool.BalancedItems[len(pool.BalancedItems) - 1]
             last.Probability.BaseValueConstant = 1.0
             last.Probability.BaseValueScaleConstant = 1.0

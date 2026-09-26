@@ -1287,7 +1287,7 @@ def queue_winning_refresh(pc: UObject, why: str) -> str:
     note = f"{why} with the skill already up, restoring {add:.0f} shield ({per:.0%} x grade {g:.0f} of {mx:.0f})"
     if _winning_logged < 8:
         _winning_logged += 1
-        unrealsdk.logging.info(f"{TAG} Winning: {note}")
+        diag.detail(f"{TAG} Winning: {note}")
     return note
 
 
@@ -1308,8 +1308,8 @@ def winning_tick() -> None:
         if cur >= mx:
             if _winning_paid < 5:
                 _winning_paid += 1
-                unrealsdk.logging.info(f"{TAG} Winning: shield already full ({cur:.0f}/{mx:.0f}), "
-                                       f"nothing restored - any recharge pause here is not ours")
+                diag.detail(f"{TAG} Winning: shield already full ({cur:.0f}/{mx:.0f}), "
+                            f"nothing restored - any recharge pause here is not ours")
             return
         want = min(mx, cur + add)
         # Through the pool attribute, which is what Winning's own graph writes (its SimpleMath adds
@@ -1320,8 +1320,8 @@ def winning_tick() -> None:
             pawn.SetShieldStrength(ShieldValue=want)
         if _winning_paid < 5:
             _winning_paid += 1
-            unrealsdk.logging.info(f"{TAG} Winning: restore written through {via} "
-                                   f"({cur:.0f} -> {want:.0f} of {mx:.0f})")
+            diag.detail(f"{TAG} Winning: restore written through {via} "
+                        f"({cur:.0f} -> {want:.0f} of {mx:.0f})")
     except Exception:  # noqa: BLE001
         _log_once("winning:pay", "Winning restore failed: " + traceback.format_exc().splitlines()[-1])
 
@@ -1449,7 +1449,7 @@ def _on_remote_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction
         if "Quince_Doppel" not in obj._path_name():
             return
         _remote_probe += 1
-        unrealsdk.logging.info(f"{TAG} custom event: {obj.CustomEventName} raised by {obj._path_name()}")
+        diag.detail(f"{TAG} custom event: {obj.CustomEventName} raised by {obj._path_name()}")
     except Exception:  # noqa: BLE001
         pass
 
@@ -1534,7 +1534,7 @@ def _sponsored_damaged_enemy(pc: UObject, enemy: UObject) -> None:
                                                      Parameters=event_params(pc, enemy))
         if _sponsored_raised < 6:
             _sponsored_raised += 1
-            unrealsdk.logging.info(f"{TAG} Sponsored By: raised DamagedEnemy on {enemy.Name}")
+            diag.detail(f"{TAG} Sponsored By: raised DamagedEnemy on {enemy.Name}")
     except Exception:  # noqa: BLE001
         _sponsored_cache.clear()         # a stale handle after a respec or a map change: rebuild next pellet
         _log_once("sponsored:fire", "Sponsored By raise failed: " + traceback.format_exc().splitlines()[-1])
@@ -2622,6 +2622,175 @@ def on_enemy_died(pawn: UObject) -> None:
         _fired["ci:died"] = _fired.get("ci:died", 0) + 1
 
 
+# ---------------------------------------------------------------- Compound Interest pays out cash
+# Optional, off by default (user, 2026-09-25): when Compound Interest pays out, the enemy also drops
+# one on-level money pile per 100% on its counter, rounded down (170% -> 1, 210% -> 2, 1400% -> 14).
+# The payout is the CauseDamage at the end of each Compounding sequence's Damaged chain (different
+# gun -> particle -> sound -> damage -> sequence disabled -> counter destroyed), so at that node the
+# slot's counter is still booked in _ci_counters. Its number is the NumberValue parameter the
+# counter's own graph writes on its particle every second (starts at 100). The piles come from
+# BL2's own single-drop pool (91% small, 9% big) at the enemy's game stage, spawned from the next
+# player tick rather than inside the damage call.
+CI_PAYOUT_NODES = frozenset(("Behavior_CauseDamage_76", "Behavior_CauseDamage_73",
+                             "Behavior_CauseDamage_72", "Behavior_CauseDamage_71"))      # Compounding 1-4
+CI_MONEY_POOL = "GD_Itempools.AmmoAndResourcePools.Pool_Money_1"
+CI_MONEY_MAX = 20               # a guard, not a rule: the counter tops out around 1400%
+_ci_cash_option = None
+_ci_cash_queue: list = []       # (x, y, z, game stage, piles, label)
+
+
+def ci_cash_enabled() -> bool:
+    return _ci_cash_option is not None and bool(_ci_cash_option.value)
+
+
+def _ci_counter_value(path: str) -> float | None:
+    """The number the counter shows: NumberValue on its particle component."""
+    try:
+        proj = unrealsdk.find_object("WillowServerSideProjectile", path)
+    except Exception:  # noqa: BLE001
+        return None
+    comps = []
+    for attr in ("Components", "AllComponents"):
+        try:
+            comps += [c for c in getattr(proj, attr) if c is not None]
+        except Exception:  # noqa: BLE001
+            pass
+    for comp in comps:
+        try:
+            if comp.Class.Name != "ParticleSystemComponent":
+                continue
+            for p in comp.InstanceParameters:
+                if str(p.Name) == "NumberValue":
+                    return float(p.Scalar)
+            ret = comp.GetFloatParameter(InName="NumberValue", OutFloat=0.0)
+            if isinstance(ret, tuple) and ret[0]:
+                return float(ret[-1])
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _ci_payout_counter(slot: str, args: WrappedStruct) -> str | None:
+    """The counter a payout belongs to. The payout node's context is the player's controller, not
+    the enemy (first test, 2026-09-25), so the enemy cannot be read off the call. The counter is
+    found by its slot instead; with more than one enemy carrying that slot, the one named by the
+    call's other objects or, failing that, the one the player's gun hit a moment ago (the payout
+    runs inside that hit's Damaged event) is the one."""
+    keys = [k for k in _ci_counters if k[1] == slot]
+    if len(keys) <= 1:
+        return _ci_counters[keys[0]] if keys else None
+    names = []
+    for attr in ("ContextObject", "SelfObject", "MyInstigatorObject", "OtherEventParticipantObject"):
+        pawn = _ci_pawn_of(getattr(args, attr, None))
+        if pawn is not None:
+            names.append(pawn.Name)
+    now = time.monotonic()
+    for when, path in sorted(((w, p) for p, (w, _gun) in _ci_last_damage.items() if now - w < 0.25), reverse=True):
+        names.append(path.rsplit(".", 1)[-1])
+    for name in names:
+        if (name, slot) in _ci_counters:
+            return _ci_counters[(name, slot)]
+    return None
+
+
+def _ci_book_payout(node: UObject, args: WrappedStruct) -> None:
+    slot = _ci_slot(node)
+    if "ci:cashargs" not in _logged:
+        bits = []
+        for attr in ("ContextObject", "SelfObject", "MyInstigatorObject", "OtherEventParticipantObject"):
+            try:
+                o = getattr(args, attr, None)
+                bits.append(f"{attr}={o.Name if o is not None else None}")
+            except Exception:  # noqa: BLE001
+                bits.append(f"{attr}=?")
+        _log_once("ci:cashargs", f"Compound Interest cash: payout node {node.Name} (slot {slot}): {', '.join(bits)}; "
+                                 f"counters booked {sorted(_ci_counters)}")
+    path = _ci_payout_counter(slot, args)
+    if path is None:
+        _log_once("ci:cashnone", f"Compound Interest cash: no counter booked for slot {slot}; nothing dropped", always=True)
+        return
+    value = _ci_counter_value(path)
+    try:
+        proj = unrealsdk.find_object("WillowServerSideProjectile", path)
+    except Exception:  # noqa: BLE001
+        proj = None
+    if value is None or proj is None:
+        seen = []
+        for attr in ("Components", "AllComponents"):
+            try:
+                for c in getattr(proj, attr):
+                    if c is None:
+                        continue
+                    try:
+                        params = [str(x.Name) for x in c.InstanceParameters]
+                    except Exception:  # noqa: BLE001
+                        params = "-"
+                    seen.append(f"{attr}:{c.Class.Name} {c.Name} params={params}")
+            except Exception:  # noqa: BLE001
+                seen.append(f"{attr}: unreadable")
+        _log_once("ci:cashvalue", f"Compound Interest cash: counter {path} gave no NumberValue; nothing dropped. "
+                                  f"Components: {seen[:12]}", always=True)
+        return
+    piles = min(CI_MONEY_MAX, int(value // 100))
+    if piles <= 0:
+        return
+    enemy = proj.Base                      # the counter rides its enemy (SetBase in _on_ci_spawn)
+    stage = None
+    for call in (lambda: enemy.GetGameStage(), lambda: enemy.GetExpLevel()):
+        try:
+            stage = int(call())
+            if stage > 0:
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    loc = enemy.Location if enemy is not None else proj.Location
+    label = f"{enemy.Name if enemy is not None else proj.Name} {value:.0f}%"
+    _ci_cash_queue.append((float(loc.X), float(loc.Y), float(loc.Z), stage, piles, label))
+
+
+def _ci_cash_tick(pc: UObject) -> None:
+    """Drop the booked piles: one Pool_Money_1 roll each, thrown out of where the enemy stood."""
+    if not _ci_cash_queue:
+        return
+    queue, _ci_cash_queue[:] = list(_ci_cash_queue), []
+    try:
+        pool = unrealsdk.find_object("ItemPoolDefinition", CI_MONEY_POOL)
+        kernel = unrealsdk.find_class("ItemPool").ClassDefaultObject
+    except Exception:  # noqa: BLE001
+        _log_once("ci:cashpool", f"Compound Interest cash: {CI_MONEY_POOL} not resident", always=True)
+        return
+    for x, y, z, stage, piles, label in queue:
+        if stage is None:
+            try:
+                stage = int(pc.PlayerReplicationInfo.ExpLevel)
+            except Exception:  # noqa: BLE001
+                stage = 1
+        dropped = 0
+        for k in range(piles):
+            try:
+                ret = kernel.SpawnBalancedInventoryFromPool(Definition=pool, GameStage=stage, AwesomeLevel=0, ContextSource=pc.Pawn,
+                                                            SpawnedInventory=[], OuterPoolChance=1.0, GameStageVarianceFormula=None,
+                                                            bInventoryMayDropOnDeath=True)
+                spawned = list((ret[1] if isinstance(ret, tuple) else []) or [])
+            except Exception:  # noqa: BLE001
+                _log_once("ci:cashspawn", "Compound Interest cash: spawn failed: " + traceback.format_exc().splitlines()[-1], always=True)
+                break
+            for inv in spawned:
+                angle = random.uniform(0.0, 2.0 * math.pi)
+                speed = random.uniform(120.0, 260.0)
+                try:
+                    inv.DropFrom(StartLocation=unrealsdk.make_struct("Vector", X=x, Y=y, Z=z + 60.0),
+                                 StartVelocity=unrealsdk.make_struct("Vector", X=math.cos(angle) * speed,
+                                                                     Y=math.sin(angle) * speed, Z=random.uniform(250.0, 400.0)),
+                                 bTorque=False, Torque=unrealsdk.make_struct("Vector", X=0, Y=0, Z=0), bForceNoRBPhysics=False)
+                    dropped += 1
+                except Exception:  # noqa: BLE001
+                    _log_once("ci:cashdrop", "Compound Interest cash: drop failed: " + traceback.format_exc().splitlines()[-1], always=True)
+        if _fired.get("ci:cash", 0) < 8:
+            diag.detail(f"{TAG} Compound Interest cash: {label} -> {piles} pile(s) at stage {stage}, {dropped} dropped")
+        _fired["ci:cash"] = _fired.get("ci:cash", 0) + 1
+
+
 # ---------------------------------------------------------------- Delegation
 # Delegation's graph runs whole in BL2 (traced 2026-09-14: shield+health damage summed, alive
 # clones counted, the player healed by the delegated share, one Projectile_Delegation per
@@ -3698,7 +3867,13 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
     _fx_materials_tick()
     t = diag.section("skills.tick fx_materials", t)
     if not ours:
+        # the level gate lives in three Startup objects every class shares; this return used to come
+        # before progression's tick, so after a Jack session everyone else kept his first-point level
+        # (user, 2026-09-25)
+        from . import progression
+        progression.apply_gate(obj)
         return
+    _ci_cash_tick(obj)
     t = time.perf_counter()
     global _health_snapshot_due
     if _health_snapshot_due and time.monotonic() >= _health_snapshot_due:
@@ -3995,6 +4170,11 @@ _sponsored_fired = 0
 @hook("WillowGame.Behavior_CauseDamage:ApplyBehaviorToContext", Type.PRE)
 def _on_cause_damage(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     diag.hcrumb("skills._on_cause_damage")
+    try:
+        if obj.Name in CI_PAYOUT_NODES and ci_cash_enabled() and _ci_node_is_ours(obj):
+            _ci_book_payout(obj, args)
+    except Exception:  # noqa: BLE001
+        _log_once("ci:cashbook", "Compound Interest cash: payout hook failed: " + traceback.format_exc().splitlines()[-1], always=True)
     # Which of Sponsored By's five element branches actually runs. Everything about the slag branch
     # checks out on paper - the condition reads WeaponDamage_Is_Amp (measured at 1.0 with a slag gun
     # in hand), it routes to a CauseDamage carrying DmgType_Amp_Impact, and its damage inputs are
@@ -4017,9 +4197,9 @@ def _on_cause_damage(obj: UObject, args: WrappedStruct, ret: None, func: BoundFu
             if "Quince_Doppel" in outer:
                 _sponsored_fired += 1
                 dt = obj.DamageTypeDefinition
-                unrealsdk.logging.info(f"{TAG} skill damage: {outer} -> "
-                                       f"{dt.Name if dt is not None else 'no damage type'} on "
-                                       f"{args.ContextObject.Name if args.ContextObject is not None else '?'}")
+                diag.detail(f"{TAG} skill damage: {outer} -> "
+                            f"{dt.Name if dt is not None else 'no damage type'} on "
+                            f"{args.ContextObject.Name if args.ContextObject is not None else '?'}")
         except Exception:  # noqa: BLE001
             pass
     """Diagnostic: Take Their Freedom's heal nodes (how many fire per kill, on what)."""
@@ -4282,15 +4462,17 @@ def apply_integrity_fx() -> str:
 def _integrity_changed(value) -> None:
     global _integrity_fx_forced
     _integrity_fx_forced = bool(value)
-    unrealsdk.logging.info(f"{TAG} " + apply_integrity_fx())
+    r = apply_integrity_fx()
+    (diag.detail if r in ("unchanged", "not resident") else unrealsdk.logging.info)(f"{TAG} Integrity explosions: {r}")
 
 
 _integrity_fx_forced = None
 
 
 def make_options() -> list:
-    """The two settings that live with the skills: the Integrity burst and how much Jack talks."""
-    global _integrity_fx_option
+    """The settings that live with the skills: the Integrity burst, Compound Interest's cash and how
+    much Jack talks."""
+    global _integrity_fx_option, _ci_cash_option
     from mods_base import BoolOption
     from . import digijack
     _integrity_fx_option = BoolOption(
@@ -4298,7 +4480,11 @@ def make_options() -> list:
         description="The burst Integrity sets off on an enemy when its bonus damage lands. Off if "
                     "you would rather see what you are shooting at.",
         on_change_anytime=lambda option, value: _integrity_changed(value))
-    return [_integrity_fx_option, digijack.make_chatter_option()]
+    _ci_cash_option = BoolOption(
+        "Compound Interest drops cash", False, "On", "Off",
+        description="When Compound Interest pays out, the enemy also drops one money pile at its level for "
+                    "every 100% on the counter, rounded down: 210% drops 2, 1400% drops 14.")
+    return [_integrity_fx_option, _ci_cash_option, digijack.make_chatter_option()]
 
 
 def _integrity_burst(pawn: UObject) -> None:
@@ -4345,7 +4531,7 @@ def _on_sponsored_compare(obj: UObject, args: WrappedStruct, ret, func: BoundFun
     try:
         if "SponsoredBy" in obj.Outer._path_name():
             _sponsored_cmp += 1
-            unrealsdk.logging.info(f"{TAG} Sponsored By: {obj.Name} ran (ValueB={obj.ValueB})")
+            diag.detail(f"{TAG} Sponsored By: {obj.Name} ran (ValueB={obj.ValueB})")
     except Exception:  # noqa: BLE001
         pass
 
@@ -4565,10 +4751,10 @@ def _mute_materialless_emitters() -> tuple:
                         continue
                     lod.bEnabled = False
                     muted += 1
-                    unrealsdk.logging.info(f"{TAG} {path.split('.')[-1]}/{em.EmitterName}: no material, emitter disabled")
+                    diag.detail(f"{TAG} {path.split('.')[-1]}/{em.EmitterName}: no material, emitter disabled")
                 except Exception:  # noqa: BLE001
                     bad += 1
-                    _log_once("fx:mute:" + path, f"{TAG} {path.split('.')[-1]}: emitter unreadable while muting: "
+                    _log_once("fx:mute:" + path, f"{path.split('.')[-1]}: emitter unreadable while muting: "
                               + traceback.format_exc().splitlines()[-1][:90])
     return muted, already, bad
 
@@ -4775,7 +4961,7 @@ def _fx_apply_materials() -> str:
                             # thing to know when it renders wrong, and the players who hit it have
                             # diagnostics off (2026-09-22)
                             _log_once("fx:ported:" + name,
-                                      f"{TAG} {name}: {ported} " + ("in use" if mat is not None
+                                      f"{name}: {ported} " + ("in use" if mat is not None
                                       else "NOT RESIDENT, falling back to the stock master"), always=True)
                             if mat is not None:
                                 req.Material = mat
@@ -4793,11 +4979,11 @@ def _fx_apply_materials() -> str:
                         # package baked in, which is how the ported rainbow came out as the old
                         # instance with no shader map, drawing black (2026-09-22)
                         _log_once(f"fx:fail:{ps_path}:{name}",
-                                  f"{TAG} {ps_path.split('.')[-1]}/{em.EmitterName}>{name} failed: {why}", always=True)
+                                  f"{ps_path.split('.')[-1]}/{em.EmitterName}>{name} failed: {why}", always=True)
         except Exception:
             why = traceback.format_exc().splitlines()[-1][:120]
             failed.append(ps_path.split(".")[-1] + ": " + why)
-            _log_once("fx:sysfail:" + ps_path, f"{TAG} {ps_path.split('.')[-1]}: {why}", always=True)
+            _log_once("fx:sysfail:" + ps_path, f"{ps_path.split('.')[-1]}: {why}", always=True)
     _fx_applied = not failed and not missing
     muted, already, bad = _mute_materialless_emitters()
     held = _delay_inspire_text()

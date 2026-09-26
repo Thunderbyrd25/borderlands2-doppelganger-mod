@@ -1575,6 +1575,11 @@ def _fix_unloaded_dlc_load_result(
             and class_def.Outer is not None
             and class_def.Outer.Name == _PACKAGE_NAME
         )
+        try:
+            from . import progression          # the shared level gate follows the save being loaded
+            progression.set_gate_for(is_ours, "save load")
+        except Exception:  # noqa: BLE001
+            pass
         if is_ours:
             from . import customs
             diag.info("[Doppelganger] customs: Jack save load: " + customs.register(for_jack=True))
@@ -1582,6 +1587,14 @@ def _fix_unloaded_dlc_load_result(
             if note:
                 diag.info(f"[Doppelganger] customs: Jack save load: {note}")
             classmods.ensure_materials("Jack save load")   # before the stand-in that shows his class mod
+            from . import hudslot                          # Sponsored By's large HUD slot: its package loads here, not in a tick
+            unrealsdk.logging.info("[Doppelganger] hud: Jack save load: " + hudslot.on_jack_save_load())
+            try:
+                from . import digijack                     # the Digi-Jack head lists and the chosen heads' packages
+                diag.info("[Doppelganger] Digi-Jack heads: " + digijack.refresh_head_choices(obj) + "; "
+                          + digijack.preload_clone_heads("Jack save load"))
+            except Exception:  # noqa: BLE001
+                unrealsdk.logging.error("[Doppelganger] Digi-Jack heads at save load: " + traceback.format_exc().splitlines()[-1])
         if is_ours and int(args.LoadResult) == 4:  # LGR_UnloadedDLCFailure
             args.LoadResult = 1  # LGR_Success
             args.bShouldRefreshStandIn = True

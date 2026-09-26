@@ -300,6 +300,15 @@ BL2_TFC_DIRS = (os.path.join(os.path.dirname(BL2_DLC), "WillowGame", "CookedPCCo
 BASE_TEXTURES = {"Body": {"p_Diffuse": "HJBDBody_Dif", "p_Normal": "HJBDBody_Nrm", "p_Masks": "HJBDBody_Mask"},
                  "Head": {"p_Diffuse": "HJBDHead_Dif", "p_Normal": "HJBDHead_Nrm", "p_Masks": "HJBDHead_Mask"}}
 STREAMING_TEXTURES = "Quince_Char_Doppelganger.Textures"      # Jack's base textures in GD_Doppelganger_Streaming (inlined there)
+# TPS texture leaves a skin may name in p_Diffuse / p_Normal / p_Masks that ARE Jack's base textures:
+# his own, and the Holodome pack's copies (Ma_Jack01_*, Ma_JackHead_*: top mip byte-identical to
+# HJBDBody_* / HJBDHead_*, compared 2026-09-25). Only these become the streaming package's base
+# textures. Four skins name their own - Eridian Loaned (JackPetunia_*), Never Say Dye, Rantaclaus and
+# Dia de El Jacko (HJBDBody17/19/20_DIFF/MASK, Ma_Jack09 face paint) - where the chest print and face
+# differ; substituting those too showed Jack's Hyperion logo on all four (player report, 2026-09-25).
+BASE_EQUIVALENT = {"HJBDBody_Dif", "HJBDBody_Nrm", "HJBDBody_Mask", "HJBDHead_Dif", "HJBDHead_Nrm", "HJBDHead_Mask",
+                   "Ma_Jack01_Dif", "Ma_Jack01_Nrm", "Ma_Jack01_Mask", "Ma_JackHead_Dif", "Ma_JackHead_Nrm",
+                   "Ma_JackHead_Mask", "None"}
 PRM = re.compile(r"ParameterName = '(\w+)'\s+ParameterValue -> (\S+)")
 
 
@@ -362,7 +371,7 @@ def build_skin(x, index):
             tps = {**mic_params(src, parents[role]), **tps}
         gai = mic_params(tpl, tpl_mics[role])
         for pname, val in tps.items():
-            if pname in BASE_TEXTURES[role]:
+            if pname in BASE_TEXTURES[role] and val.split(".")[-1] in BASE_EQUIVALENT:
                 plan[(role, pname)] = f"{STREAMING_TEXTURES}.{BASE_TEXTURES[role][pname]}"
             elif pname in gai and gai[pname].split(".")[-1] == val.split(".")[-1]:
                 plan[(role, pname)] = gai[pname]

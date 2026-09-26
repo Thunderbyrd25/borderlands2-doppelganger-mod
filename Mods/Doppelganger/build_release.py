@@ -20,7 +20,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAME = r"D:\Steam\steamapps\common\Borderlands 2"
 RUNTIME = ("__init__.py", "assets.py", "characterslot.py", "classmods.py", "customs.py", "diag.py", "digijack.py", "dlcbundle.py",
-           "playertick.py", "progression.py", "remotejack.py", "rooting.py", "skills.py", "upkinflate.py", "wwise_bank_tool.py",
+           "hudslot.py", "playertick.py", "progression.py", "remotejack.py", "rooting.py", "skills.py", "upkinflate.py", "wwise_bank_tool.py",
            "customs_table.json", "customs_unlocks.json")
 ASSETS = os.path.join(HERE, "assets")
 
@@ -79,6 +79,8 @@ NOTES
 - Jack speaks the game's language when the Pre-Sequel has his lines in it (French, German,
   Italian, Japanese, Spanish), English otherwise.
 - MODS menu settings:
+    Digi-Jack appearance        a hologram color and a head (any you have unlocked, or the same as
+                                Jack's) for each of the two Digi-Jacks.
     Single-point row            points the middle row of each tree needs, 1 as in TPS or 5 as in
                                 BL2. Raising it refunds your points, since a build made under the
                                 looser rule sits in rows the stricter one will not open.
@@ -88,6 +90,8 @@ NOTES
     Inspire language            the language Jack's Inspire lines are spoken in, whatever the rest
                                 of the game is set to. Applies on the next launch.
     Integrity explosions        the burst Integrity sets off on an enemy; turn it off to see more.
+    Compound Interest drops cash  off by default. When Compound Interest pays out, the enemy drops
+                                one money pile per 100% on its counter (210% drops 2).
     Jack's chatter              how often he says any of his own lines, down to off.
     Diagnostic logging          for bug reports, see below.
 - With Commander Lilith & the Fight for Sanctuary installed, Jack has a level 30 boost entry like

@@ -16,6 +16,7 @@ from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
 from . import characterslot
 from . import skills
+from . import hudslot
 from . import diag
 
 TAG = "[Doppelganger]"
@@ -60,6 +61,7 @@ def _on_player_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFun
     t = diag.section("playertick reads+identity", t)
     _guard("skills.player_tick", skills.player_tick, obj, dt, pawn, ours)
     diag.crumb("post tick: skills done")
+    _guard("hudslot.tick", hudslot.tick, obj, pawn, ours)       # Sponsored By's large HUD slot
     t = diag.section("skills.tick", t)
     _guard("characterslot.mesh_tick", characterslot.mesh_tick, obj, pawn, ours)
     diag.crumb("post tick: mesh done")

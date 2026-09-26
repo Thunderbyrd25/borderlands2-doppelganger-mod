@@ -85,6 +85,7 @@ Scorpio-based design (see this docstring's own predecessor).
 """
 
 import math
+import os
 import time
 import random
 import traceback
@@ -1877,6 +1878,13 @@ def _clone_watch_tick(now: float) -> None:
 def _clone_command(arg: str) -> None:
     global _clone_watch_until, _clone_watch_next
     arg = arg.strip().lower()
+    if arg.startswith("headmode"):
+        global CLONE_HEAD_MODE
+        bits = arg.split()
+        if len(bits) > 1 and bits[1] in ("apply", "swap", "off"):
+            CLONE_HEAD_MODE = bits[1]
+        unrealsdk.logging.info(f"[Doppelganger] clones: head mode {CLONE_HEAD_MODE} (doppelclone headmode apply|swap|off)")
+        return
     if arg.startswith("watch"):
         bits = arg.split()
         secs = float(bits[1]) if len(bits) > 1 else 10.0
@@ -2059,8 +2067,11 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     _now_tick = time.monotonic()
     if obj.Pawn is not None:
         _ground_watchdog(_now_tick)
+        _sync_head_slot(_now_tick)
         _prewarm_head(_now_tick)
+        _head_choices_tick(_now_tick, obj)
         _clone_watch_tick(_now_tick)
+        _head_watch_tick(_now_tick)
     _ts = _tick_lap("assets poll", _ts)
     in_play = obj.Pawn is not None
     if _remote_clones:
@@ -2300,6 +2311,11 @@ def _clone_color(path: str | None):
 
 
 CLONE_WEARS_PLAYER_HEAD = True
+# How a clone gets the player's head: "apply" hands the player's CustomizationData_Head to the
+# engine's own CustomizationData.ApplyCustomization(Target=clone), the path BL2 uses for AI heads;
+# "swap" is our hand-rolled mesh swap (crashed with heads of another skeleton, 2026-09-25);
+# "off" keeps Jack's default head. doppelclone headmode apply|swap|off.
+CLONE_HEAD_MODE = "apply"
 _head_mic_logged = 0
 
 
@@ -2352,7 +2368,205 @@ def _head_mics(src) -> list:
     return out
 
 
+# --- head watch: a log-only diagnostic for the clone-head crashes ---------------------------------
+# Changes nothing in the game. 20 times a second it reads (plain property reads, no engine calls)
+# the head mesh, the first material override and the anim tree of every live clone and of the
+# player, and writes one line whenever any of them changed, to the SDK log and to the crumb file.
+# The crumb file is flushed line by line and survives a crash (the SDK log loses its tail), so after
+# a crash its last lines say whether a head changed just before, whose, and to what; the tick and
+# hook crumbs around it say which of our calls was running. HEAD_DIAG_BUILD also switches the crumbs
+# on at load (the previous crumb file kept as .old) so a run cannot be lost to a forgotten command.
+# Turn HEAD_DIAG_BUILD off before a release.
+HEAD_DIAG_BUILD = False          # True for the head watch + crumbs at load (found the IDT_CustomHead swap)
+HEAD_WATCH_INTERVAL = 0.05
+_head_watch_next = 0.0
+_head_watch_seen: dict = {}      # pawn path -> (mesh, material, tree)
+_head_watch_first: dict = {}     # pawn path -> monotonic time first seen
+_head_watch_facts_logged = False
+
+
+def _head_state(head) -> tuple:
+    def name(o):
+        return o.Name if o is not None else None
+    try:
+        mesh = name(head.SkeletalMesh)
+    except Exception:  # noqa: BLE001
+        mesh = "?"
+    try:
+        mats = head.Materials
+        mat = mats[0] if len(mats) else None
+        if mat is not None:
+            parent = getattr(mat, "Parent", None)
+            mat = f"{mat.Name} ({name(parent)})"
+    except Exception:  # noqa: BLE001
+        mat = "?"
+    try:
+        tree = name(head.AnimTreeTemplate)
+    except Exception:  # noqa: BLE001
+        tree = "?"
+    return (mesh, mat, tree)
+
+
+def _head_watch_note(msg: str) -> None:
+    unrealsdk.logging.info("[Doppelganger] head watch: " + msg)
+    diag._write_crumb("HEAD " + msg)
+
+
+def _head_watch_facts() -> None:
+    """Once: what the Digi-Jack body classes tell the engine to put on the head (read only)."""
+    global _head_watch_facts_logged
+    _head_watch_facts_logged = True
+    for body_path in ("GD_Quince_JackClone.Body.BodyClass_DigiJack", "GD_Quince_JackClone.Body.BodyClass_DigiJack_Badass"):
+        try:
+            body = unrealsdk.find_object("BodyClassDefinition", body_path)
+            atts = body.BodyComposition.Attachments
+            for k in range(len(atts)):
+                if _is_custom_head_type(atts[k].Data.Type):
+                    obj = atts[k].Data.Object
+                    _head_watch_note(f"{body_path.split('.')[-1]} attachment {k} is a custom head: "
+                                     f"{obj._path_name() if obj is not None else None}")
+        except Exception as exc:  # noqa: BLE001
+            _head_watch_note(f"{body_path.split('.')[-1]}: unreadable ({str(exc)[:60]})")
+
+
+def _head_watch_tick(now: float) -> None:
+    global _head_watch_next
+    if not HEAD_DIAG_BUILD or now < _head_watch_next:
+        return
+    _head_watch_next = now + HEAD_WATCH_INTERVAL
+    targets = []
+    try:
+        if _live_pc is not None and _live_pc.Pawn is not None:
+            targets.append(("player", _live_pc.Pawn._path_name()))
+    except Exception:  # noqa: BLE001
+        pass
+    for e in list(_clones):
+        targets.append((None, e["path"]))
+    if _clones and not _head_watch_facts_logged:
+        _head_watch_facts()
+    live = set()
+    for label, path in targets:
+        try:
+            pawn = unrealsdk.find_object("WillowPlayerPawn" if label else "WillowAIPawn", path)
+            head = pawn.HeadMesh if pawn is not None else None
+        except Exception:  # noqa: BLE001
+            continue
+        if head is None:
+            continue
+        live.add(path)
+        state = _head_state(head)
+        first = _head_watch_first.setdefault(path, now)
+        old = _head_watch_seen.get(path)
+        if old == state:
+            continue
+        _head_watch_seen[path] = state
+        who = label or path.split(".")[-1]
+        if old is None:
+            _head_watch_note(f"{who} +{now - first:.2f}s first seen: mesh {state[0]}, material {state[1]}, tree {state[2]}")
+            continue
+        bits = [f"{k} {a} -> {b}" for k, a, b in zip(("mesh", "material", "tree"), old, state) if a != b]
+        _head_watch_note(f"{who} +{now - first:.2f}s " + "; ".join(bits))
+    for path in [p_ for p_ in _head_watch_seen if p_ not in live]:
+        _head_watch_seen.pop(path, None)
+        _head_watch_first.pop(path, None)
+
+
+def _head_diag_start() -> None:
+    """At import: crumbs on for the diagnostic build, the last run's file kept as .old."""
+    if not HEAD_DIAG_BUILD:
+        return
+    try:
+        path = os.path.normpath(diag.CRUMB_PATH)
+        if os.path.isfile(path):
+            old = path + ".old"
+            if os.path.isfile(old):
+                os.remove(old)
+            os.replace(path, old)
+    except Exception:  # noqa: BLE001
+        pass
+    diag.set_crumbs("all")
+
+
+_head_diag_start()
+
+
+# --- the body class's custom-head slot follows the player's head ---------------------------------
+# Both Digi-Jack body classes carry a BodyComposition attachment of type IDT_CustomHead whose Object
+# was Jack's default head (GD_DefaultCustoms_Doppelganger.Doppel.Head_Default). The engine applies
+# it to the clone's head at spawn: during the spawn when that head's data is loaded (our head goes
+# on after it and wins), about 0.1 s after the spawn when it is not - the first clone of a session
+# and the first after a head change - and then it replaces our head with Skel_Mechro000 and its
+# flesh material. The head watch caught that on clones 49, 69, 70 and 74 (2026-09-25), and the
+# crash two frames after 74's swap, inside the summon-in material pass on that head. Pointed at
+# the head the player wears, the engine applies the head the clone already has. Checked every tick
+# (one property chain), written only when the player's head differs from what the slots hold.
+HEAD_SLOT_FOLLOWS_PLAYER = True
+CLONE_BODY_CLASSES = ("GD_Quince_JackClone.Body.BodyClass_DigiJack", "GD_Quince_JackClone.Body.BodyClass_DigiJack_Badass")
+_slot_def = ""
+_slot_check_next = 0.0
+
+
+IDT_CUSTOM_HEAD = 11      # Engine.IInstanceData.EInstanceDataType: ... IDT_PickupTemplate 10, IDT_CustomHead 11, IDT_CustomSkin 12
+
+
+def _is_custom_head_type(t) -> bool:
+    """The SDK hands this struct field back as a plain number, not an enum member, so a name test
+    never matched and the first build of this change silently did nothing (2026-09-25)."""
+    try:
+        if "CustomHead" in str(t):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return int(t) == IDT_CUSTOM_HEAD
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _sync_head_slot(now: float) -> None:
+    global _slot_def, _slot_check_next
+    if not HEAD_SLOT_FOLLOWS_PLAYER:
+        return
+    try:
+        data = _live_pc.Pawn.HeadCustomizationData
+        definition = data.MyDefinition if data is not None else None
+        want = definition._path_name() if definition is not None else ""
+    except Exception:  # noqa: BLE001
+        return
+    if not want or (want == _slot_def and now < _slot_check_next):
+        return
+    _slot_check_next = now + 1.0          # a periodic re-check covers a reload of the body classes
+    written = []
+    for body_path in CLONE_BODY_CLASSES:
+        try:
+            body = unrealsdk.find_object("BodyClassDefinition", body_path)
+            if body is None:
+                continue
+            atts = body.BodyComposition.Attachments
+            for k in range(len(atts)):
+                a = atts[k]
+                if not _is_custom_head_type(a.Data.Type):
+                    continue
+                cur = a.Data.Object
+                if cur is not None and cur._path_name() == want:
+                    continue
+                d = a.Data
+                d.Object = definition
+                a.Data = d
+                atts[k] = a
+                now_obj = body.BodyComposition.Attachments[k].Data.Object
+                written.append(f"{body_path.split('.')[-1]}[{k}] {cur.Name if cur is not None else None} -> "
+                               f"{now_obj.Name if now_obj is not None else None}")
+        except Exception:  # noqa: BLE001
+            unrealsdk.logging.error(f"[Doppelganger] clone head slot {body_path}: " + traceback.format_exc().splitlines()[-1])
+    _slot_def = want
+    if written:
+        diag.detail("[Doppelganger] clone head slot: " + "; ".join(written))
+        diag._write_crumb("HEAD slot " + "; ".join(written))
+
+
 _head_heals = 0
+_head_refused: set = set()     # clones kept on Jack's default head because the tree would not come off
 
 
 def _head_is_right(pawn: UObject) -> bool:
@@ -2364,7 +2578,8 @@ def _head_is_right(pawn: UObject) -> bool:
         if src is None or head is None or src.SkeletalMesh is None or head.SkeletalMesh is None:
             return True                           # nothing to compare: leave it alone
         if head.SkeletalMesh._path_name() != src.SkeletalMesh._path_name():
-            return False
+            return True                           # spawned with another head: kept until it is replaced
+        diag.crumb(f"heal: check {pawn.Name}")
         mat, depth = head.GetMaterial(0), 0
         while mat is not None and depth < 6:
             if mat.Name.startswith("DigiJackHead_"):
@@ -2388,18 +2603,61 @@ def _heal_heads() -> None:
             pawn = unrealsdk.find_object("WillowAIPawn", e["path"])
         except Exception:  # noqa: BLE001
             continue
-        if _head_is_right(pawn):
+        chosen = _clone_heads.get(e["path"])
+        if chosen is not None:
+            _heal_chosen_head(pawn, chosen)
             continue
+        if e["path"] in _head_refused or _head_is_right(pawn):
+            continue
+        try:
+            # a live clone keeps the mesh it spawned with: every crash so far came after a head was
+            # (re)applied to a clone that was already animating, so a head change takes effect with
+            # the next clone and this only repairs the hologram material
+            if pawn.HeadMesh.SkeletalMesh._path_name() != _live_pc.Pawn.HeadMesh.SkeletalMesh._path_name():
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        diag.crumb(f"heal: re-dress {pawn.Name}")
         _apply_player_head(pawn)
         try:
             if e["path"] in _badass_paths:
                 _apply_badass_tint(pawn)
+            if e["path"] in _clone_colours:
+                _apply_clone_colour(pawn, _clone_colours[e["path"]])
         except Exception:  # noqa: BLE001
             pass
         _head_heals += 1
         if _head_heals <= 10:
             unrealsdk.logging.info(f"[Doppelganger] clone {pawn.Name}: head was not the player's hologram head; re-dressed "
                                    f"(now right: {_head_is_right(pawn)})")
+
+
+def _heal_chosen_head(pawn: UObject, data_path: str) -> None:
+    """The heal pass for a clone on a chosen head: the hologram material only, never the mesh (a
+    live clone keeps the mesh it spawned with)."""
+    try:
+        head = pawn.HeadMesh
+        data = unrealsdk.find_object("CustomizationData_Head", data_path)
+        if head is None or data is None or head.SkeletalMesh is None or data.HeadMesh is None:
+            return
+        if head.SkeletalMesh._path_name() != data.HeadMesh._path_name():
+            return
+        mat, depth = head.GetMaterial(0), 0
+        while mat is not None and depth < 6:
+            if mat.Name.startswith("DigiJackHead_"):
+                return
+            mat = getattr(mat, "Parent", None)
+            depth += 1
+        for i, mic in enumerate(_head_mics_for_mesh(data.HeadMesh)):
+            head.SetMaterial(ElementIndex=i, Material=mic)
+        path = pawn._path_name()
+        if path in _badass_paths:
+            _apply_badass_tint(pawn)
+        if path in _clone_colours:
+            _apply_clone_colour(pawn, _clone_colours[path])
+        diag.detail(f"[Doppelganger] clone {pawn.Name}: chosen head's hologram re-applied")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _prewarm_head(now: float) -> None:
@@ -2419,6 +2677,10 @@ def _prewarm_head(now: float) -> None:
             _head_prewarmed = leaf
     except Exception:  # noqa: BLE001
         pass
+    try:
+        _prewarm_chosen_heads()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _apply_player_head(pawn: UObject) -> None:
@@ -2436,37 +2698,76 @@ def _apply_player_head(pawn: UObject) -> None:
         head = pawn.HeadMesh
         if src is None or head is None or src.SkeletalMesh is None:
             return
-        if head.SkeletalMesh is None or head.SkeletalMesh._path_name() != src.SkeletalMesh._path_name():
+        if CLONE_HEAD_MODE == "off":
+            return
+        if CLONE_HEAD_MODE == "apply" and (head.SkeletalMesh is None
+                                           or head.SkeletalMesh._path_name() != src.SkeletalMesh._path_name()):
+            data = _live_pc.Pawn.HeadCustomizationData
+            if data is None:
+                return
+            diag.crumb(f"head: ApplyCustomization {data.Name} on {pawn.Name}")
+            data.ApplyCustomization(Target=pawn)
+            diag.crumb("head: ApplyCustomization done")
+            head = pawn.HeadMesh
+            now_mesh = head.SkeletalMesh.Name if head is not None and head.SkeletalMesh is not None else None
+            unrealsdk.logging.info(f"[Doppelganger] clone {pawn.Name}: engine applied {data.Name} -> head mesh {now_mesh}")
+            if head is None or now_mesh != src.SkeletalMesh.Name:
+                return
+        elif head.SkeletalMesh is None or head.SkeletalMesh._path_name() != src.SkeletalMesh._path_name():
             # The archetype head carries AnimTree_DigiJack_Holo, built for Jack's own head skeleton;
-            # the player's head component follows the body with no tree of its own. With a head of
-            # another skeleton (the Pumpkin) the tree read tracks through a bone mapping that no
-            # longer fit and the game died on "10: unknown or unsupported animation compression
-            # format" a frame after the spawn (user, 2026-09-25). So the animation setup is copied
-            # from the player's head component BEFORE the mesh changes, then the mesh.
+            # the player's head component follows the body with no tree of its own. A head of
+            # another skeleton (the Pumpkin, Second Helpings) under that tree read animation tracks
+            # through a bone mapping that no longer fit: "10: unknown or unsupported animation
+            # compression format" a frame after the spawn (user, 2026-09-25, twice; the head
+            # packages themselves carry no animation at all). So: copy the player's head setup,
+            # CHECK the tree is really gone, and only then change the mesh. If it is not, the clone
+            # keeps Jack's default head - a wrong head, never a crash.
+            def tree_state(c):
+                try:
+                    t = c.AnimTreeTemplate
+                    a = c.Animations
+                    par = c.ParentAnimComponent
+                    return (t.Name if t is not None else None, a is not None, par.Name if par is not None else None)
+                except Exception:  # noqa: BLE001
+                    return ("?", "?", "?")
+            diag.crumb(f"head: swap to {src.SkeletalMesh.Name} on {pawn.Name}")
+            before = tree_state(head)
             try:
-                head.SetAnimTreeTemplate(src.AnimTreeTemplate)          # one argument: positional, as the spawn path calls SetParentAnimComponent
-            except Exception:  # noqa: BLE001
-                head.AnimTreeTemplate = src.AnimTreeTemplate
+                diag.crumb("head: SetAnimTreeTemplate")
+                head.SetAnimTreeTemplate(src.AnimTreeTemplate)
+            except Exception as exc:  # noqa: BLE001
+                unrealsdk.logging.info(f"[Doppelganger] clone head: SetAnimTreeTemplate refused ({str(exc)[:80]})")
             for field in ("AnimSets", "MorphSets"):
                 try:
                     setattr(head, field, list(getattr(src, field)))
                 except Exception:  # noqa: BLE001
                     pass
-            head.SetSkeletalMesh(src.SkeletalMesh)
             try:
                 head.SetParentAnimComponent(pawn.Mesh)
             except Exception:  # noqa: BLE001
                 pass
+            after, player = tree_state(head), tree_state(src)
+            tree_left = player[0] is None and (after[0] is not None or after[1] is True)
+            unrealsdk.logging.info(f"[Doppelganger] clone head {src.SkeletalMesh.Name}: tree/instanced/parent "
+                                   f"before {before}, after {after}, player's {player}"
+                                   + ("; tree still on, keeping Jack's default head" if tree_left else ""))
+            if tree_left:
+                _head_refused.add(pawn._path_name())     # the self-check leaves this clone alone
+                return
+            diag.crumb("head: SetSkeletalMesh")
+            head.SetSkeletalMesh(src.SkeletalMesh)
+            diag.crumb("head: SetSkeletalMesh done")
         mics = _head_mics(src)
         if not mics:
             return
         mesh_leaf = src.SkeletalMesh.Name
         count = len(mics)
         for i, mic in enumerate(mics):
+            diag.crumb(f"head: SetMaterial {i}")
             head.SetMaterial(ElementIndex=i, Material=mic)
         if _head_mic_logged < 12:
             _head_mic_logged += 1
-            unrealsdk.logging.info(f"[Doppelganger] clone {pawn.Name} wears the player's head {mesh_leaf} ({count} material element(s))")
+            diag.detail(f"[Doppelganger] clone {pawn.Name} wears the player's head {mesh_leaf} ({count} material element(s))")
     except Exception:
         unrealsdk.logging.error("[Doppelganger] clone head from the player failed: " + traceback.format_exc().splitlines()[-1])
 
@@ -3375,6 +3676,308 @@ def _apply_zero_hologram(pawn: UObject) -> None:
 
 
 ZERO_HOLO_ENABLE = 2.0
+
+
+# --- Digi-Jack appearance (Mods menu, one colour per clone) --------------------------------------
+# The user's request (2026-09-25): pick each clone's colour. It is the Digi-Jack tint (DigiJack_Color /
+# p_DigiStructColor, the two parameters the badass tint sets) on body, head and wrist lasers, applied
+# at spawn. "Default" leaves each clone as it was (TPS cyan, badass orange). A Decepti0n look through
+# Zer0's decoy hologram was tried and dropped (user, 2026-09-25).
+COLOURS = {"Default": None, "Cyan": (0.0, 3.0, 4.0, 1.0), "Blue": (0.2, 1.2, 6.0, 1.0), "Red": (5.0, 0.3, 0.2, 1.0),
+           "Orange": (4.0, 0.5, 0.1, 1.0), "Gold": (4.0, 2.6, 0.3, 1.0), "Green": (0.4, 4.5, 0.6, 1.0),
+           "Purple": (2.6, 0.4, 5.0, 1.0), "Pink": (5.0, 0.8, 3.0, 1.0), "White": (3.0, 3.0, 3.0, 1.0)}
+APPEARANCE_SIDES = ((-1.0, "First Digi-Jack"), (1.0, "Second Digi-Jack"))
+_appearance: dict = {}          # side -> SpinnerOption
+_clone_colours: dict = {}       # clone path -> the tint picked for it (re-applied if the head is re-dressed)
+
+
+def make_appearance_option():
+    from mods_base import DropdownOption, NestedOption, SpinnerOption
+    children = []
+    heads = list(_head_table())
+    for side, title in APPEARANCE_SIDES:
+        # the identifier stays the clone's title, which is what the color was saved under before the
+        # head setting existed; display_name gives it the longer label
+        opt = SpinnerOption(title, "Default", list(COLOURS), display_name=f"{title} color",
+                            description="The hologram color of this Digi-Jack. Default keeps the Pre-Sequel's cyan "
+                                        "(orange for a Promote the Ranks badass).")
+        _appearance[side] = opt
+        # every head at first, so a saved choice survives the settings load; trimmed to the saved
+        # choice by trim_head_choices() right after, and to the unlocked heads by refresh_head_choices()
+        head = DropdownOption(f"{title} head", HEAD_SAME, [HEAD_SAME] + heads, display_name=f"{title} head",
+                              description="The head this Digi-Jack wears, from the heads you have unlocked. "
+                                          "Same as Jack follows whatever head you have on.",
+                              on_change_anytime=lambda option, value: _head_choice_changed(value))
+        _head_options[side] = head
+        children += [opt, head]
+    return NestedOption("Digi-Jack appearance", children,
+                        description="Each Digi-Jack's color and head. Takes effect with the next clone summoned.")
+
+
+# --- Digi-Jack heads (the user's request, 2026-09-25) -----------------------------------------------
+# Each clone can wear any head the profile has unlocked, or follow the player's ("Same as Jack", the
+# default). A chosen head goes on through the same engine call the player's head does
+# (CustomizationData.ApplyCustomization on the new clone, before it animates) and gets the same
+# hologram instances, built from that head mesh's own materials and prewarmed like the player's.
+# The body class slot keeps following the player's head (loaded, so the engine applies it inside
+# the spawn and ours goes on after it). A head's CD package is loaded at Jack's save load or when
+# the head is picked in the menu, never in the spawn path; a clone whose head is not resident wears
+# Jack's head instead. The list shows only unlocked heads: refreshed at Jack's save load and every
+# ten seconds in play (unlocks are per profile).
+HEAD_SAME = "Same as Jack"
+HEAD_CHOICES_SECONDS = 10.0
+_head_options: dict = {}        # side -> DropdownOption
+_clone_heads: dict = {}         # clone path -> CustomizationData_Head path it was given
+_head_choices_next = 0.0
+_head_table_cache: dict | None = None
+_chosen_head_warned: set = set()
+
+
+def _head_table() -> dict:
+    """Display name -> customs row, for the heads whose package was built (customs' own table)."""
+    global _head_table_cache
+    if _head_table_cache is None:
+        try:
+            from . import customs
+            _head_table_cache = {r["name"]: r for r in customs._load_table() if r.get("kind") == "head"}
+        except Exception:  # noqa: BLE001
+            return {}
+    return _head_table_cache
+
+
+def _head_data_path(name: str) -> str | None:
+    row = _head_table().get(name)
+    return f"{row['package']}.{row['data']}" if row is not None else None
+
+
+def _head_data(name: str):
+    """The resident CustomizationData_Head for a display name, or None."""
+    path = _head_data_path(name) if name and name != HEAD_SAME else None
+    if path is None:
+        return None
+    try:
+        return unrealsdk.find_object("CustomizationData_Head", path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _head_choice(side: float) -> str:
+    opt = _head_options.get(-1.0 if side < 0 else 1.0)
+    return str(opt.value) if opt is not None else HEAD_SAME
+
+
+def trim_head_choices() -> None:
+    """After the settings load: until the unlocks are known, list only the saved choice."""
+    for opt in _head_options.values():
+        keep = [HEAD_SAME] + ([opt.value] if opt.value != HEAD_SAME else [])
+        opt.choices[:] = keep
+
+
+def refresh_head_choices(pc) -> str:
+    """The head lists: Same as Jack plus the heads this profile has unlocked, in the table's order.
+    A choice that is no longer unlocked goes back to Same as Jack. Needs Jack's definitions resident
+    (they are while he is played); leaves the lists alone when it cannot tell."""
+    if pc is None or not _head_options:
+        return "no controller"
+    try:
+        from . import customs
+        m = customs._manager()
+    except Exception:  # noqa: BLE001
+        m = None
+    if m is None:
+        return "no customization manager"
+    unlocked = []
+    for name, row in _head_table().items():
+        d = customs._find("CustomizationDefinition", customs._def_path(row))
+        if d is None:
+            return f"{row['leaf']} not resident; lists unchanged"
+        try:
+            r = m.IsCustomizationUnlocked(Definition=d, Controller=pc, IsNew=0)
+            if isinstance(r, tuple):
+                r = r[0]
+        except Exception:  # noqa: BLE001
+            return "IsCustomizationUnlocked failed: " + traceback.format_exc().splitlines()[-1][:80]
+        if r:
+            unlocked.append(name)
+    for opt in _head_options.values():
+        want = [HEAD_SAME] + unlocked
+        if opt.value not in want:
+            opt.value = HEAD_SAME
+        if list(opt.choices) != want:
+            opt.choices[:] = want
+    return f"{len(unlocked)} of {len(_head_table())} heads unlocked"
+
+
+def _head_choices_tick(now: float, pc) -> None:
+    global _head_choices_next
+    if now < _head_choices_next:
+        return
+    _head_choices_next = now + HEAD_CHOICES_SECONDS
+    try:
+        if not characterslot.is_doppelganger_fast(pc):
+            return
+    except Exception:  # noqa: BLE001
+        return
+    refresh_head_choices(pc)
+
+
+def _load_head(name: str) -> str:
+    """Make one chosen head's data resident and rooted. Outside any engine load only."""
+    row = _head_table().get(name)
+    if row is None:
+        return f"{name}: not in the head table"
+    data = _head_data(name)
+    if data is None:
+        from . import customs
+        package = row["package"] + "_SF"
+        for attempt in (package, os.path.join(customs.TULIP_CONTENT, package + ".upk")):
+            try:
+                if unrealsdk.load_package(attempt) is not None:
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        data = _head_data(name)
+    if data is None:
+        return f"{name}: {row['package']} did not load"
+    try:
+        data.ObjectFlags = int(data.ObjectFlags) | 0x4000        # RF_RootSet: kept between maps
+    except Exception:  # noqa: BLE001
+        pass
+    return f"{name} ready"
+
+
+def preload_clone_heads(why: str) -> str:
+    """The chosen heads' packages, at Jack's save load."""
+    notes = []
+    for side, opt in _head_options.items():
+        if opt.value != HEAD_SAME:
+            notes.append(_load_head(str(opt.value)))
+    return f"{why}: " + ("; ".join(notes) if notes else "both Digi-Jacks wear Jack's head")
+
+
+def _head_choice_changed(value: str) -> None:
+    """Picked in the menu: load it now (the game is paused in the menu, not loading), so the next
+    cast has it. Also runs at the settings load at startup, where there is no pawn and nothing loads."""
+    try:
+        if value == HEAD_SAME or _live_pc is None or _live_pc.Pawn is None:
+            return
+        unrealsdk.logging.info("[Doppelganger] Digi-Jack head: " + _load_head(str(value)))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _head_mics_for_mesh(mesh) -> list:
+    """_head_mics for a head the player is not wearing: the textures come from the mesh's own
+    materials instead of the player's head component. Same names, so a head the player also
+    wears shares one set."""
+    base = _find_material_instance(DIGIJACK_ASSETS["head_material"][1])
+    if base is None or mesh is None:
+        return []
+    transient = unrealsdk.find_object("Package", "Transient")
+    out = []
+    mats = list(mesh.Materials)
+    for i in range(max(1, len(mats))):
+        name = f"DigiJackHead_{mesh.Name}_{i}"
+        try:
+            mic = unrealsdk.find_object("MaterialInstanceConstant", f"Transient.{name}")
+        except Exception:  # noqa: BLE001
+            mic = None
+        if mic is None:
+            mic = unrealsdk.construct_object("MaterialInstanceConstant", transient, name)
+            mic.ObjectFlags = int(mic.ObjectFlags) | 0x4000
+            mic.SetParent(NewParent=base)
+            for pname, tex in _texture_params(mats[i] if i < len(mats) else None).items():
+                mic.SetTextureParameterValue(ParameterName=pname, Value=tex)
+        out.append(mic)
+    return out
+
+
+_chosen_prewarmed: set = set()
+
+
+def _prewarm_chosen_heads() -> None:
+    """From _prewarm_head's once-a-second pass: the chosen heads' instances ahead of any clone."""
+    for opt in _head_options.values():
+        data = _head_data(str(opt.value))
+        if data is None or data.HeadMesh is None:
+            continue
+        leaf = data.HeadMesh.Name
+        if leaf in _chosen_prewarmed:
+            continue
+        _head_mics_for_mesh(data.HeadMesh)
+        _chosen_prewarmed.add(leaf)
+
+
+def _apply_chosen_head(pawn: UObject, data) -> bool:
+    """The chosen head on a new clone, the engine's way, then its hologram instances."""
+    head = pawn.HeadMesh
+    mesh = data.HeadMesh
+    if head is None or mesh is None:
+        return False
+    if head.SkeletalMesh is None or head.SkeletalMesh._path_name() != mesh._path_name():
+        diag.crumb(f"head: ApplyCustomization {data.Name} (chosen) on {pawn.Name}")
+        data.ApplyCustomization(Target=pawn)
+        diag.crumb("head: ApplyCustomization done")
+        head = pawn.HeadMesh
+        now_mesh = head.SkeletalMesh.Name if head is not None and head.SkeletalMesh is not None else None
+        if now_mesh != mesh.Name:
+            unrealsdk.logging.info(f"[Doppelganger] clone {pawn.Name}: {data.Name} did not go on (head mesh {now_mesh})")
+            return False
+    mics = _head_mics_for_mesh(mesh)
+    if not mics:
+        return False
+    for i, mic in enumerate(mics):
+        head.SetMaterial(ElementIndex=i, Material=mic)
+    return True
+
+
+def _apply_clone_head(pawn: UObject, side: float) -> None:
+    """The head for a new clone: the menu's choice for its side, or the player's."""
+    name = _head_choice(side)
+    path = _pawn_path(pawn) or ""
+    _clone_heads.pop(path, None)
+    if name != HEAD_SAME:
+        data = _head_data(name)
+        if data is not None:
+            try:
+                if _apply_chosen_head(pawn, data):
+                    _clone_heads[path] = data._path_name()
+                    diag.detail(f"[Doppelganger] clone {pawn.Name} wears {name}")
+                    return
+            except Exception:  # noqa: BLE001
+                unrealsdk.logging.error(f"[Doppelganger] clone head {name}: " + traceback.format_exc().splitlines()[-1])
+        elif name not in _chosen_head_warned:
+            _chosen_head_warned.add(name)
+            unrealsdk.logging.info(f"[Doppelganger] Digi-Jack head {name} is not loaded yet; this clone wears Jack's head "
+                                   f"(it loads at the next save load, or pick it again in the menu)")
+    _apply_player_head(pawn)
+
+
+def _appearance_colour(side: float) -> str:
+    opt = _appearance.get(-1.0 if side < 0 else 1.0)
+    return str(opt.value) if opt is not None else "Default"
+
+
+def _apply_clone_colour(pawn: UObject, colour: tuple) -> None:
+    r, g, b, a = colour
+    for mat in _holo_materials(pawn):          # body, head and both wrist lasers, like the badass tint
+        try:
+            mat.SetVectorParameterValue(ParameterName=BADASS_TINT_PARAM, Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+            mat.SetVectorParameterValue(ParameterName="p_DigiStructColor", Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+        except Exception:
+            pass
+
+
+def _apply_clone_appearance(pawn: UObject, side: float) -> None:
+    path = _pawn_path(pawn) or ""
+    name = _appearance_colour(side)
+    colour = COLOURS.get(name)
+    if colour is None:
+        _clone_colours.pop(path, None)
+        return
+    _clone_colours[path] = colour
+    _apply_clone_colour(pawn, colour)
+    diag.detail(f"[Doppelganger] clone {pawn.Name}: color {name}")
 
 
 def holo_zero(enable_value: float | None = None) -> None:
@@ -4304,9 +4907,10 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
 
     if not SKIP_VISUALS:
         _apply_digijack_materials(new_pawn)
-        _apply_player_head(new_pawn)
+        _apply_clone_head(new_pawn, side)             # the menu's head for this side, or the player's
         if badass:
             _apply_badass_tint(new_pawn)
+        _apply_clone_appearance(new_pawn, side)       # the Mods-menu look and colour for this clone
         # Materials into the invisible start of the curve before the first
         # frame. Body/head only when hand-driven: under the coordinated effect
         # the coordinator owns them (and would restore our primed values when
@@ -5795,7 +6399,7 @@ def _apply_digijack_look(pawn: UObject | None) -> None:
     # HeadMesh that is parented to it. Leave a pawn that is born correct alone.
     try:
         if pawn.Mesh.SkeletalMesh is not None and pawn.Mesh.SkeletalMesh == body_mesh:
-            diag.info("[Doppelganger] archetype already carries Jack's body; reskin skipped")
+            diag.detail("[Doppelganger] archetype already carries Jack's body; reskin skipped")
             return
     except Exception:
         pass
@@ -6366,7 +6970,7 @@ def _drive_duration() -> None:
         # the skill itself with the clones still mid attack-loop (the PlayLoopAnim crash).
         _duration_expired = True
         f_ = _last_end_facts
-        unrealsdk.logging.info(
+        diag.detail(
             f"[Doppelganger] bar empty: {duration:.0f}s of skill time; cast at {f_.get('cast', 0):.1f}, counted from "
             f"{f_.get('start', 0):.1f} (Best Foot Forward +{f_.get('start', 0) - f_.get('cast', 0):.1f}s), now "
             f"{f_.get('now', 0):.1f}; de-rezzing the clones, the skill deactivates once they are gone")
@@ -6667,7 +7271,7 @@ def _end_action_skill() -> None:
             continue
         diag.info(f"[Doppelganger] end skill: {label} ACCEPTED")
         return
-    diag.info(
+    unrealsdk.logging.warning(
         "[Doppelganger] end skill: no call shape accepted; leaving the skill running"
     )
 

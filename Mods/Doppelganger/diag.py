@@ -34,17 +34,26 @@ DIAG_HOOKS: list = []           # HookType objects that only probe; enabled with
 # messages that are written whatever the setting: the support log. Substrings of the message text.
 KEEP = (
     "registered Doppelganger as", "character slot off", "customs:", "class mods:", "SkillTreePath",
-    "action-skill cooldown pool", "applied real Doppelganger mesh", "skill started", "skill ended",
-    "custom-spawned Digi-Jack clone", "clones gone", "end skill", "bar empty", "banks:", "rooting: post-install",
-    "FX materials (runtime)", "Laser Surplus fix-ups", "attribute not found", "action skill key",
-    "remote clone:", "unlock all cosmetics", "defaults unlocked", "Spawn() returned None", "could not",
+    "action-skill cooldown pool", "applied real Doppelganger mesh", "banks:", "rooting: post-install",
+    "FX materials (runtime)", "Laser Surplus fix-ups", "attribute not found",
+    "unlock all cosmetics", "defaults unlocked", "Spawn() returned None", "could not",
     "no live ResourcePoolManager", "zombie", "failed", "FAILED", "not found", "not bound", "skipped",
-    "rejected", "refused on", "crashed", "unreadable", "boost:",
+    "rejected", "crashed", "unreadable", "boost:",
 )
+# 0.9.7 housekeeping (user, 2026-09-25): the per-cast lines (skill started / ended, each clone's
+# spawn, clones gone, end skill, bar empty, Destroy refused, the action skill keys, remote clones)
+# left this list; they are diagnostic-logging only now. What stays is one line per load or setup
+# step and anything that went wrong.
 
 
 def info(msg: str) -> None:
     if enabled or any(k in msg for k in KEEP):
+        unrealsdk.logging.info(msg)
+
+
+def detail(msg: str) -> None:
+    """Diagnostic logging only, whatever the message says (info() lets KEEP words through)."""
+    if enabled:
         unrealsdk.logging.info(msg)
 
 

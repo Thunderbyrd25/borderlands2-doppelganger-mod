@@ -53,10 +53,40 @@ def check_hook_decorators(paths):
     return bad
 
 
+def check_runtime_imports() -> list:
+    """Every sibling module a runtime file imports must be in RUNTIME, or deploy and release leave
+    it behind and the mod fails to import (hudslot.py, 2026-09-25: the new import deployed, the
+    module did not)."""
+    import ast
+    bad = []
+    for name in RUNTIME:
+        if not name.endswith(".py"):
+            continue
+        tree = ast.parse(open(os.path.join(HERE, name), encoding="utf-8").read())
+        optional = set()          # imports under `except ImportError` (dev-only netdiag) or inside a
+        for t in ast.walk(tree):  # function (runs on demand; cannot stop the mod from importing)
+            if isinstance(t, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for n2 in ast.walk(t):
+                    optional.add(id(n2))
+            if isinstance(t, ast.Try) and any(
+                    h.type is not None and "ImportError" in ast.dump(h.type) for h in t.handlers):
+                for inner in t.body:
+                    for n2 in ast.walk(inner):
+                        optional.add(id(n2))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 1 and id(node) not in optional:
+                mods = [node.module] if node.module else [a.name for a in node.names]
+                for m in mods:
+                    if os.path.isfile(os.path.join(HERE, m + ".py")) and m + ".py" not in RUNTIME:
+                        bad.append(f"{name} imports {m}, which is not in build_release.RUNTIME")
+    return bad
+
+
 def main(check=False):
     if not os.path.isdir(LIVE_MOD):
         raise SystemExit(f"{LIVE_MOD} is not there; nothing to deploy to")
     problems = check_hook_decorators([os.path.join(HERE, n) for n in RUNTIME if n.endswith(".py")])
+    problems += check_runtime_imports()
     if problems:
         raise SystemExit("not deployed:" + chr(10) + "  " + (chr(10) + "  ").join(problems))
     copied = []

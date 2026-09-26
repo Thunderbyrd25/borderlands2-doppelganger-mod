@@ -301,7 +301,7 @@ class Sources:
             raw = fh.read()
         if hashlib.sha1(raw).hexdigest() != entry["sha1"]:
             raise ValueError(f"{sid}: not the expected file (hash)")
-        data = upkinflate.inflate_package(raw) if entry["kind"] == "package" else raw
+        data = upkinflate.inflate_source(raw, entry["kind"]) if entry["kind"].startswith("package") else raw
         if len(data) != entry["inflated"]:
             raise ValueError(f"{sid}: inflated to {len(data)} B, expected {entry['inflated']}")
         self.data[sid] = data
@@ -1263,6 +1263,11 @@ def poll() -> None:
                      f"(doppelsetup status): {detail}")
                 _show_dialog("Doppelganger", f"{n} of Jack's files could not be built, including one he needs to play: "
                                              f"{blocking[0]}. Open the console and run doppelsetup status.")
+            elif all(p.endswith("/Doppelganger_HUD.upk") for p, _ in st["errors"]):
+                # only Sponsored By's large HUD slot: it comes from TPS's base Startup.upk, which can
+                # differ between store builds; the boosts keep BL2's small tray icons instead
+                _log(f"Sponsored By's large HUD slot could not be built from your Pre-Sequel files; "
+                     f"its buffs use the small tray icon instead (doppelsetup status): {detail}")
             else:
                 _log(f"{n} cosmetic file(s) could not be built; Jack plays, those heads or skins are left out "
                      f"(doppelsetup status): {detail}")

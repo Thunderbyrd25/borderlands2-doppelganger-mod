@@ -367,6 +367,7 @@ def setup(force: bool = False) -> str:
         else:
             notes.append(f"pool {leaf} missing")
     notes.append("class pools set")
+    notes.append(_ensure_lobelia_entry())
     for b in balances:
         try:
             b.DlcItemSet = None          # never DLC content: the licence gate would refuse it (see the module doc)
@@ -564,6 +565,105 @@ def _materials_applied() -> bool:
     return d is not None and d.OverrideMaterial is not None and d.OverrideMaterial.Name.startswith("MI_COM_")
 
 
+# Tubby legendaries (the 2019 pack, "Lobelia"): tubbies roll GD_Itempools.Runnables.Pool_ChubbieUniques,
+# whose heaviest entry (weight 1600 against 1 for each of the other four) is Pool_ClassMod_Lobelia_All.
+# That list is empty in Lobelia_Startup_SF; the game fills it at runtime with the six stock classes'
+# pools (each pool one legendary at 100%), every entry weighted 0 + a Transient
+# AttributeInitializationDefinition whose ValueFormula is
+#   Multiplier = PlayerController context -> PlayerClassAttributeValueResolver(PlayerClassId = that class)
+#   Level      = no context               -> ClassDropWeightValueResolver(PlayerClassId = that class)
+# (`doppelcom cond`, 2026-09-25), so a class's entry only weighs anything when that class plays. Jack's
+# class id names his pool but it never joins the list (20 rolls as Jack: nothing). His pool is added
+# with a weight of the same shape built for his class id, and put back if the list is refilled; not
+# while the list is still empty, so whatever fills it is not pre-empted.
+LOBELIA_ALL = "GD_Lobelia_Itempools.ClassModPools.Pool_ClassMod_Lobelia_All"
+LOBELIA_WEIGHT = "Doppelganger_LobeliaWeight"        # in Transient, like the stock ones
+
+
+def _describe_probability(p) -> str:
+    def nm(o):
+        return o.Name if o is not None else None
+    try:
+        return (f"const={float(p.BaseValueConstant):g} attr={nm(p.BaseValueAttribute)} "
+                f"init={nm(p.InitializationDefinition)} scale={float(p.BaseValueScaleConstant):g}")
+    except Exception:
+        return "unreadable"
+
+
+def _lobelia_weight(class_id, template):
+    """Jack's weight, a copy of a stock one (template: its ValueFormula's other terms) with its own two
+    attributes and resolvers aimed at his class id. Never shares the stock objects."""
+    existing = _find("AttributeInitializationDefinition", f"Transient.{LOBELIA_WEIGHT}")
+    if existing is not None:
+        return existing
+    transient = _find("Package", "Transient")
+    init = construct_object("AttributeInitializationDefinition", transient, LOBELIA_WEIGHT, 0, template)
+
+    def attribute(name, source, ctx_cls, val_cls):
+        attr = construct_object("AttributeDefinition", init, name, 0, source)
+        ctx = construct_object(ctx_cls, attr, f"{ctx_cls}_0")
+        val = construct_object(val_cls, attr, f"{val_cls}_0")
+        val.PlayerClassId = class_id
+        attr.ContextResolverChain = [ctx]
+        attr.ValueResolverChain = [val]
+        return attr
+
+    formula = template.ValueFormula
+    init.ValueFormula.Multiplier.BaseValueAttribute = attribute(
+        "IsDoppelganger", formula.Multiplier.BaseValueAttribute,
+        "PlayerControllerAttributeContextResolver", "PlayerClassAttributeValueResolver")
+    init.ValueFormula.Level.BaseValueAttribute = attribute(
+        "DoppelgangerDropWeight", formula.Level.BaseValueAttribute,
+        "NoContextNeededAttributeContextResolver", "ClassDropWeightValueResolver")
+    return init
+
+
+def _ensure_lobelia_entry() -> str:
+    pool = _find("ItemPoolDefinition", LOBELIA_ALL)
+    ours = _find("ItemPoolDefinition", f"{POOL_GROUP}.{POOLS['LobeliaClassMods']}")
+    class_id = _find("PlayerClassIdentifierDefinition", CLASS_ID_PATH)
+    if pool is None or ours is None or class_id is None:
+        return f"lobelia: {'list' if pool is None else 'our pool' if ours is None else 'class id'} not resident"
+    items = pool.BalancedItems
+    if not len(items):
+        return "lobelia: list still empty"
+    ours_path = ours._path_name()
+    mine, template = None, None
+    for b in items:
+        entry_pool = b.ItmPoolDefinition
+        if entry_pool is not None and entry_pool._path_name() == ours_path:
+            mine = b
+        elif template is None and b.Probability.InitializationDefinition is not None:
+            template = b
+    if template is None:
+        return "lobelia: no stock entry to copy the weight from"
+    weight_path = f"Transient.{LOBELIA_WEIGHT}"
+    if mine is not None:
+        init = mine.Probability.InitializationDefinition
+        if init is not None and init._path_name() == weight_path:
+            return "lobelia: our pool listed"
+    weight = _lobelia_weight(class_id, template.Probability.InitializationDefinition)
+    ref = template.Probability
+    if mine is not None:                     # the entry 0.9.7-dev added with the Assassin's weight
+        mine.Probability.InitializationDefinition = weight
+        how = "re-weighted"
+    else:
+        prob = unrealsdk.make_struct("AttributeInitializationData", BaseValueConstant=float(ref.BaseValueConstant),
+                                     BaseValueAttribute=None, InitializationDefinition=weight,
+                                     BaseValueScaleConstant=float(ref.BaseValueScaleConstant))
+        items.emplace_struct(ItmPoolDefinition=ours, InvBalanceDefinition=None, Probability=prob,
+                             bDropOnDeath=bool(template.bDropOnDeath))
+        mine = items[len(items) - 1]
+        how = f"added as entry {len(items)}"
+    formula = weight.ValueFormula
+    note = (f"lobelia: {ours.Name} {how} of {pool.Name} ({_describe_probability(mine.Probability)}; "
+            f"multiplier {formula.Multiplier.BaseValueAttribute.ValueResolverChain[0].PlayerClassId.Name}, "
+            f"level {formula.Level.BaseValueAttribute.ValueResolverChain[0].PlayerClassId.Name}; "
+            f"template {template.ItmPoolDefinition.Name if template.ItmPoolDefinition else None})")
+    unrealsdk.logging.info(f"{TAG} class mods: {note}")      # rare: once per session, again only if the list is refilled
+    return note
+
+
 def tick() -> None:
     """From the Jack player tick (after rooting.tick): bind everything once the package is resident,
     retrying every few seconds until it is; afterwards make sure the SKU set is still registered."""
@@ -615,6 +715,7 @@ def tick() -> None:
         _t = diag.section("classmods.tick customs ensure_*", _t)
         pools, creg = _pools_bound(), customs.registered()
         diag.section("classmods.tick pools+registered", _t)
+        _ensure_lobelia_entry()                  # logs its own adds
         if reg and pools and creg:
             return
         if reg and pools:                            # only the customization list needs re-adding
@@ -667,7 +768,7 @@ def give(pc: UObject, leaf: str, level: int) -> str:
              "legendary": "05_Legendary", "slayer": "06_SlayerOfTerramorphous",
              "lobelia": random.choice(("07_Lobelia_Economist", "07_Lobelia_Antagonist", "07_Lobelia_Protagonist")), "tubby": "07_Lobelia_Economist",
              "economist": "07_Lobelia_Economist", "antagonist": "07_Lobelia_Antagonist", "protagonist": "07_Lobelia_Protagonist",
-             "aster": "08_Aster", "conjurer": "08_Aster", "projection": "09_Projection",
+             "aster": "08_Aster", "conjurer": "08_Aster", "sorcerer": "08_Aster", "projection": "09_Projection",
              "z_legendarydoppelganger": "05_Legendary", "z_slayerofterramorphous": "06_SlayerOfTerramorphous"}
     bal_leaf = "BalDef_ClassMod_Doppelganger_" + tiers.get(leaf.lower(), "04_VeryRare")
     if leaf.lower().startswith("pool:"):          # doppelcom give pool:<pool leaf>; the item pool route (what a drop does)
@@ -839,6 +940,7 @@ def ui_rotation(pitch: float, yaw: float, roll: float) -> str:
 
 
 SKILL_GRADE_ATTRS = "Quince_Doppel_FreeEnterprise.SkillGradeModifiers."
+CONJURER_PARTS = ("00_TN", "01_LN", "01_CN", "01_LG", "01_CG", "01_NG", "01_LE", "01_CE", "01_NE")
 _card_fixes_logged = False
 
 
@@ -847,10 +949,43 @@ def _card_fixes() -> str:
 
     - Conjurer (all nine alignment definitions): Absolute Advantage -> High Frequency Trading, by
       design. A saved Conjurer follows, since its skills live on the definition, not the item.
+    - Conjurer is shown as "Sorcerer" (user, 2026-09-25): the nine alignment name parts' PartName.
+      Only the text changes; the objects keep their names, since a saved item stores its name part
+      as an index into our parts sorted by path (_prefix_parts) and a rename would re-point saves.
     - Projection: the accuracy line is Hyperion guns only, like its damage line (the Holodome
       design: +Hyperion gun damage, +Hyperion gun accuracy). The slot and the card line both lacked
-      the constraint, so it read, and applied, as plain accuracy."""
+      the constraint, so it read, and applied, as plain accuracy.
+    - Projection: both stat slots run as a skill. They shipped with bRunEffectsAsSkill False, which
+      applies the modifier once at equip with no weapon to test the Hyperion constraint against, so
+      neither bonus reached a gun (user, 2026-09-25: card right, stats absent). Every gun damage,
+      spread and accuracy slot on BL2's own 44 class mods runs as a skill, constrained or not.
+    - Projection's accuracy line is the spread stat only. Accuracy skills scale the pool minimum,
+      the pool maximum and spread together, and a Hyperion gun's resting crosshair is the maximum,
+      but an effect ADDED to AttributeSlotEffects at runtime never reaches the item: three tries
+      (PrimaryStatBonus02_Offhand, a second PrimaryStatBonus02, StatPenalty) all left the item on
+      its five packaged slots (doppelcom acc, 2026-09-25), while in-place edits of existing entries
+      (bRunEffectsAsSkill, ConstraintAttribute) do apply. A new stat needs the package or a skill.
+    - Projection: so the accuracy line is the accuracy MAXIMUM, edited in place on the existing
+      PrimaryStatBonus02 entry and its card line (user's choice, 2026-09-25). A Hyperion gun starts
+      at the maximum and tightens while firing, so this is the resting crosshair; spread's tighter
+      grouping is given up for it. BL2 has class-mod card text only for the accuracy MINIMUM
+      (ClassMods_Only.AttrPresent_AccuracyMinValue, sign flipped so a reduction reads "+X%"); a copy
+      of it for the maximum goes into ClassModOverridePresentationList."""
     notes = []
+    renamed = 0
+    for leaf in CONJURER_PARTS:
+        part = _find("ItemNamePartDefinition", f"{PREFIX_GROUP}.Prefix_Conjurer_{leaf}")
+        if part is None:
+            continue
+        try:
+            name = str(part.PartName)
+            if "Conjurer" in name:
+                part.PartName = name.replace("Conjurer", "Sorcerer")
+                renamed += 1
+        except Exception:
+            notes.append(f"Prefix_Conjurer_{leaf}: " + traceback.format_exc().splitlines()[-1][:100])
+    if renamed:
+        notes.append(f"Conjurer shown as Sorcerer on {renamed} name part(s)")
     hft = _find("AttributeDefinition", SKILL_GRADE_ATTRS + "HighFrequencyTrading")
     for leaf in COMS:
         if not leaf.startswith("Conjurer"):
@@ -877,6 +1012,12 @@ def _card_fixes() -> str:
             for i in range(len(slots)):
                 if str(slots[i].SlotName) == "PrimaryStatBonus":
                     hyperion = slots[i].ConstraintAttribute
+            for i in range(len(slots)):
+                e = slots[i]
+                if str(e.SlotName) in ("PrimaryStatBonus", "PrimaryStatBonus02") and not e.bRunEffectsAsSkill:
+                    e.bRunEffectsAsSkill = True
+                    slots[i] = e
+                    notes.append(f"Projection: {e.SlotName} runs as a skill")
             if hyperion is not None:
                 for i in range(len(slots)):
                     e = slots[i]
@@ -891,6 +1032,24 @@ def _card_fixes() -> str:
                         e.ConstraintAttribute = hyperion
                         ui[i] = e
                         notes.append("Projection: accuracy card line -> Hyperion")
+            acc_max = (_find("ResourcePoolAttributeDefinition", "D_Attributes.AccuracyResourcePool.AccuracyMaxValue")
+                       or _find("AttributeDefinition", "D_Attributes.AccuracyResourcePool.AccuracyMaxValue"))
+            if acc_max is not None:
+                for i in range(len(slots)):
+                    e = slots[i]
+                    if (str(e.SlotName) == "PrimaryStatBonus02" and e.AttributeToModify is not None
+                            and e.AttributeToModify.Name == "WeaponSpread"):
+                        e.AttributeToModify = acc_max
+                        slots[i] = e
+                        notes.append("Projection: accuracy slot WeaponSpread -> AccuracyMaxValue")
+                ui = d.UIStatList
+                for i in range(len(ui)):
+                    e = ui[i]
+                    if e.Attribute is not None and e.Attribute.Name == "WeaponSpread":
+                        e.Attribute = acc_max
+                        ui[i] = e
+                        notes.append("Projection: accuracy card line WeaponSpread -> AccuracyMaxValue")
+                notes.append(_accuracy_max_card_text(acc_max))
         except Exception:
             notes.append("Projection: " + traceback.format_exc().splitlines()[-1][:100])
     # The card prints a constrained line's qualifier from the CONSTRAINT attribute's presentation
@@ -911,6 +1070,31 @@ def _card_fixes() -> str:
     except Exception:
         notes.append("Hyperion presentation: " + traceback.format_exc().splitlines()[-1][:100])
     return "card fixes: " + ("; ".join(notes) if notes else "already applied")
+
+
+def _accuracy_max_card_text(acc_max) -> str:
+    """A class-mod card entry for the accuracy maximum: BL2's class-mod one for the minimum
+    (description 'Accuracy', sign flipped so a reduction reads as a bonus) with the attribute swapped."""
+    lst = _find("AttributePresentationListDefinition", f"{MAIN_LISTS}.ClassModOverridePresentationList")
+    src = _find("AttributePresentationDefinition", "GD_AttributePresentation.ClassMods_Only.AttrPresent_AccuracyMinValue")
+    if lst is None or src is None:
+        return f"accuracy-max card text skipped (list {lst is not None}, template {src is not None})"
+    try:
+        if any(x is not None and x.Attribute is not None and x.Attribute.Name == "AccuracyMaxValue" for x in lst.Attributes):
+            return "accuracy-max card text already present"
+        pres = _construct("AttributePresentationDefinition", _find("Package", "Transient"), "AttrPresent_ClassMod_AccuracyMaxValue_Doppel")
+        for f in ("Description", "NoConstraintText", "Prefix", "Suffix", "BasePriority", "bBiggerIsBetter",
+                  "bDontDisplayNumber", "bDisplayPercentAsFloat", "bIncludeSuffixInTranslation",
+                  "bIncludePrefixInTranslation", "bEnableTextColor", "RoundingMode", "SignStyle", "Icon"):
+            try:
+                setattr(pres, f, getattr(src, f))
+            except Exception:  # noqa: BLE001
+                pass
+        pres.Attribute = acc_max
+        lst.Attributes.append(pres)
+        return "accuracy-max card text added (sign flipped, as BL2's class-mod accuracy line)"
+    except Exception:
+        return "accuracy-max card text: " + traceback.format_exc().splitlines()[-1][:100]
 
 
 def slots_report(pc) -> list:
@@ -979,6 +1163,414 @@ def slots_report(pc) -> list:
     return out
 
 
+ACC_ATTRS = (
+    ("WeaponDamage", ("AttributeDefinition",), "D_Attributes.Weapon.WeaponDamage"),
+    ("WeaponSpread", ("AttributeDefinition",), "D_Attributes.Weapon.WeaponSpread"),
+    ("AccuracyMinValue", ("ResourcePoolAttributeDefinition", "AttributeDefinition"), "D_Attributes.AccuracyResourcePool.AccuracyMinValue"),
+    ("AccuracyMaxValue", ("ResourcePoolAttributeDefinition", "AttributeDefinition"), "D_Attributes.AccuracyResourcePool.AccuracyMaxValue"),
+    ("Weapon_Is_Hyperion", ("AttributeDefinition",), "D_Attributes.WeaponManufacturer.Weapon_Is_Hyperion"),
+)
+
+
+def accuracy_report(pc) -> list:
+    """doppelcom acc: the equipped gun's live attribute values (GetValue, bonuses in) against their
+    base (GetBaseValue, bonuses out). Read-only. Run it with a class mod on and off: a bonus that
+    reaches the gun moves 'live' and leaves 'base'. WeaponDamage is the control (Projection's
+    Hyperion damage was confirmed working, 2026-09-25)."""
+    out = []
+    try:
+        weapon = pc.Pawn.Weapon
+    except Exception:  # noqa: BLE001
+        weapon = None
+    if weapon is None:
+        return ["no weapon equipped"]
+    try:
+        maker = weapon.DefinitionData.ManufacturerDefinition
+        out.append(f"weapon {weapon.Name} ({maker.Name if maker is not None else '?'})")
+    except Exception:  # noqa: BLE001
+        out.append(f"weapon {weapon.Name}")
+    for label, classes, path in ACC_ATTRS:
+        attr = None
+        for cls in classes:
+            attr = _find(cls, path)
+            if attr is not None:
+                break
+        if attr is None:
+            out.append(f"   {label:20s} attribute not found")
+            continue
+        for src_name, src in (("weapon", weapon), ("pawn", pc.Pawn)):
+            try:
+                live = attr.GetValue(ContextSource=src)
+                base = attr.GetBaseValue(ContextSource=src)
+                live_v, ctx = (live[0], live[1]) if isinstance(live, tuple) else (live, None)
+                base_v = base[0] if isinstance(base, tuple) else base
+                out.append(f"   {label:20s} from {src_name:6s} live {live_v:10.4f}  base {base_v:10.4f}  "
+                           f"x{(live_v / base_v) if base_v else float('nan'):.3f}  context {ctx.Name if ctx is not None else None}")
+            except Exception:  # noqa: BLE001
+                out.append(f"   {label:20s} from {src_name:6s} " + traceback.format_exc().splitlines()[-1][:90])
+    out += _com_slot_state(pc)
+    return out
+
+
+def _com_slot_state(pc) -> list:
+    """The item's own copy of its slots (WillowInventory.AttributeSlots, built from the definition by
+    InitializeAttributeSlots) and the runtime skill that carries the run-as-skill ones: whether an
+    effect added to the definition made it onto the item, at what grade and value, and into the skill."""
+    def nm(o):
+        return o.Name if o is not None else None
+    out = []
+    try:
+        mods = [it for it in unrealsdk.find_all("WillowClassMod")
+                if not it.Name.startswith("Default__") and it.Owner is not None
+                and it.DefinitionData.ItemDefinition is not None and "Doppelganger" in it.DefinitionData.ItemDefinition.Name]
+    except Exception:  # noqa: BLE001
+        return ["class mods unreadable: " + traceback.format_exc().splitlines()[-1][:90]]
+    for it in mods:
+        d = it.DefinitionData.ItemDefinition
+        out.append(f"class mod {d.Name} ({it.Name}) equipped={getattr(it, 'bEquipped', '?')}")
+        try:
+            for sl in it.AttributeSlots:
+                if str(sl.SlotName) == "None":
+                    continue
+                out.append(f"   slot {str(sl.SlotName):26s} {nm(sl.AttributeToModify)!s:36s} con={nm(sl.ConstraintAttribute)} "
+                           f"grade={sl.EffectGrade} value={sl.ComputedModifierValue:.4f} active={sl.bActivated} "
+                           f"skill={sl.bRunEffectsAsSkill} ext={sl.bExternalSlot}")
+        except Exception:  # noqa: BLE001
+            out.append("   slots unreadable: " + traceback.format_exc().splitlines()[-1][:90])
+        try:
+            sk = it.RuntimeAttributeSlotSkill
+            out.append(f"   runtime skill: {sk._path_name() if sk is not None else None}")
+            if sk is not None:
+                for e in sk.SkillEffectDefinitions:
+                    bits = []
+                    for f in ("AttributeToModify", "ConstraintAttribute", "EffectTarget", "TargetContext", "ModifierType"):
+                        try:
+                            v = getattr(e, f)
+                            bits.append(f"{f}={nm(v) if hasattr(v, 'Name') else v}")
+                        except Exception:  # noqa: BLE001
+                            pass
+                    try:
+                        bits.append(f"base={e.BaseModifierValue.BaseValueConstant:.4f}")
+                    except Exception:  # noqa: BLE001
+                        pass
+                    out.append("      effect " + " ".join(bits))
+        except Exception:  # noqa: BLE001
+            out.append("   runtime skill unreadable: " + traceback.format_exc().splitlines()[-1][:90])
+    return out
+
+
+ROLL_ALIASES = {
+    # the tubby ("chubby") drop: the 20% uniques pool of GD_Itempools.ListDefs.ChubbyEnemyGunsAndGear,
+    # which Gearbox's hotfixes extend with the UVHM-pack-2 legendary class mods (nothing in the files)
+    "tubby": "GD_Itempools.Runnables.Pool_ChubbieUniques",
+    # that pack's class-mod pool: empty on disk like BL2's own rarity pools, filled per player class
+    # (the class id's LobeliaClassMods, Jack's Pool_ClassMod_Doppelganger_07_Lobelia)
+    "lobelia": "GD_Lobelia_Itempools.ClassModPools.Pool_ClassMod_Lobelia_All",
+    "legendary": "GD_Itempools.ClassModPools.Pool_ClassMod_06_Legendary",
+}
+
+
+_OBJECT_FIELDS = {"Class", "Name", "Outer", "ObjectFlags", "ObjectArchetype", "HashNext", "HashOuterNext", "StateFrame",
+                  "Linker", "LinkerIndex", "NetIndex", "VfTableObject", "ObjectInternalInteger"}
+
+
+def _fields(obj) -> list:
+    """Every non-callable property of obj as 'name=value' (values cut at 1500 characters)."""
+    out = []
+    for name in sorted(n for n in dir(obj) if not n.startswith("_") and n not in _OBJECT_FIELDS):
+        try:
+            v = getattr(obj, name)
+        except Exception:
+            continue
+        if callable(v):
+            continue
+        out.append(f"{name}={str(v)[:1500]}")
+    return out
+
+
+def _refs(value) -> list:
+    """UObjects directly held by a property value (an object, an array, a struct one level down)."""
+    found = []
+
+    def take(v):
+        if isinstance(v, UObject):
+            found.append(v)
+        elif isinstance(v, WrappedStruct):
+            for n in dir(v):
+                if not n.startswith("_"):
+                    try:
+                        take(getattr(v, n))
+                    except Exception:
+                        pass
+        elif hasattr(v, "__iter__") and not isinstance(v, (str, bytes)):
+            try:
+                for x in v:
+                    take(x)
+            except Exception:
+                pass
+    take(value)
+    return found
+
+
+def cond_report(pool_path: str) -> list:
+    """doppelcom cond: the weights behind a pool's entries. The tubby legendary list weights each class's
+    pool through an AttributeInitializationDefinition the game builds at runtime (none in the files);
+    this dumps them and every attribute / resolver they reach, to see what each one tests."""
+    pool_path = ROLL_ALIASES.get(pool_path.lower(), pool_path)
+    pool = _find("ItemPoolDefinition", pool_path)
+    if pool is None:
+        return [f"{pool_path}: not resident"]
+    out, seen, queue = [], set(), []
+    for b in pool.BalancedItems:
+        init = b.Probability.InitializationDefinition
+        name = b.ItmPoolDefinition.Name if b.ItmPoolDefinition else (b.InvBalanceDefinition.Name if b.InvBalanceDefinition else None)
+        out.append(f"entry {name}: init {init._path_name() if init else None}")
+        if init is not None:
+            queue.append((init, 0))
+    while queue:
+        obj, depth = queue.pop(0)
+        path = obj._path_name()
+        if path in seen or depth > 4:
+            continue
+        seen.add(path)
+        out.append(f"{'  ' * depth}{path} [{obj.Class.Name}]")
+        for line in _fields(obj):
+            out.append(f"{'  ' * depth}   {line}")
+            fname = line.split("=", 1)[0]
+            try:
+                for r in _refs(getattr(obj, fname)):
+                    rp = r._path_name()
+                    # follow the runtime objects and attribute machinery, not whole packages of content
+                    if rp not in seen and ("Attribute" in r.Class.Name or "Resolver" in r.Class.Name
+                                           or "Initialization" in r.Class.Name or "Transient" in rp):
+                        queue.append((r, depth + 1))
+            except Exception:
+                pass
+    return out
+
+
+def _attr_value(attr, context) -> str:
+    if attr is None:
+        return "-"
+    try:
+        ret = attr.GetValue(ContextSource=context)
+        val = ret[0] if isinstance(ret, tuple) else ret
+        return f"{float(val):g}"
+    except Exception:
+        return "err " + traceback.format_exc().splitlines()[-1][:80]
+
+
+def weights_report(pc, pool_path: str) -> list:
+    """doppelcom weights: what each entry of a pool weighs for this player, term by term. The tubby
+    legendary list's entries are weighted by a class check (multiplier) times a class drop weight
+    (level); this evaluates both, and the whole entry, with the player controller, the pawn and no
+    context, so the vanilla weighting can be measured on a stock character and on Jack."""
+    pool_path = ROLL_ALIASES.get(pool_path.lower(), pool_path)
+    pool = _find("ItemPoolDefinition", pool_path)
+    if pool is None:
+        return [f"{pool_path}: not resident"]
+    try:
+        evaluator = unrealsdk.find_class("AttributeInitializationDefinition").ClassDefaultObject
+    except Exception:
+        evaluator = None
+    pawn = pc.Pawn
+    try:
+        me = pc.PlayerClass.Name if pc.PlayerClass is not None else None
+    except Exception:
+        me = "?"
+    out = [f"{pool.Name} for a {me} player (values: controller / pawn / no context)"]
+    first = True
+    for b in pool.BalancedItems:
+        name = b.ItmPoolDefinition.Name if b.ItmPoolDefinition else (b.InvBalanceDefinition.Name if b.InvBalanceDefinition else None)
+        init = b.Probability.InitializationDefinition
+        total = []
+        for ctx in (pc, pawn, None):
+            try:
+                ret = evaluator.EvaluateInitializationData(InitializationData=b.Probability, ContextSource=ctx)
+                total.append(f"{float(ret[0] if isinstance(ret, tuple) else ret):g}")
+            except Exception:
+                total.append("err")
+        line = f"{name}: weight {' / '.join(total)}"
+        if init is not None:
+            try:
+                f = init.ValueFormula
+                mult = f.Multiplier.BaseValueAttribute
+                lvl = f.Level.BaseValueAttribute
+                line += (f"; class check {' / '.join(_attr_value(mult, c) for c in (pc, pawn, None))}"
+                         f"; drop weight {' / '.join(_attr_value(lvl, c) for c in (pc, pawn, None))}")
+                if first:
+                    first = False
+                    out.append(f"   formula ({init.Name}): {str(f)[:1500]}")
+            except Exception:
+                line += "; terms unreadable: " + traceback.format_exc().splitlines()[-1][:80]
+        out.append("   " + line)
+    return out
+
+
+def roll_report(pc, pool_path: str, times: int, level: int, context: str = "pawn", quiet: bool = False) -> list:
+    """doppelcom roll: roll an item pool through the ItemPool kernel. context "pawn" rolls with the
+    player's pawn as the context (class-mod pools resolve through the players' class ids, and the tubby
+    list's class check then zeroes every other class); "none" rolls with no context, as a kill most
+    likely does (the class check counts as 1, leaving the class drop weights). One roll drops what
+    comes out in front of the player; more rolls only count it (by definition) and destroy it."""
+    pool_path = ROLL_ALIASES.get(pool_path.lower(), pool_path)
+    pool = _find("ItemPoolDefinition", pool_path) or _find("KeyedItemPoolDefinition", pool_path)
+    if pool is None:
+        return [f"{pool_path}: not resident (its DLC not installed or not loaded yet)"]
+    try:
+        kernel = unrealsdk.find_class("ItemPool").ClassDefaultObject
+    except Exception:
+        return ["no ItemPool kernel"]
+    out = []
+    try:
+        items = [f"{(b.ItmPoolDefinition or b.InvBalanceDefinition).Name if (b.ItmPoolDefinition or b.InvBalanceDefinition) else None}"
+                 for b in pool.BalancedItems]
+        if not quiet:
+            out.append(f"{pool.Name}: {len(items)} entries now {items[:12]}")
+            for name, b in list(zip(items, pool.BalancedItems))[:12]:
+                out.append(f"   {name}: {_describe_probability(b.Probability)}")
+    except Exception:
+        out.append(f"{pool.Name}: entries unreadable")
+    source = pc.Pawn if context == "pawn" else pc if context == "pc" else None
+    tally = {}
+    empty = 0
+    for n in range(times):
+        ret = kernel.SpawnBalancedInventoryFromPool(Definition=pool, GameStage=level, AwesomeLevel=0, ContextSource=source,
+                                                    SpawnedInventory=[], OuterPoolChance=1.0, GameStageVarianceFormula=None,
+                                                    bInventoryMayDropOnDeath=True)
+        ok, spawned = ret if isinstance(ret, tuple) else (ret, [])
+        spawned = list(spawned or [])
+        if not spawned:
+            empty += 1
+        if times == 1:
+            out.append("dropped: " + _drop_and_describe(pc, spawned, None))
+            continue
+        for inv in spawned:
+            try:
+                d = inv.DefinitionData.ItemDefinition or getattr(inv.DefinitionData, "WeaponTypeDefinition", None)
+                key = d.Name if d is not None else inv.Class.Name
+            except Exception:
+                key = inv.Class.Name
+            tally[key] = tally.get(key, 0) + 1
+            try:
+                inv.Destroy()
+            except Exception:
+                pass
+    if times > 1:
+        jack = sum(v for k, v in tally.items() if "Doppelganger" in k)
+        coms = sum(v for k, v in tally.items() if k.startswith("ClassMod"))
+        out.append(f"{pool.Name}, {times} rolls at level {level}, context {context}: {empty} gave nothing; class mods {coms}, Jack's {jack}")
+        for k, v in sorted(tally.items(), key=lambda kv: -kv[1])[:20]:
+            out.append(f"   {v:4d}  {k}")
+    return out
+
+
+LOBELIA_ITEM_SET = "GD_LobeliaPackageDef.CustomItemSetDef_Lobelia"
+
+
+def tubbycheck_report(pc, level: int) -> list:
+    """doppelcom tubbycheck: why a class's tubby legendaries do or do not come out. The stock balances
+    carry DlcItemSet CustomItemSetDef_Lobelia (the native licence gate); this asks the gate for this
+    player, then rolls the legendary list with the pawn and with no context, rolls this class's own
+    Lobelia pool directly, and rolls the tubby pool with no context."""
+    out = [f"player class {pc.PlayerClass.Name if pc.PlayerClass is not None else None}, level {level}"]
+    bits = []
+    for name, call in (("playthrough", lambda: pc.GetCurrentPlaythrough()),
+                       ("map", lambda: unrealsdk.find_all("WorldInfo")[-1].GetMapName(bIncludePrefix=False)),
+                       ("region stage", lambda: pc.GetCurrentRegionGameStage() if hasattr(pc, "GetCurrentRegionGameStage") else "n/a")):
+        try:
+            bits.append(f"{name}={call()}")
+        except Exception:
+            bits.append(f"{name}=err")
+    out.append(" ".join(bits))
+    item_set = _find("DownloadableItemSetDefinition", LOBELIA_ITEM_SET) or _find("DownloadableContentDefinition", LOBELIA_ITEM_SET)
+    if item_set is None:
+        out.append(f"{LOBELIA_ITEM_SET}: not found")
+    else:
+        bits = []
+        for name, call in (("CanUse", lambda: item_set.CanUse(Controller=pc)), ("IsLicensed", lambda: item_set.IsLicensed()),
+                           ("IsInstalled", lambda: item_set.IsInstalled())):
+            try:
+                bits.append(f"{name}={call()}")
+            except Exception:
+                bits.append(f"{name}=err")
+        try:
+            pkg = item_set.PackageDef
+            bits.append(f"package {pkg.Name if pkg else None} id {int(pkg.PackageId) if pkg else None}")
+        except Exception:
+            pass
+        out.append(f"{item_set.Name} [{item_set.Class.Name}]: " + " ".join(bits))
+    for ctx in ("pawn", "none"):
+        out += roll_report(pc, "lobelia", 60, level, ctx, quiet=True)
+    # this class's own pool, straight (the entry whose class check is 1 for this player)
+    pool = _find("ItemPoolDefinition", LOBELIA_ALL)
+    own = None
+    if pool is not None:
+        for b in pool.BalancedItems:
+            init = b.Probability.InitializationDefinition
+            try:
+                mult = init.ValueFormula.Multiplier.BaseValueAttribute if init is not None else None
+                ret = mult.GetValue(ContextSource=pc) if mult is not None else 0
+                if float(ret[0] if isinstance(ret, tuple) else ret) > 0 and b.ItmPoolDefinition is not None:
+                    own = b.ItmPoolDefinition._path_name()
+                    break
+            except Exception:
+                pass
+    if own is None:
+        out.append("own Lobelia pool: none matched this player")
+    else:
+        out += roll_report(pc, own, 10, level, "pawn", quiet=True)
+        # the gate test: the Lobelia pools carry MinGameStageRequirement GameStage_62 (a constant 62); if
+        # the kernel checks it against the area's game stage rather than the stage passed in, a Normal or
+        # TVHM character gets nothing. Cleared for these rolls only, then put back.
+        own_pool = _find("ItemPoolDefinition", own)
+        saved = own_pool.MinGameStageRequirement if own_pool is not None else None
+        if own_pool is not None and saved is not None:
+            try:
+                own_pool.MinGameStageRequirement = None
+                out.append(f"gate test: {own_pool.Name}.MinGameStageRequirement cleared for 10 rolls")
+                out += roll_report(pc, own, 10, level, "pawn", quiet=True)
+            finally:
+                own_pool.MinGameStageRequirement = saved
+            out.append(f"gate test: restored ({own_pool.MinGameStageRequirement.Name if own_pool.MinGameStageRequirement else None})")
+    out += roll_report(pc, "tubby", 100, level, "none", quiet=True)
+    out += weights_report(pc, "lobelia")
+    # each stock legendary straight from its balance, past every pool
+    try:
+        kernel = unrealsdk.find_class("ItemPool").ClassDefaultObject
+    except Exception:
+        kernel = None
+    for cls in ("Assassin", "Merc", "Siren", "Soldier", "Mechromancer", "Psycho"):
+        bal = _find("ClassModBalanceDefinition", f"GD_Lobelia_ItemGrades.ClassMods.BalDef_ClassMod_Lobelia_{cls}_05_Legendary")
+        if bal is None or kernel is None:
+            out.append(f"balance {cls}: not found")
+            continue
+        got = []
+        for source in (pc.Pawn, None):
+            try:
+                ret = kernel.SpawnBalancedInventoryFromInventoryBalanceDefinition(InvBalanceDefinition=bal, Quantity=1, GameStage=level,
+                                                                                   AwesomeLevel=0, ContextSource=source, SpawnedInventory=[])
+                spawned = list((ret[1] if isinstance(ret, tuple) else []) or [])
+            except Exception:
+                spawned = None
+            if spawned is None:
+                got.append("err")
+                continue
+            names = []
+            for inv in spawned:
+                try:
+                    names.append(inv.DefinitionData.ItemDefinition.Name)
+                except Exception:
+                    names.append(inv.Class.Name)
+                try:
+                    inv.Destroy()
+                except Exception:
+                    pass
+            got.append(",".join(names) or "nothing")
+        out.append(f"balance {cls} (pawn / no context): {' / '.join(got)}")
+    return out
+
+
 def _command(line: str, cmd_len: int) -> None:
     parts = line[cmd_len:].split()
     out = unrealsdk.logging.info
@@ -993,10 +1585,37 @@ def _command(line: str, cmd_len: int) -> None:
         elif parts[0] == "slots":
             for l_ in slots_report(pc):
                 out(f"{TAG} {l_}")
+        elif parts[0] == "acc":
+            for l_ in accuracy_report(pc):
+                out(f"{TAG} acc: {l_}")
         elif parts[0] == "probe":
             out(f"{TAG} class mods probe: {probe(pc)}")
         elif parts[0] == "encode":
             out(f"{TAG} class mods: {encode_test(parts[1] if len(parts) > 1 else 'CEO', int(parts[2]) if len(parts) > 2 else 0)}")
+        elif parts[0] == "weights":
+            for l_ in weights_report(pc, parts[1] if len(parts) > 1 else "lobelia"):
+                out(f"{TAG} weights: {l_}")
+        elif parts[0] == "cond":
+            for l_ in cond_report(parts[1] if len(parts) > 1 else "lobelia"):
+                out(f"{TAG} cond: {l_}")
+        elif parts[0] == "tubbycheck":
+            try:
+                level = int(pc.PlayerReplicationInfo.ExpLevel)
+            except Exception:
+                level = 30
+            for l_ in tubbycheck_report(pc, level):
+                out(f"{TAG} tubbycheck: {l_}")
+        elif parts[0] == "roll" and len(parts) > 1:
+            times = int(parts[2]) if len(parts) > 2 else 1
+            level = int(parts[3]) if len(parts) > 3 else 0
+            context = parts[4] if len(parts) > 4 else "pawn"
+            if not level:
+                try:
+                    level = int(pc.PlayerReplicationInfo.ExpLevel)
+                except Exception:
+                    level = 30
+            for l_ in roll_report(pc, parts[1], times, level, context):
+                out(f"{TAG} roll: {l_}")
         elif parts[0] == "give":
             level = int(parts[2]) if len(parts) > 2 else int(pc.PlayerReplicationInfo.ExpLevel)
             out(f"{TAG} class mods: {give(pc, parts[1] if len(parts) > 1 else 'veryrare', level)}")

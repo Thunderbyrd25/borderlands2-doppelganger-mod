@@ -57,6 +57,12 @@ for rel in ("DLC/Tulip/Compat/Content/GD_Tulip_Mechro_Streaming_SF.upk", "DLC/Tu
             "DLC/Flax/Compat/Content/CD_Soldier_Head_Pumpkin_SF.upk", "DLC/Nasturtium/Compat/Content/CD_Soldier_Head_SoldierE_SF.upk",
             "DLC/Nasturtium/Compat/Content/CD_Soldier_Head_SoldierVday_SF.upk"):
     _src("bl2", rel, "package")
+# Sponsored By's large HUD slot (Doppelganger_HUD.upk): three textures of TPS's own HUD and the Flash
+# tags of its SubroutineAlert clip, from the base game's Startup.upk with UI_HUD.HUD's movie body
+# inflated behind it. A base-game package can differ between store builds (the reason nothing else
+# comes from a CookedPCConsole file), so this source feeds that one target and nothing else (its own
+# group below), and the target is optional to the builder: a mismatch costs the slot, not Jack.
+_src("tps", "WillowGame/CookedPCConsole/Startup.upk", "package+swf:UI_HUD.HUD")
 for rel in ("DLC/Quince/Compat/Audio/Audio_Banks_quince.pck", "DLC/Quince/Compat/Audio/Audio_Streaming_quince.pck",
             "DLC/Quince/Compat/Audio/English(US)/Audio_Banks_quince.pck", "DLC/Quince/Compat/Audio/English(US)/Audio_Streaming_quince.pck"):
     _src("tps", rel, "raw")
@@ -150,8 +156,8 @@ class Source:
             return
         raw = open(self.path, "rb").read()
         self.size, self.sha1 = len(raw), sha1_bytes(raw)
-        if kind == "package":
-            self.data = upkinflate.inflate_package(raw)
+        if kind.startswith("package"):
+            self.data = upkinflate.inflate_source(raw, kind)
         else:
             self.data = raw
 
@@ -303,7 +309,9 @@ def groups():
     # and Doppelganger_Customs.upk went on reading the very file that failed
     main_pkgs = [sid for sid, v in SOURCES.items()
                  if v[2] == "package" and sid not in tps_cd and sid not in bl2_cd and sid not in petunia]
+    hudslot = [sid for sid, v in SOURCES.items() if v[2].startswith("package+swf:")]
     return [
+        ("hudslot", lambda rel: rel.endswith("/Doppelganger_HUD.upk"), hudslot),
         ("audio-sfx", lambda rel: rel == "DLC/Doppelganger/Compat/Audio/Audio_Banks_doppelganger.pck", audio_sfx),
         ("audio", lambda rel: rel.endswith(".pck"), audio),
         ("customs", lambda rel: "/CD_Doppelganger_" in rel, tps_cd + bl2_cd + tfcs + ["tps:DLC/Quince/Compat/Content/Quince_Doppel_Streaming_SF.upk"]),

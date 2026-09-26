@@ -6,6 +6,10 @@ developer's machine (where the deltas are made) and on the player's (where they 
   uncompressed offset, the summary with a cleared CompressionFlags/ChunkCount and no chunk table,
   PKG_StoreCompressed off. Whole-file compressed packages (a single FCompressedChunk around an
   ordinary package; BL2's Startup.upk) are unwrapped first.
+* A source of kind "package+swf:<object path>" is the inflated package with the decompressed body of
+  that SwfMovie (its RawData after the 8-byte SWF header, zlib-inflated for CFX/CWS) appended: TPS
+  keeps its HUD movie compressed, so the Flash tags Sponsored By's slot movie is made of exist
+  verbatim only in the inflated body (Doppelganger_HUD.upk, 2026-09-25).
 * A texture file cache is a run of FCompressedChunks (one per streamed mip); it inflates to the
   chunks' payloads back to back, with an index of where each landed so a builder that needs only a
   few mips inflates only those.
@@ -14,6 +18,7 @@ LZO comes from the C module where there is one (the tools) and from lzo1x_decomp
 is plain Python, in the game (its interpreter has no extension modules).
 """
 import struct
+import zlib
 
 
 def lzo1x_decompress(src: bytes, out_len: int) -> bytes:
@@ -218,6 +223,64 @@ def inflate_package(t: bytes, only=None) -> bytes:
             raise ValueError(f"chunk at {uo} inflated to {len(payload)} B, expected {us}")
         out[uo:uo + us] = payload
     return bytes(out)
+
+
+def _read_name(t: bytes, p: int):
+    n = struct.unpack_from("<i", t, p)[0]
+    if n < 0:
+        return t[p + 4:p + 4 - 2 * n].decode("utf-16-le")[:-1], p + 4 - 2 * n
+    return t[p + 4:p + 4 + n].decode("latin-1")[:-1], p + 4 + n
+
+
+def swf_body(pkg: bytes, obj_path: str) -> bytes:
+    """The SWF body (tags after the 8-byte header, inflated) of the SwfMovie at `obj_path` in an
+    inflated package: names and exports read from the summary, the object found by its outer chain
+    of exports, its RawData taken from the tagged block."""
+    p = fstring_len(pkg, 12)
+    name_count, name_off, export_count, export_off = struct.unpack_from("<iiii", pkg, p + 4)
+    names = []
+    q = name_off
+    for _ in range(name_count):
+        s, q = _read_name(pkg, q)
+        names.append(s)
+        q += 8
+    exports = []
+    q = export_off
+    for _ in range(export_count):
+        outer, = struct.unpack_from("<i", pkg, q + 8)
+        ni, nn = struct.unpack_from("<ii", pkg, q + 12)
+        size, off = struct.unpack_from("<ii", pkg, q + 32)
+        net, = struct.unpack_from("<i", pkg, q + 44)
+        exports.append((outer, names[ni] + (f"_{nn - 1}" if nn else ""), size, off))
+        q += 48 + 4 * net + 20
+
+    def path(i):
+        parts = []
+        while i > 0:
+            outer, name, _s, _o = exports[i - 1]
+            parts.append(name)
+            i = outer
+        return ".".join(reversed(parts))
+    idx = next((i for i in range(1, export_count + 1) if path(i) == obj_path), None)
+    if idx is None:
+        raise ValueError(f"{obj_path} is not in the package")
+    _outer, _name, size, off = exports[idx - 1]
+    data = pkg[off:off + size]
+    k = data.find(struct.pack("<ii", names.index("RawData"), 0))
+    if k < 0:
+        raise ValueError(f"{obj_path} has no RawData")
+    cnt, = struct.unpack_from("<i", data, k + 24)
+    raw = data[k + 28:k + 28 + cnt]
+    return zlib.decompress(raw[8:]) if raw[:3] in (b"CFX", b"CWS") else raw[8:]
+
+
+def inflate_source(t: bytes, kind: str) -> bytes:
+    """A package source as the delta tools and the builder both see it (kind "package" or
+    "package+swf:<object path>")."""
+    data = inflate_package(t)
+    if kind.startswith("package+swf:"):
+        data += swf_body(data, kind.split(":", 1)[1])
+    return data
 
 
 def tfc_index(t: bytes):

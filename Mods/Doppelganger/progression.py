@@ -139,14 +139,22 @@ def _write_gate(level: int) -> str:
 
 
 def apply_gate(pc: UObject) -> None:
-    """Jack's rule while Jack is the one playing, Borderlands 2's the rest of the time."""
+    """Jack's rule while Jack is the one playing, Borderlands 2's the rest of the time. From every
+    character's tick; skills.player_tick calls it for the others before its Jack-only return."""
+    set_gate_for(_ours(pc), "tick")
+
+
+def set_gate_for(is_jack: bool, why: str) -> None:
+    """The gate for the character being played or loaded. Also from FinishSaveGameLoad, before the
+    engine counts the loaded character's points: the per-tick call alone left a window at the first
+    frames of another character's load where Jack's gate still stood."""
     global _gate_applied
-    want = first_point_level() if _ours(pc) else BL2_FIRST_POINT_LEVEL
+    want = first_point_level() if is_jack else BL2_FIRST_POINT_LEVEL
     if _gate_applied == want:
         return
     r = _write_gate(want)
     _gate_applied = want
-    unrealsdk.logging.info(f"{TAG} {r}")
+    unrealsdk.logging.info(f"{TAG} {r} ({why}, {'Jack' if is_jack else 'another character'})")
 
 
 def _first_point_changed(value: str) -> None:
@@ -437,7 +445,8 @@ def tick() -> None:
         _refund_owed = False
         unrealsdk.logging.info(f"{TAG} " + refund_tree(pc))
     _synced = _tiers_applied
-    unrealsdk.logging.info(f"{TAG} " + sync_live_tree(pc, "single-point row"))
+    r = sync_live_tree(pc, "single-point row")
+    (diag.detail if r == "live tree already matches" else unrealsdk.logging.info)(f"{TAG} {r}")
 
 
 # The recount has to wait for the tree to be real. On a load the controller and its PlayerSkillTree
