@@ -32,6 +32,7 @@ and re-checked from Jack's player tick:
 (save-packing round trip) | give <common|uncommon|rare|veryrare|legendary|slayer|lobelia|economist|antagonist|protagonist|aster|projection|all> [level].
 """
 
+import copy
 import time
 import traceback
 
@@ -233,6 +234,9 @@ def ensure_materials(why: str = "") -> str:
     defs = [_find("ClassModDefinition", f"{COM_GROUP}.ClassMod_Doppelganger_{leaf}") for leaf in COMS]
     if any(d is None for d in defs):
         return "package objects missing"
+    chron = _find("ClassModDefinition", f"{COM_GROUP}.ClassMod_Doppelganger_{CHRONICLER_LEAF}")
+    if chron is not None:
+        defs.append(chron)
     try:
         note = _runtime_materials(defs)
     except Exception:
@@ -352,6 +356,16 @@ def setup(force: bool = False) -> str:
     if any(d is None for d in defs) or any(b is None for b in balances):
         return f"package objects missing: defs {[COMS[i] for i, d in enumerate(defs) if d is None]} balances {[BALANCES[i] for i, b in enumerate(balances) if b is None]}"
     notes = []
+    try:
+        chron = build_chronicler()
+        if chron is not None:
+            defs.append(chron["def"])            # last in ItemTypes and Balance: no saved index moves
+            balances.append(chron["balance"])
+            notes.append(chron["note"])
+        else:
+            notes.append(f"{CHRONICLER_NAME}: templates not resident")
+    except Exception:
+        notes.append(f"{CHRONICLER_NAME} failed: " + traceback.format_exc().splitlines()[-1][:160])
     for d in defs:
         d.RequiredPlayerClass = class_id
     for b in balances:
@@ -381,6 +395,10 @@ def setup(force: bool = False) -> str:
         notes.append(_card_fixes())
     except Exception:
         notes.append("card fixes failed: " + traceback.format_exc().splitlines()[-1][:160])
+    try:
+        notes.append(_chronicler_presentations())
+    except Exception:
+        notes.append("Chronicler card failed: " + traceback.format_exc().splitlines()[-1][:160])
     parts = _prefix_parts()
     try:
         notes.append(_join_main_game_libraries(defs, parts, balances))
@@ -589,6 +607,420 @@ CLASS_LISTS = (                          # (label, list, Jack's pool leaf, name 
 )
 
 
+# --- Chronicler of Pandora (the user's request, 2026-09-27) ---------------------------------------------
+# TPS's Chronicler of Elpis for Jack (the Holodome DLC, Petunia: CrossDLCClassMod_Z_Doppel_ChroniclerOfElpis)
+# is a card and nothing more: cryo chance, cryo damage and cryo status damage, shield capacity, and points
+# in Lean On Me, Persistence, Optimism and Winning; both of its behaviour graphs are empty. Ours is built
+# here at every setup from Legendary Doppelganger (look, mesh, parts), with slag in cryo's place. Slag
+# damage is BL2's own InstigatedAmpDamageModifier; BL2 has no slag-only status chance, so the chance is
+# the gun status-chance modifier constrained to slag guns (WeaponDamage_Is_Amp, Projection's recipe),
+# which leaves every other element alone. The status-damage line has no slag meaning and is dropped
+# (user, 2026-09-27). Nothing of TPS's is used: the Holodome DLC is not in every Pre-Sequel install.
+# Save safety: the definition and balance go on the end of the ItemTypes and Balance lists, and the name
+# part's leaf sorts after every other part (_prefix_parts sorts by path), so no saved item's index moves.
+# It is the reward for "More History of Simulated Violence" (Digistruct Peak, once per OP level), on top
+# of its very rare gun, for Jack only: the pool goes on the mission's reward just before the engine works
+# out a player's rewards (MissionDefinition.GetItemRewardsForPlayer), and comes off for anyone else.
+CHRONICLER_LEAF = "Z_ChroniclerOfPandora"
+CHRONICLER_TEMPLATE = "Z_LegendaryDoppelganger"
+CHRONICLER_NAME = "Chronicler Of Pandora"                      # capital O, as TPS's "Chronicler Of Elpis" (user)
+CHRONICLER_PREFIX = "Prefix_zz_ChroniclerOfPandora"            # lower-case z: after every existing part
+CHRONICLER_PREFIX_TEMPLATE = "Prefix_LegendaryDoppelganger"
+CHRONICLER_BALANCE = "BalDef_ClassMod_Doppelganger_10_Chronicler"
+CHRONICLER_BALANCE_TEMPLATE = "BalDef_ClassMod_Doppelganger_07_Lobelia_Antagonist"
+CHRONICLER_POOL = "Pool_ClassMod_Doppelganger_10_Chronicler"
+CHRONICLER_POOL_TEMPLATE = "Pool_ClassMod_Doppelganger_05_Legendary"
+CHRONICLER_MISSION = "GD_Lobelia_TestingZone.M_TestingZoneRepeatable"
+CHRONICLER_SKILLS = ("Quince_Doppel_Hero.SkillGradeModifiers.LeanOnMe", "Quince_Doppel_Hero.SkillGradeModifiers.Persistence",
+                     "Quince_Doppel_GreaterGood.SkillGradeModifiers.Optimism", "Quince_Doppel_GreaterGood.SkillGradeModifiers.Winning",
+                     "Quince_Doppel_FreeEnterprise.SkillGradeModifiers.CompanyMan")      # TPS's ninth slot, Skill5
+A_SLAG_CHANCE = "D_Attributes.Weapon.WeaponStatusEffectChanceModifier"
+A_IS_SLAG = "D_Attributes.WeaponDamageType.WeaponDamage_Is_Amp"
+A_SLAG_DAMAGE = "D_Attributes.DamageTypeModifers.InstigatedAmpDamageModifier"
+A_SHIELD = "D_Attributes.ShieldResourcePool.ShieldMaxValue"
+A_SHIELD_ON = "D_Attributes.Shield.ShieldIsEquipped"
+I_STAT = "GD_ClassMods.Misc.Init_StatBonus_Medium"
+I_SHIELD = "GD_Balance_HealthAndDamage.HealthAndDamage.Init_HealthBonusFromShields_Formula"
+# A slot only works, and only makes a card line, when the definition's own AttributeSlotUpgrades activates
+# its name: WillowItem keeps a native record per activated slot, and InitUIStats shows a line only for an
+# attribute an active record modifies, with that record's value (read from the exe and measured with
+# `doppelcom cardlab`, 2026-09-27). Legendary Doppelganger's list names PrimaryStatBonus02/03 and Skill1-6
+# only, so the first builds' PrimaryStatBonus and StatPenalty slots did nothing at all, on the card or off
+# it; the Chronicler gets a list of its own. The card does not test constraints (the slot keeps its slag-
+# guns-only one), but a line's text is the attribute's global presentation, so the slag chance is shown
+# through a twin slot on an attribute nothing reads: PrimaryStatBonus_Offhand, which BL2's stat parts
+# raise by the same grade as PrimaryStatBonus, so the number is always the real slot's.
+CARD_CHANCE_ATTR = "Doppel_ChroniclerSlagChance_Card"
+# the card text: a copy of the relic Slag Damage line (number in the right column only; the weapon-card
+# "Slag Chance" presentation prints it inline as well, so the first card read "+50% Slag Chance  +50%")
+SLAG_CHANCE_PRES = "GD_AttributePresentation.Artifacts.AttrPresent_ArtifactInstigatedAmpDamageModifier"
+
+
+def _construct_from(cls: str, outer_path: str, leaf: str, template):
+    """An object of ours made as a copy of `template`, or the one an earlier setup made (construct_object
+    on an existing name would put every property back to the template's)."""
+    existing = _find(cls, f"{outer_path}.{leaf}")
+    if existing is not None:
+        return existing
+    outer = _find("Package", outer_path)
+    if outer is None:
+        raise ValueError(f"{outer_path} not resident")
+    obj = construct_object(cls, outer, leaf, 0, template)
+    try:
+        obj.ObjectFlags = int(obj.ObjectFlags) | RF_ROOTSET
+    except Exception:  # noqa: BLE001
+        pass
+    return obj
+
+
+def _init_data(const: float, init_path: str | None, scale: float = 1.0):
+    return unrealsdk.make_struct("AttributeInitializationData", BaseValueConstant=float(const), BaseValueAttribute=None,
+                                 InitializationDefinition=_find("Object", init_path) if init_path else None,
+                                 BaseValueScaleConstant=float(scale))
+
+
+def build_chronicler() -> dict | None:
+    """The definition, name part, balance and pool, (re)applied; None while the templates are not resident."""
+    template = _find("ClassModDefinition", f"{COM_GROUP}.ClassMod_Doppelganger_{CHRONICLER_TEMPLATE}")
+    prefix_t = _find("Object", f"{PREFIX_GROUP}.{CHRONICLER_PREFIX_TEMPLATE}")
+    bal_t = _find("ClassModBalanceDefinition", f"{BALANCE_GROUP}.{CHRONICLER_BALANCE_TEMPLATE}")
+    pool_t = _find("ItemPoolDefinition", f"{POOL_GROUP}.{CHRONICLER_POOL_TEMPLATE}")
+    if template is None or prefix_t is None or bal_t is None or pool_t is None:
+        return None
+    prefix = _construct_from("ItemNamePartDefinition", PREFIX_GROUP, CHRONICLER_PREFIX, prefix_t)
+    prefix.PartName = CHRONICLER_NAME
+    d = _construct_from("ClassModDefinition", COM_GROUP, f"ClassMod_Doppelganger_{CHRONICLER_LEAF}", template)
+    d.PrefixList = [prefix]
+    d.CustomPresentations = []
+    d.BehaviorProviderDefinition = None          # Legendary Doppelganger's own effect is not the Chronicler's
+    slots = list(template.AttributeSlotEffects)
+    stat = next(x for x in slots if str(x.SlotName) == "PrimaryStatBonus02")
+    skill = next(x for x in slots if str(x.SlotName) == "Skill1")
+
+    def stat_slot(name, attr, constraint, like, base, per):
+        e = copy.copy(stat)
+        e.SlotName = name
+        e.AttributeToModify = _find("Object", attr)
+        e.ConstraintAttribute = _find("Object", constraint) if constraint else None
+        e.ModifierType = like.ModifierType
+        e.BaseModifierValue = base
+        e.PerGradeUpgrade = per
+        e.bEnforceMinimumGrade = True
+        return e
+    card_attr = _find("AttributeDefinition", f"Transient.{CARD_CHANCE_ATTR}")
+    if card_attr is None:
+        card_attr = _construct("AttributeDefinition", _find("Package", "Transient"), CARD_CHANCE_ATTR)
+    # TPS's Chronicler of Elpis numbers (its shield: 0.18 of the shield formula, 0.01 of it per grade)
+    new = [stat_slot("PrimaryStatBonus", A_SLAG_CHANCE, A_IS_SLAG, stat, _init_data(1, I_STAT), _init_data(0.01, None)),
+           stat_slot("PrimaryStatBonus02", A_SLAG_DAMAGE, None, stat, _init_data(1, I_STAT), _init_data(0.01, None)),
+           stat_slot("StatPenalty", A_SHIELD, A_SHIELD_ON, skill, _init_data(0, I_SHIELD, 0.18), _init_data(0.01, I_SHIELD, 0.01))]
+    shown = stat_slot("PrimaryStatBonus_Offhand", A_SLAG_CHANCE, None, stat, _init_data(1, I_STAT), _init_data(0.01, None))
+    shown.AttributeToModify = card_attr
+    new.append(shown)
+    for k, path in enumerate(CHRONICLER_SKILLS):
+        e = copy.copy(skill)
+        e.SlotName = f"Skill{k + 1}"
+        e.AttributeToModify = _find("Object", path)
+        # the base skill points alone: Init_BaseSkillPointCalculation is 4 at high item level, and the
+        # template's 0.34 per grade added a fifth at legendary grade; TPS's Chronicler gives +4 (user)
+        e.PerGradeUpgrade = _init_data(0, None)
+        new.append(e)
+    missing = [x for x in (A_SLAG_CHANCE, A_IS_SLAG, A_SLAG_DAMAGE, A_SHIELD, A_SHIELD_ON, I_STAT, I_SHIELD) + CHRONICLER_SKILLS
+               if _find("Object", x) is None]
+    d.AttributeSlotEffects = new
+    ui = list(template.UIStatList)
+    lines = []
+    for attr in (card_attr, _find("Object", A_SLAG_DAMAGE), _find("Object", A_SHIELD)):
+        e = copy.copy(ui[0])
+        e.Attribute = attr
+        e.ConstraintAttribute = None
+        lines.append(e)
+    d.UIStatList = lines
+    # activate exactly the slot names used above (no grade: the parts grade the stat slots as on any COM)
+    up = copy.copy(d.AttributeSlotUpgrades[0])
+    ups = []
+    for name in dict.fromkeys(str(e.SlotName) for e in new):
+        u = copy.copy(up)
+        u.SlotName = name
+        u.GradeIncrease = 0
+        u.bActivateSlot = True
+        ups.append(u)
+    d.AttributeSlotUpgrades = ups
+    bal = _construct_from("ClassModBalanceDefinition", BALANCE_GROUP, CHRONICLER_BALANCE, bal_t)
+    bal.ClassModDefinitions = [d] * max(1, len(bal_t.ClassModDefinitions))
+    bal.ItemPartListCollection = bal_t.ItemPartListCollection
+    pool = _construct_from("ItemPoolDefinition", POOL_GROUP, CHRONICLER_POOL, pool_t)
+    try:
+        pool.MinGameStageRequirement = None      # a reward in any mode (the Lobelia pools are UVHM-gated)
+    except Exception:  # noqa: BLE001
+        pass
+    if len(pool.BalancedItems) != 1 or pool.BalancedItems[0].InvBalanceDefinition is None \
+            or pool.BalancedItems[0].InvBalanceDefinition.Name != CHRONICLER_BALANCE:
+        pool.BalancedItems = []
+        pool.BalancedItems.emplace_struct(ItmPoolDefinition=None, InvBalanceDefinition=bal, Probability=_init_data(1, None),
+                                          bDropOnDeath=True)
+    note = f"{CHRONICLER_NAME}: {len(new)} slots, balance and pool ready" + (f"; not found {missing}" if missing else "")
+    return {"def": d, "prefix": prefix, "balance": bal, "pool": pool, "note": note}
+
+
+def _chronicler_presentations() -> str:
+    """The card lines: 'Slag' as the chance line's qualifier (the card reads it off the constraint's
+    presentation, as Projection's 'Hyperion'), and a slag-damage line if no list has one."""
+    notes = []
+    default = _find("AttributePresentationListDefinition", f"{MAIN_LISTS}.DefaultPresentationList")
+    override = _find("AttributePresentationListDefinition", f"{MAIN_LISTS}.ClassModOverridePresentationList")
+    if default is None:
+        return "presentations: default list not resident"
+
+    def listed(attr_name):
+        for lst in (override, default):
+            if lst is not None and any(x is not None and x.Attribute is not None and x.Attribute.Name == attr_name for x in lst.Attributes):
+                return True
+        return False
+    is_slag = _find("Object", A_IS_SLAG)
+    if is_slag is not None and not listed("WeaponDamage_Is_Amp"):
+        pres = _construct("AttributePresentationDefinition", _find("Package", "Transient"), "AttrPresent_WeaponDamage_Is_Amp_Doppel")
+        pres.Attribute = is_slag
+        pres.Description = "Slag"
+        default.Attributes.append(pres)
+        notes.append("'Slag' qualifier added")
+    if not listed("InstigatedAmpDamageModifier"):
+        relic = _find("Object", "GD_AttributePresentation.Artifacts.AttrPresent_ArtifactInstigatedAmpDamageModifier")
+        if relic is not None:
+            default.Attributes.append(relic)
+            notes.append("slag damage line added")
+    card_attr = _find("AttributeDefinition", f"Transient.{CARD_CHANCE_ATTR}")
+    src = _find("Object", SLAG_CHANCE_PRES)
+    if card_attr is not None and src is not None and not listed(CARD_CHANCE_ATTR):
+        pres = _find("AttributePresentationDefinition", f"Transient.AttrPresent_{CARD_CHANCE_ATTR}")
+        if pres is None:
+            pres = construct_object("AttributePresentationDefinition", _find("Package", "Transient"), f"AttrPresent_{CARD_CHANCE_ATTR}", 0, src)
+            pres.ObjectFlags = int(pres.ObjectFlags) | RF_ROOTSET
+        pres.Attribute = card_attr
+        pres.Description = "Slag Chance"
+        pres.bDontDisplayNumber = True
+        default.Attributes.append(pres)
+        notes.append("slag chance line added")
+    # Optimism is the one Jack skill our package has no card text for (the skill point applies either way)
+    optimism = _find("Object", "Quince_Doppel_GreaterGood.SkillGradeModifiers.Optimism")
+    lean = _find("Object", "GD_Quince_AttributePres.Skills_Doppelganger.AttrPresent_LeanOnMe")
+    if optimism is not None and lean is not None and not listed("Optimism"):
+        pres = _find("AttributePresentationDefinition", "Transient.AttrPresent_Optimism_Doppel")
+        if pres is None:
+            pres = construct_object("AttributePresentationDefinition", _find("Package", "Transient"), "AttrPresent_Optimism_Doppel", 0, lean)
+            pres.ObjectFlags = int(pres.ObjectFlags) | RF_ROOTSET
+        pres.Attribute = optimism
+        pres.Description = "Optimism Skill"
+        default.Attributes.append(pres)
+        notes.append("Optimism skill line added")
+    return "Chronicler card: " + (", ".join(notes) if notes else "already applied")
+
+
+def card_probe() -> list:
+    """`doppelcom card`: what the card of a Chronicler in the world or the inventory is built from: each
+    UIStatList line's presentation as the globals find it, and the item's computed UIStatModifiers."""
+    out = []
+    item = None
+    for x in _live("WillowClassMod"):
+        try:
+            d = x.DefinitionData.ItemDefinition
+            if d is not None and d.Name.endswith(CHRONICLER_LEAF) and not x.Name.startswith("Default__"):
+                item = x
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if item is None:
+        return ["no Chronicler of Pandora item found (spawn one with doppelcom give chronicler)"]
+    d = item.DefinitionData.ItemDefinition
+    out.append(f"item {item.Name}, alpha {getattr(item.DefinitionData.AlphaItemPartDefinition, 'Name', None)}")
+    glob = _find("GlobalsDefinition", "GD_Globals.General.Globals")
+    override = _find("AttributePresentationListDefinition", f"{MAIN_LISTS}.ClassModOverridePresentationList")
+    for k, e in enumerate(d.UIStatList):
+        a = e.Attribute
+        found = None
+        try:
+            r = glob.GetAttributePresentationForAttribute(Attribute=a, OverrideList=override)
+            found = r[0] if isinstance(r, tuple) else r
+        except Exception as ex:  # noqa: BLE001
+            found = f"lookup failed: {ex}"
+        desc = getattr(found, "Description", "") if found is not None and not isinstance(found, str) else ""
+        out.append(f"UIStatList[{k}] {getattr(a, 'Name', None)} constraint {getattr(e.ConstraintAttribute, 'Name', None)} "
+                   f"-> presentation {getattr(found, 'Name', found)} {desc!r}")
+    try:
+        for m in item.UIStatModifiers:
+            ap, cp = m.AttributePresentation, m.ConstraintAttributePresentation
+            out.append(f"UIStatModifier def#{m.DefinitionIndex}: {getattr(ap, 'Name', None)} {getattr(ap, 'Description', '')!r} "
+                       f"total {float(m.ModifierTotal):.3f} constraint {getattr(cp, 'Name', None)}")
+    except Exception as ex:  # noqa: BLE001
+        out.append(f"UIStatModifiers unreadable: {ex}")
+    try:
+        out.append("fun stats: " + repr(item.GenerateFunStatsText())[:300])
+    except Exception as ex:  # noqa: BLE001
+        out.append(f"fun stats unreadable: {ex}")
+    return out
+
+
+def _lab_dump(tag: str, item) -> list:
+    """One spawned class mod: its parts, a fresh InitUIStats, and the native per-slot records WillowItem keeps at
+    +0x234 (0x50 bytes each, at most 19; one per slot whose name the definition activates, in slot order, so the
+    slot labels below are only right when every slot has one): InitUIStats shows a card line only when a record
+    with that attribute has flag 0x4, and its number is the record's value at +0x44 (2026-09-27)."""
+    import ctypes
+    import struct
+    out = []
+    dd = item.DefinitionData
+    d = dd.ItemDefinition
+    addr = item._get_address()
+    try:
+        defptr = struct.unpack("<I", ctypes.string_at(addr + 0x8a8, 4))[0]
+        out.append(f"{tag}: {item.Name} def {d.Name} (def pointer at +0x8a8 {'matches' if defptr == d._get_address() else 'DOES NOT match'})")
+    except Exception as ex:  # noqa: BLE001
+        out.append(f"{tag}: {item.Name} def {d.Name} (pointer check failed: {ex})")
+    parts = []
+    for f in ("Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Material"):
+        p = getattr(dd, f"{f}ItemPartDefinition", None)
+        parts.append(f"{f}={getattr(p, 'Name', None)}")
+    out.append(f"{tag}: parts " + " ".join(parts) + f"; grade index {getattr(dd, 'ManufacturerGradeIndex', None)} stage {getattr(dd, 'GameStage', None)}")
+    try:
+        item.InitUIStats()
+    except Exception as ex:  # noqa: BLE001
+        out.append(f"{tag}: InitUIStats failed: {ex}")
+    for m in item.UIStatModifiers:
+        ap = m.AttributePresentation
+        out.append(f"{tag}: card line def#{m.DefinitionIndex} {getattr(ap, 'Name', None)} {getattr(ap, 'Description', '')!r} total {float(m.ModifierTotal):.4f}")
+    slots = list(d.AttributeSlotEffects)
+    names = {}
+    for e in slots:
+        if e.AttributeToModify is not None:
+            names[e.AttributeToModify._get_address()] = e.AttributeToModify.Name
+    for i in range(min(19, len(slots))):
+        e = slots[i]
+        raw = ctypes.string_at(addr + 0x234 + i * 0x50, 0x50)
+        flags, attr = struct.unpack_from("<I", raw, 0)[0], struct.unpack_from("<I", raw, 0x18)[0]
+        out.append(f"{tag}: slot[{i}] {e.SlotName} ext={e.bExternalSlot} skill={e.bRunEffectsAsSkill} minG={e.bEnforceMinimumGrade}/{e.MinimumGrade} "
+                   f"constraint {getattr(e.ConstraintAttribute, 'Name', None)} -> native flags {flags:#x} attr {names.get(attr, hex(attr))} "
+                   f"value {struct.unpack_from('<f', raw, 0x44)[0]:.4f} | {raw.hex()}")
+    return out
+
+
+def card_lab(pc) -> list:
+    """`doppelcom cardlab`: a stock Legendary Sniper (whose shield line shows) next to the Chronicler as built, each
+    spawned (not dropped) and dumped by _lab_dump."""
+    out = []
+    try:
+        level = int(pc.PlayerReplicationInfo.ExpLevel)
+    except Exception:  # noqa: BLE001
+        level = 50
+    kernel = unrealsdk.find_class("ItemPool").ClassDefaultObject
+
+    def spawn(bal):
+        ret = kernel.SpawnBalancedInventoryFromInventoryBalanceDefinition(InvBalanceDefinition=bal, Quantity=1, GameStage=level,
+                                                                          AwesomeLevel=0, ContextSource=pc.Pawn, SpawnedInventory=[])
+        got = ret[1] if isinstance(ret, tuple) else []
+        return got[0] if got else None
+    sniper_bal = _find("ClassModBalanceDefinition", "GD_Lobelia_ItemGrades.ClassMods.BalDef_ClassMod_Lobelia_Assassin_05_Legendary")
+    if sniper_bal is None:
+        out.append("control: Lobelia assassin legendary balance not resident")
+    else:
+        item = None
+        for _ in range(12):
+            item = spawn(sniper_bal)
+            if item is not None and item.DefinitionData.ItemDefinition.Name.endswith("LegendarySniper"):
+                break
+        if item is not None:
+            out += _lab_dump("control", item)
+    bal = _find("ClassModBalanceDefinition", f"{BALANCE_GROUP}.{CHRONICLER_BALANCE}")
+    d = _find("ClassModDefinition", f"{COM_GROUP}.ClassMod_Doppelganger_{CHRONICLER_LEAF}")
+    if bal is None or d is None:
+        return out + ["Chronicler not built"]
+    try:
+        out.append(f"balance runtime part list {getattr(getattr(bal, 'RuntimePartListCollection', None), 'Name', None)}, "
+                   f"part list {getattr(bal.ItemPartListCollection, 'Name', None)}")
+    except Exception:  # noqa: BLE001
+        pass
+    out.append("chronicler: definition activates " + " ".join(f"{u.SlotName}{'' if u.bActivateSlot else '(off)'}" for u in d.AttributeSlotUpgrades))
+    item = spawn(bal)
+    return out + (_lab_dump("chronicler", item) if item is not None else ["chronicler: spawn failed"])
+
+
+_chron_logged: set = set()
+_in_player_rewards = 0
+
+
+def _chronicler_reward(mission: UObject, pc, why: str, ours: bool | None = None) -> None:
+    try:
+        if mission.Name != "M_TestingZoneRepeatable" or mission._path_name() != CHRONICLER_MISSION:
+            return
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        pool = _find("ItemPoolDefinition", f"{POOL_GROUP}.{CHRONICLER_POOL}")
+        if ours is None:
+            from .characterslot import is_doppelganger
+            ours = pc is not None and is_doppelganger(pc)
+        want = pool is not None and ours
+        r = mission.Reward
+        cur = [x for x in r.RewardItemPools if x is not None]
+        new = [x for x in cur if x.Name != CHRONICLER_POOL] + ([pool] if want else [])
+        if [x._path_name() for x in new] != [x._path_name() for x in cur]:
+            r.RewardItemPools = new
+            mission.Reward = r
+        key = f"{why}:{want}"
+        if key not in _chron_logged:
+            _chron_logged.add(key)
+            unrealsdk.logging.info(f"{TAG} class mods: More History of Simulated Violence ({why}): "
+                                   f"{CHRONICLER_NAME} {'in the rewards (Jack)' if want else 'not in the rewards'}")
+    except Exception:  # noqa: BLE001
+        if "error" not in _chron_logged:
+            _chron_logged.add("error")
+            unrealsdk.logging.error(f"{TAG} class mods: Chronicler reward failed: " + traceback.format_exc().splitlines()[-1])
+
+
+@hook("WillowGame.MissionDefinition:GetItemRewardsForPlayer", Type.PRE, hook_identifier="doppel_chron_rewards")
+def _before_player_rewards(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("classmods._before_player_rewards")
+    global _in_player_rewards
+    _in_player_rewards += 1
+    _chronicler_reward(obj, args.WillowPC, "rewards")
+
+
+@hook("WillowGame.MissionDefinition:GetItemRewardsForPlayer", Type.POST, hook_identifier="doppel_chron_rewards_post")
+def _after_player_rewards(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    global _in_player_rewards
+    _in_player_rewards = max(0, _in_player_rewards - 1)
+
+
+@hook("WillowGame.MissionDefinition:GetItemRewardPools", Type.PRE, hook_identifier="doppel_chron_pools")
+def _before_reward_pools(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """The reward list on its own (the mission screens): the local player decides, unless a player's
+    rewards are being worked out right now (that call already set it for them)."""
+    diag.hcrumb("classmods._before_reward_pools")
+    if _in_player_rewards:
+        return
+    from mods_base import get_pc
+    _chronicler_reward(obj, get_pc(), "reward list")
+
+
+ALL_HOOKS += (_before_player_rewards, _after_player_rewards, _before_reward_pools)
+
+_reward_sync_at = 0.0
+
+
+def reward_sync_tick(ours: bool) -> None:
+    """From the PlayerTick of every character, every few seconds: the mission's one reward list is shared
+    and the mission screens read it directly, so it follows the local character between turn-ins. Only
+    the turn-in hooks set it once, and the offer screens showed whatever the last turn-in left: no class
+    mod on Jack's first run, the class mod on another character's until they finished it (user, 2026-09-27)."""
+    global _reward_sync_at
+    now = time.monotonic()
+    if now < _reward_sync_at:
+        return
+    _reward_sync_at = now + 3.0
+    mission = _find("MissionDefinition", CHRONICLER_MISSION)
+    if mission is not None:
+        _chronicler_reward(mission, None, "local character", ours)
+
+
 def _describe_probability(p) -> str:
     def nm(o):
         return o.Name if o is not None else None
@@ -693,6 +1125,71 @@ def _ensure_class_list_entry(label: str, list_path: str, leaf: str, weight_name:
 
 def _ensure_class_lists() -> str:
     return "; ".join(_ensure_class_list_entry(*row) for row in CLASS_LISTS)
+
+
+# The lists above are rebuilt by the game at every character load, and tick() put Jack back once per
+# map and then once a minute, so whatever rolled in between rolled without him: tubby and Tina class
+# mods were "still not working properly" (user, 2026-09-26). Enemies roll their drops when they
+# SPAWN (AIPawnBalanceDefinition.SetupPawnItemPoolList -> WillowPawn.AddPoolItems ->
+# ItemPool.SpawnBalancedInventoryFromPool, calls trace 2026-09-26), so the tubbies a map spawns with
+# had rolled before the check came round. The Loot Randomizer's author gave the fix: change the lists
+# at the roll itself. Both roll points below check them first (chests, lockers and Butt Stallion
+# spawn through Behavior_SpawnLoot, whose ApplyBehaviorToContext SpawnLootAroundPoint and
+# SpawnLootAtPoints inherit); with Jack already listed that is one read per list.
+_roll_repairs = 0
+_roll_repair_failed = False
+
+
+def _class_lists_missing() -> bool:
+    for _label, list_path, leaf, _weight in CLASS_LISTS:
+        pool = _find("ItemPoolDefinition", list_path)
+        if pool is None:
+            continue
+        items = pool.BalancedItems
+        n = len(items)
+        if not n:
+            continue                              # not filled yet: _ensure_class_list_entry waits for that too
+        last = items[n - 1].ItmPoolDefinition     # ours goes on the end
+        if last is not None and last.Name == leaf:
+            continue
+        if not any(b.ItmPoolDefinition is not None and b.ItmPoolDefinition.Name == leaf for b in items):
+            return True
+    return False
+
+
+def _repair_before_roll(reason: str) -> None:
+    global _roll_repairs, _roll_repair_failed
+    if not _done:
+        return
+    try:
+        from mods_base import get_pc
+        from . import characterslot
+        if not characterslot.is_doppelganger_fast(get_pc()) or not _class_lists_missing():
+            return
+        _ensure_class_lists()                     # logs each entry it adds
+        _roll_repairs += 1
+        if _roll_repairs <= 8:
+            unrealsdk.logging.info(f"{TAG} class mods: lists repaired before a {reason}")
+    except Exception:  # noqa: BLE001
+        if not _roll_repair_failed:
+            _roll_repair_failed = True
+            unrealsdk.logging.error(f"{TAG} class mods: repair before a {reason} failed: "
+                                    + traceback.format_exc().splitlines()[-1])
+
+
+@hook("WillowGame.ItemPool:SpawnBalancedInventoryFromPool", Type.PRE)
+def _before_pool_roll(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("classmods._before_pool_roll")
+    _repair_before_roll("pool roll")
+
+
+@hook("WillowGame.Behavior_SpawnLoot:ApplyBehaviorToContext", Type.PRE)
+def _before_loot_spawn(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    diag.hcrumb("classmods._before_loot_spawn")
+    _repair_before_roll("loot spawn")
+
+
+ALL_HOOKS += (_before_pool_roll, _before_loot_spawn)
 
 
 def tick() -> None:
@@ -800,7 +1297,8 @@ def give(pc: UObject, leaf: str, level: int) -> str:
              "lobelia": random.choice(("07_Lobelia_Economist", "07_Lobelia_Antagonist", "07_Lobelia_Protagonist")), "tubby": "07_Lobelia_Economist",
              "economist": "07_Lobelia_Economist", "antagonist": "07_Lobelia_Antagonist", "protagonist": "07_Lobelia_Protagonist",
              "aster": "08_Aster", "conjurer": "08_Aster", "sorcerer": "08_Aster", "projection": "09_Projection",
-             "z_legendarydoppelganger": "05_Legendary", "z_slayerofterramorphous": "06_SlayerOfTerramorphous"}
+             "z_legendarydoppelganger": "05_Legendary", "z_slayerofterramorphous": "06_SlayerOfTerramorphous",
+             "chronicler": "10_Chronicler"}
     bal_leaf = "BalDef_ClassMod_Doppelganger_" + tiers.get(leaf.lower(), "04_VeryRare")
     if leaf.lower().startswith("pool:"):          # doppelcom give pool:<pool leaf>; the item pool route (what a drop does)
         pool = _find("ItemPoolDefinition", f"{POOL_GROUP}.{leaf[5:]}")
@@ -1648,6 +2146,12 @@ def _command(line: str, cmd_len: int) -> None:
                     level = 30
             for l_ in roll_report(pc, parts[1], times, level, context):
                 out(f"{TAG} roll: {l_}")
+        elif parts[0] == "card":
+            for l_ in card_probe():
+                out(f"{TAG} card: {l_}")
+        elif parts[0] == "cardlab":
+            for l_ in card_lab(pc):
+                out(f"{TAG} cardlab: {l_}")
         elif parts[0] == "give":
             level = int(parts[2]) if len(parts) > 2 else int(pc.PlayerReplicationInfo.ExpLevel)
             out(f"{TAG} class mods: {give(pc, parts[1] if len(parts) > 1 else 'veryrare', level)}")

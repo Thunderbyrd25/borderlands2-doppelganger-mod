@@ -116,6 +116,34 @@ def set_crumbs(mode) -> None:
 _crumb_file = None
 
 
+# Where our Python was when the game crashed. A hook reading a property off a freed object is an
+# access violation that no except clause catches, and the game's crash dialog shows only
+# pyunrealsdk and python314 frames: the 0.9.7 Continue / character-select crashes players sent
+# (2026-09-26) are pyunrealsdk walking a freed object's field list by name, with nothing to say
+# which of our reads it was. faulthandler writes the Python stack (file, function, line) to
+# Plugins/doppel_fault.log before the game's own handler runs, and costs nothing until then. The
+# last session's file is kept as .old, so a crash survives one restart before it is sent.
+FAULT_PATH = os.path.join(os.path.dirname(CRUMB_PATH), "doppel_fault.log")
+_fault_file = None
+
+
+def _start_fault_log() -> None:
+    global _fault_file
+    try:
+        import faulthandler
+        if os.path.isfile(FAULT_PATH) and os.path.getsize(FAULT_PATH) > 0:
+            os.replace(FAULT_PATH, FAULT_PATH + ".old")
+        _fault_file = open(FAULT_PATH, "w", encoding="utf-8")
+        _fault_file.write(time.strftime("%Y-%m-%d %H:%M:%S") + " Doppelganger session start" + chr(10))
+        _fault_file.flush()
+        faulthandler.enable(file=_fault_file, all_threads=True)
+    except Exception as e:  # noqa: BLE001
+        unrealsdk.logging.warning(f"{TAG} crash trace unavailable: {e!r}")
+
+
+_start_fault_log()
+
+
 def crumb(msg: str) -> None:
     """A tick-phase breadcrumb."""
     if _crumbs:

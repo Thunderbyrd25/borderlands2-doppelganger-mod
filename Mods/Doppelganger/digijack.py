@@ -1356,6 +1356,13 @@ _action_skill: UObject | None = None
 _bar_hidden_until = 0.0
 
 
+def _player_body(pc: UObject | None) -> UObject | None:
+    """The player's own pawn for the action-skill HUD calls: the driver while in a vehicle or turret,
+    where pc.Pawn is the vehicle and has no NotifyHUDOfEnableActionSkill (the skill ended while the
+    player was in a car and the bar-off call failed, 2026-09-27)."""
+    return characterslot.character_pawn(pc) if pc is not None else None
+
+
 def hide_duration_bar(seconds: float) -> None:
     """Take the action-skill duration bar off the HUD for a moment (Leadership's revive message
     draws in the same spot and the bar covered it); the tick re-enables it afterwards."""
@@ -1366,7 +1373,9 @@ def hide_duration_bar(seconds: float) -> None:
     try:
         # whatever the mod's flag says (the HUD re-shows the bar on its own after FFYL: the
         # flag read "off" while the bar was up, 2026-09-14), disable and let the tick re-enable
-        _pc.Pawn.NotifyHUDOfEnableActionSkill(Skill=_action_skill, bEnable=False)
+        body = _player_body(_pc)
+        if body is not None:
+            body.NotifyHUDOfEnableActionSkill(Skill=_action_skill, bEnable=False)
         _hud_bar_enabled = False
     except Exception:
         unrealsdk.logging.error("[Doppelganger] hide_duration_bar failed: " + traceback.format_exc().splitlines()[-1])
@@ -1647,8 +1656,9 @@ def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction)
         _bar_finish(obj)
     if _hud_bar_enabled and _bar_disable_at is None and _pc is not None and not _bar_ended_early:
         try:
-            if _pc.Pawn is not None:
-                _pc.Pawn.NotifyHUDOfEnableActionSkill(Skill=obj, bEnable=False)
+            body = _player_body(_pc)
+            if body is not None:
+                body.NotifyHUDOfEnableActionSkill(Skill=obj, bEnable=False)
         except Exception:
             unrealsdk.logging.error("[Doppelganger] NotifyHUDOfEnableActionSkill(False) failed: " + traceback.format_exc())
 
@@ -3327,11 +3337,14 @@ def _reap_zombies() -> None:
                     unrealsdk.logging.error("[Doppelganger] zombie SetHealth(0) failed: " + traceback.format_exc().splitlines()[-1])
             z.update(stage=1, deadline=now + 1.0)
         elif z["stage"] == 1:
+            # Behavior_Destroy, not Destroy: a native-index function called from Python is dropped
+            # and "returned False" every time, so this step never removed anything (2026-09-26)
             try:
-                ok = pawn.Destroy()
-                diag.info(f"[Doppelganger] zombie {path.split('.')[-1]}: second Destroy() -> {ok}")
+                pawn.Behavior_Destroy()
+                diag.info(f"[Doppelganger] zombie {path.split('.')[-1]}: Behavior_Destroy -> "
+                          f"{'removed' if bool(pawn.bDeleteMe) else 'still there'}")
             except Exception:
-                unrealsdk.logging.error("[Doppelganger] zombie Destroy() failed: " + traceback.format_exc().splitlines()[-1])
+                unrealsdk.logging.error("[Doppelganger] zombie Behavior_Destroy failed: " + traceback.format_exc().splitlines()[-1])
             z.update(stage=2, deadline=now + 2.0)
         else:
             diag.info(f"[Doppelganger] zombie {path.split('.')[-1]}: giving up; its projectiles stay suppressed")
@@ -6158,6 +6171,33 @@ def _player_level() -> int:
     return 1
 
 
+# --- Digi-Jacks and Overpower levels (the user's request, 2026-09-27; on by default) ---------------------
+# On OP levels the enemies are the player's level plus the OP level, which the game keeps in
+# WillowGameReplicationInfo.OverpowerLevelModifier; the clones took the player's level alone and fell
+# behind them. With the setting on they take the OP level on top.
+_op_option = None
+_op_logged = False
+
+
+def make_op_option():
+    global _op_option
+    from mods_base import BoolOption
+    _op_option = BoolOption(
+        "Digi-Jacks scale with OP level", True, "On", "Off",
+        description="On Overpower levels, Digi-Jacks come out at your level plus the OP level, like the "
+                    "enemies. Off keeps them at your level.")
+    return _op_option
+
+
+def _op_level() -> int:
+    if _op_option is not None and not _op_option.value:
+        return 0
+    try:
+        return max(0, int((_pc or _live_pc).WorldInfo.GRI.OverpowerLevelModifier))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _apply_clone_level(pawn: UObject, badass: bool = False) -> None:
     """
     Level the clone like the population system would: a hand-spawned pawn
@@ -6165,7 +6205,14 @@ def _apply_clone_level(pawn: UObject, badass: bool = False) -> None:
     pool and non-weapon damage scaled as level 0 (2026-09-13). TPS clones
     match the player's level; badass ones sit one above.
     """
-    level = _player_level() + (BADASS_LEVEL_BONUS if badass else 0)
+    op = _op_level()
+    level = _player_level() + op + (BADASS_LEVEL_BONUS if badass else 0)
+    if op:
+        global _op_logged
+        if not _op_logged:
+            _op_logged = True
+            unrealsdk.logging.info(f"[Doppelganger] Digi-Jacks at level {level}: your level {_player_level()} + OP {op}"
+                                   + (" + 1 (badass)" if badass else ""))
     try:
         pawn.SetGameStage(NewGameStage=level)
         pawn.SetExpLevel(NewExpLevel=level)
@@ -6801,6 +6848,46 @@ def _queue_cleanup_all(reason: str) -> None:
 # Nothing is destroyed here on purpose. The pawns and their effects are about to be collected with
 # the world, so reaching for them is the crash rather than the cleanup - all we have to do is stop
 # holding references and stop the drain from waking up again.
+def retire_for_map_change() -> tuple[int, int]:
+    """A level transition or fast travel with clones out. BL2 keeps the persistent world and streams
+    the maps under it, so the clones are not collected with the old map: they rode the whole load
+    with their AI running, the tick took the missing player pawn for photo mode and kept them, and
+    the drain then killed them in the new map, where they never went away (the zombie reaper gave up
+    on every one; user's session, 2026-09-26). Players reported loads that hung and maps that came
+    up without enemies, vendors or ammo crates, mostly with the skill out. So every clone goes
+    through the drain's own retirement here, while the old map is still whole, the way the
+    population system retires its AI at this point; then nothing of ours points at them.
+
+    The kill alone stopped their AI before the load but left the bodies: in a map the engine clears
+    a dead clone within half a second, during a load that cleanup does not run, and the zombie
+    reaper gave up on both a second later (2026-09-26, first build of this). So the body is removed
+    too, with Behavior_Destroy (the script wrapper around Destroy; Destroy itself is dropped when
+    called from Python), which is also how the population system removes its own AI here."""
+    paths = [e["path"] for e in _clones] + list(_pending_cleanup) + [d["path"] for d in _ending_derez if d.get("path")]
+    seen, retired, removed = set(), 0, 0
+    for path in paths:
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        pawn = _resolve_pawn(path)
+        if pawn is None or not _is_digijack_pawn(pawn):
+            continue
+        try:
+            if bool(pawn.bDeleteMe):
+                continue
+            _hide_pawn_now(pawn)
+            _cleanup_pawn(pawn)
+            retired += 1
+            pawn.Behavior_Destroy()
+            if bool(pawn.bDeleteMe):
+                removed += 1
+        except Exception:
+            unrealsdk.logging.error(f"[Doppelganger] map change: retiring {path.split('.')[-1]} failed: "
+                                    + traceback.format_exc().splitlines()[-1])
+    abandon_clones("map change")
+    return retired, removed
+
+
 def abandon_clones(reason: str) -> int:
     n = len(_clones) + len(_pending_cleanup) + len(_ending_derez)
     _clones.clear()
@@ -6843,6 +6930,9 @@ def _on_pre_commit_map_change(obj: UObject, args: WrappedStruct, ret, func: Boun
         skills.release_all_shield_copies("map change")
     except Exception:  # noqa: BLE001
         unrealsdk.logging.error("[Doppelganger] shield copies at map change: " + traceback.format_exc().splitlines()[-1])
+    if _clones or _pending_cleanup or _ending_derez:
+        n, removed = retire_for_map_change()
+        unrealsdk.logging.info(f"[Doppelganger] map change: {n} clone(s) retired before the old map went, {removed} removed")
 
 
 def _drain_pending_cleanup() -> None:
@@ -7027,7 +7117,7 @@ def _drive_duration() -> None:
     if skill is not None and not _hud_bar_enabled and not _hud_tick_failed and _game_now() >= _bar_hidden_until:
         _hud_bar_enabled = True
         try:
-            pawn = _pc.Pawn
+            pawn = _player_body(_pc)
             # Keyword args only: the .upk export table lists params in reverse
             # declaration order, and positional (True, skill) was rejected with
             # "Unable to cast bool to UObject".
@@ -7151,8 +7241,9 @@ def _bar_pending_disable() -> None:
     if _active and not _bar_ended_early:
         return  # a new activation started; it owns the HUD now
     try:
-        if _pc is not None and _pc.Pawn is not None and skill is not None:
-            _pc.Pawn.NotifyHUDOfEnableActionSkill(Skill=skill, bEnable=False)
+        body = _player_body(_pc)
+        if body is not None and skill is not None:
+            body.NotifyHUDOfEnableActionSkill(Skill=skill, bEnable=False)
     except Exception:
         unrealsdk.logging.error("[Doppelganger] deferred NotifyHUDOfEnableActionSkill(False) failed: " + traceback.format_exc())
 

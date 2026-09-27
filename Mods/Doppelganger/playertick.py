@@ -76,6 +76,9 @@ def _on_player_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFun
     # letting Jack's head and skin be edited is the symptom that gating was meant to fix, and the
     # two are evidently the same mechanism pulling in opposite directions.
     _guard("customs.prune_if_not_ours", customs.prune_if_not_ours, ours)
+    if pawn is not None:                     # a character in play (not a menu or a load): who it is is settled
+        from . import classmods
+        _guard("classmods.reward_sync_tick", classmods.reward_sync_tick, ours)
     diag.section("characterslot.wrist_tick", t)
     diag.crumb("post tick: out")
 

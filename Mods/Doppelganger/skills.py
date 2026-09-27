@@ -1195,6 +1195,7 @@ def share_shield(pc: UObject, pawn: UObject) -> None:
             diag.crumb("share_shield: GiveTo in")
             copy.GiveTo(Other=pawn, bReady=True, bPlayPickupSound=False)
             diag.crumb("share_shield: GiveTo out")
+            scale_copy_nova(copy)
             try:
                 _shield_copies[pawn._path_name()] = copy._path_name()
             except Exception:  # noqa: BLE001
@@ -3960,6 +3961,10 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
     t = time.perf_counter()
     _fx_materials_tick()
     t = diag.section("skills.tick fx_materials", t)
+    if ours:
+        _lean_tick()
+        _nova_tick()
+        _quote_tick()
     if not ours:
         # the level gate lives in three Startup objects every class shares; this return used to come
         # before progression's tick, so after a Jack session everyone else kept his first-point level
@@ -4102,7 +4107,81 @@ def _on_currency_changed(obj: UObject, args: WrappedStruct, ret: None, func: Bou
     # Only spends arrive here (measured: cash pickups never change LastKnownAmount, purchases do);
     # pickups come from the pickup actor itself (_on_picked_up).
     if now_amount < last_amount:
+        _mip_note("spend", f"cash {last_amount} -> {now_amount} taken as a spend, stacks drain ({_mip_context(obj)})")
         fire("MoneyIsPower", "OnPaidCashForUse", pc=obj)
+
+
+# --- Money Is Power: what wipes the stacks (diagnostic, 2026-09-27) --------------------------------
+# The skill's own graph zeroes Att_MoneyIsPower_Stacks on OnDeactivated (Behavior_SimpleMath_1381 writes
+# a constant 0.0 into it; read from the Pre-Sequel package with upk_bpd_tail_set.py --list), and spending
+# drains them (OnPaidCashForUse, which BL2 never raises itself: only the cash hook above does). Players
+# see resets at random and on climbing into Boom Bewm's cannon. These lines say which it was, what the
+# player was in and how many stacks there were, a few of each kind per session.
+MIP_STACKS = "Quince_Doppel_FreeEnterprise.Misc.Att_MoneyIsPower_Stacks"
+MIP_RESET_NODE = "Behavior_SimpleMath_1381"
+MIP_LOG_CAP = 8
+_mip_logged: dict[str, int] = {}
+
+
+def _mip_note(kind: str, msg: str) -> None:
+    n = _mip_logged.get(kind, 0)
+    if n < MIP_LOG_CAP:
+        _mip_logged[kind] = n + 1
+        unrealsdk.logging.info(f"{TAG} Money Is Power: {msg}")
+
+
+def _mip_context(pc: UObject) -> str:
+    """The stack count (read against the controller and against the body, until it is known which
+    one the attribute lives on) and what the player is in."""
+    try:
+        pawn = pc.Pawn
+        where = pawn.Class.Name if pawn is not None else "no pawn"
+    except Exception:  # noqa: BLE001
+        where = "?"
+    from . import characterslot
+    body = characterslot.character_pawn(pc)
+    on_pc, on_body = attr_value(MIP_STACKS, pc), attr_value(MIP_STACKS, body)
+    return f"stacks {on_pc} (controller) / {on_body} (body), player in {where}"
+
+
+@hook("WillowGame.Behavior_SimpleMath:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_mip_reset")
+def _on_mip_reset_node(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """The node that zeroes the stacks, whatever switched the skill off."""
+    diag.hcrumb("skills._on_mip_reset_node")
+    try:
+        if obj.Name != MIP_RESET_NODE or obj.Outer.Outer.Name != "MoneyIsPower":
+            return
+    except Exception:  # noqa: BLE001
+        return
+    pc = _pc()
+    if pc is None or not _ours(pc):
+        return
+    _mip_note("reset", f"stacks zeroed by the skill switching off ({_mip_context(pc)})")
+
+
+def _mip_skill_note(skill: UObject, what: str) -> None:
+    try:
+        d = skill.Definition
+        if d is None or d.Name != "MoneyIsPower":
+            return
+    except Exception:  # noqa: BLE001
+        return
+    pc = _pc()
+    if pc is None or not _ours(pc):
+        return
+    _mip_note(what, f"skill {what} ({_mip_context(pc)})")
+
+
+@hook("WillowGame.Skill:Deactivate", Type.PRE, hook_identifier="doppel_mip_deactivate")
+def _on_skill_deactivate(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_skill_deactivate")
+    _mip_skill_note(obj, "switching off")
+
+
+@hook("WillowGame.Skill:Activate", Type.POST, hook_identifier="doppel_mip_activate")
+def _on_skill_activate(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("skills._on_skill_activate")
+    _mip_skill_note(obj, "switched on")
 
 
 _pickups_logged = 0
@@ -4578,7 +4657,266 @@ def make_options() -> list:
         "Compound Interest drops cash", False, "On", "Off",
         description="When Compound Interest pays out, the enemy also drops one money pile at its level for "
                     "every 100% on the counter, rounded down: 210% drops 2, 1400% drops 14.")
-    return [_integrity_fx_option, _ci_cash_option, digijack.make_chatter_option()]
+    global _lean_option, _nova_option
+    from mods_base import SpinnerOption
+    _lean_option = BoolOption(
+        "Lean On Me slag shot", False, "On", "Off",
+        description="Lean On Me's bonus Digi-Jack shot deals slag instead of corrosive. The skill's "
+                    "description changes to match.",
+        on_change_anytime=lambda option, value: _lean_changed())
+    _nova_option = SpinnerOption(
+        "Digi-Jack nova radius", NOVA_CHOICES[0], list(NOVA_CHOICES),
+        description="With You Have My Shield and a nova shield, how far the Digi-Jacks' novas reach "
+                    "compared with yours. Takes effect with the next clone summoned.")
+    return [_integrity_fx_option, _ci_cash_option, _lean_option, digijack.make_op_option(), _nova_option,
+            digijack.make_chatter_option()]
+
+
+def _lean_changed() -> None:
+    """The option's value is set after this callback returns; apply on the next tick."""
+    global _lean_next
+    _lean_next = 0.0
+
+
+# --- Lean On Me: a slag shot instead of corrosive (the user's request, 2026-09-27; off by default) ------
+# The bonus shot is Projectile_WristLaserBlast (and the backup energy ball) running its LeanOnMeExtra
+# sequence: a hit goes through a corrosive CauseDamage, the spawn shows a corrosive muzzle flash, and it
+# explodes with Explosion_LeanOnMe_Digijack_WristLaser (corrosive particles and impact). With the setting
+# on, those point at Borderlands 2's slag instead (DmgType_Amp_Impact, and the particles and impact
+# Explosion_SlagMaster uses), and the skill's description says so. They are package objects, so the
+# swap is checked every few seconds in play: a reload of the package brings the disk values back.
+LEAN_SKILL = "Quince_Doppel_Hero.Skills.LeanOnMe"
+_LEAN_BLAST = "GD_Quince_JackClone.Projectiles.Projectile_WristLaserBlast.BehaviorProviderDefinition_0."
+_LEAN_BALL = "GD_Quince_JackClone.Projectiles.Projectile_BackupEnergyBall.BehaviorProviderDefinition_0."
+LEAN_SWAPS = (   # (object path, property, corrosive, slag)
+    (_LEAN_BLAST + "Behavior_CauseDamage_165", "DamageTypeDefinition",
+     "GD_Corrosive.DamageType.DmgType_Corrosive_Impact", "GD_Amp.DamageType.DmgType_Amp_Impact"),
+    (_LEAN_BLAST + "Behavior_CauseDamage_165", "ImpactDefinition",
+     "GD_Impacts.ExplosiveImpacts.ExplosiveImpactCorrosive128", "GD_Impacts.ExplosiveImpacts.ExplosiveImpactEridian128"),
+    (_LEAN_BALL + "Behavior_CauseDamage_179", "DamageTypeDefinition",
+     "GD_Corrosive.DamageType.DmgType_Corrosive_Impact", "GD_Amp.DamageType.DmgType_Amp_Impact"),
+    (_LEAN_BALL + "Behavior_CauseDamage_179", "ImpactDefinition",
+     "GD_Impacts.ExplosiveImpacts.ExplosiveImpactCorrosive128", "GD_Impacts.ExplosiveImpacts.ExplosiveImpactEridian128"),
+    (_LEAN_BLAST + "Behavior_SpawnParticleSystem_167", "ParticleEffect",
+     "FX_WEP_Alien.Particles.Part_Snipe_Alien_Corrosive_Muzzleflash", "FX_WEP_Alien.Particles.Part_Snipe_Alien_Slag_Muzzleflash"),
+)
+LEAN_EXPLOSION = "GD_Quince_JackClone.Explosion.Explosion_LeanOnMe_Digijack_WristLaser"
+LEAN_EXPLOSION_SLAG = ("FX_WEP_Explosions.Particles.Slag.Part_WEP_SlagExplosionSmall",
+                       "GD_Impacts.ExplosiveImpacts.ExplosiveImpactEridian128")
+LEAN_WORDS = ("Bonus Corrosive Shot", "Bonus Slag Shot")
+LEAN_CHECK_SECONDS = 5.0
+_lean_option = None
+_lean_original: dict = {}        # "explosion" -> (particle path, impact path) as the package has them
+_lean_state = None               # the element last applied: "slag" / "corrosive"
+_lean_next = 0.0
+
+
+def lean_slag_on() -> bool:
+    return bool(_lean_option.value) if _lean_option is not None else False
+
+
+def _obj(path: str):
+    try:
+        return unrealsdk.find_object("Object", path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def apply_lean_element(why: str) -> str:
+    """Point Lean On Me's bonus shot at slag or back at corrosive, whichever the setting says."""
+    global _lean_state
+    slag = lean_slag_on()
+    done, missing = 0, []
+    for path, prop, corrosive, slag_path in LEAN_SWAPS:
+        node, want = _obj(path), _obj(slag_path if slag else corrosive)
+        if node is None or want is None:
+            missing.append(path.split(".")[-1] if node is None else (slag_path if slag else corrosive).split(".")[-1])
+            continue
+        try:
+            cur = getattr(node, prop)
+            if cur is None or cur._path_name() != want._path_name():
+                setattr(node, prop, want)
+                done += 1
+        except Exception:  # noqa: BLE001
+            missing.append(f"{path.split('.')[-1]}.{prop}")
+    expl = _obj(LEAN_EXPLOSION)
+    if expl is not None:
+        try:
+            scale = expl.ExplosionScale[0]
+            if "explosion" not in _lean_original:
+                _lean_original["explosion"] = (scale.ExplosionPSTemplate._path_name() if scale.ExplosionPSTemplate is not None else "",
+                                               scale.ImpactEffect._path_name() if scale.ImpactEffect is not None else "")
+            ps_path, impact_path = LEAN_EXPLOSION_SLAG if slag else _lean_original["explosion"]
+            ps, impact = _obj(ps_path), _obj(impact_path)
+            cur = (scale.ExplosionPSTemplate._path_name() if scale.ExplosionPSTemplate is not None else "",
+                   scale.ImpactEffect._path_name() if scale.ImpactEffect is not None else "")
+            if ps is not None and impact is not None and cur != (ps._path_name(), impact._path_name()):
+                scale.ExplosionPSTemplate = ps
+                scale.ImpactEffect = impact
+                expl.ExplosionScale[0] = scale
+                done += 1
+        except Exception:  # noqa: BLE001
+            missing.append("explosion: " + traceback.format_exc().splitlines()[-1][:80])
+    else:
+        missing.append("Explosion_LeanOnMe_Digijack_WristLaser")
+    d = skill_def("LeanOnMe")
+    if d is not None:
+        try:
+            text = str(d.SkillDescription)
+            a, b = LEAN_WORDS if slag else LEAN_WORDS[::-1]
+            if a in text:
+                d.SkillDescription = text.replace(a, b)
+                done += 1
+        except Exception:  # noqa: BLE001
+            missing.append("description")
+    state = "slag" if slag else "corrosive"
+    if done or state != _lean_state or missing:
+        note = f"Lean On Me: {state} shot ({why}): {done} change(s)" + (f"; not found {missing}" if missing else "")
+        (unrealsdk.logging.info if done or missing else diag.detail)(f"{TAG} {note}")
+    _lean_state = state
+    return state
+
+
+def _lean_tick() -> None:
+    global _lean_next
+    now = time.monotonic()
+    if now < _lean_next:
+        return
+    _lean_next = now + LEAN_CHECK_SECONDS
+    # nothing to put back until the setting has been on at least once this session
+    if lean_slag_on() or _lean_state == "slag":
+        apply_lean_element("check")
+
+
+# --- The flavour quotes of the three five-rank skills (user, 2026-09-27) --------------------------------
+# v82 made the quotes of Optimism, Compound Interest and Supply and Demand orange card lines: a quote
+# presentation in SkillEffectPresentations, as TPS does for its one-rank skills. A five-rank skill's
+# tooltip lists its presentations under both Current Level and Next Level, so ranks 1-4 showed the quote
+# twice. They go back to the end of the description instead, coloured by BL2's [incendiary] markup (orange):
+# a raw <font> inside a description coloured the stat lines below it (2026-09-13), and the markup dictionary
+# is read once at startup, so a tag of our own added at runtime printed as text (user, 2026-09-27).
+# The tooltip box has a fixed height; Compound Interest's text-less presentation (TPS's accuracy-regen line
+# with no description) printed an empty line in both rank sections, which pushed its Next Level line out
+# of the box once the quote was back, so text-less presentations of these skills go too.
+QUOTE_SKILLS = ("Optimism", "CompoundInterest", "SupplyAndDemand")
+QUOTE_TAG = "incendiary"
+QUOTE_COLOUR = "#c66613"                     # the quote presentations' prefix colour, how they are recognised
+QUOTE_CHECK_SECONDS = 5.0
+_quote_next = 0.0
+
+
+def apply_skill_quotes(why: str) -> None:
+    done, missing = [], []
+    for leaf in QUOTE_SKILLS:
+        d = skill_def(leaf)
+        if d is None:
+            missing.append(leaf)
+            continue
+        pres = [x for x in d.SkillEffectPresentations if x is not None]
+        quotes = [x for x in pres if x.Attribute is None and QUOTE_COLOUR in str(x.Prefix)]
+        blank = [x for x in pres if not str(x.Description).strip()]
+        if not quotes and not blank:
+            continue
+        if quotes:
+            text = str(d.SkillDescription)
+            quote = str(quotes[0].Description)
+            if quote not in text:
+                d.SkillDescription = f"{text}<br><br>[{QUOTE_TAG}]{quote}[-{QUOTE_TAG}]"
+        gone = {x.Name for x in quotes + blank}
+        d.SkillEffectPresentations = [x for x in pres if x.Name not in gone]
+        done.append(f"{leaf} (quote {len(quotes)}, blank {len(blank)})")
+    if done or missing:
+        unrealsdk.logging.info(f"{TAG} skill quotes ({why}): moved {done}" + (f"; not found {missing}" if missing else ""))
+
+
+def _quote_tick() -> None:
+    global _quote_next
+    now = time.monotonic()
+    if now < _quote_next:
+        return
+    _quote_next = now + QUOTE_CHECK_SECONDS
+    apply_skill_quotes("check")
+
+
+# --- Digi-Jack nova radius (the user's request, 2026-09-27) --------------------------------------------
+# With You Have My Shield a clone wears a copy of the player's shield (share_shield). A nova shield's
+# radius is its Att_ShieldNovaSize_<element>, a designer attribute held by the shield item, which the
+# nova skill's Behavior_Explode reads. The copy's own value is multiplied here, so only the Digi-Jacks'
+# novas grow; the player's shield keeps its radius.
+NOVA_SIZE_ATTRS = tuple(f"GD_Shields.Misc.Att_ShieldNovaSize_{e}" for e in ("Corrosive", "Explosive", "Fire", "Shock"))
+NOVA_CHOICES = ("1x", "2x", "3x", "4x", "5x")
+_nova_option = None
+
+
+def nova_factor() -> float:
+    try:
+        return float(str(_nova_option.value).rstrip("x")) if _nova_option is not None else 1.0
+    except Exception:  # noqa: BLE001
+        return 1.0
+
+
+# The size is a PreAdd effect of the shield definition on the item itself (slot Special02: 800 + 28 per
+# grade for the explosive nova), and it is not in place yet when the copy has just been handed over: read
+# then, it was 0 and nothing was scaled (2026-09-27). So the copy is scaled a moment later, from the tick,
+# by raising its base value: base + the definition's PreAdd becomes factor x what it was.
+NOVA_DELAY = 1.0
+NOVA_TRIES = 5
+_nova_pending: list = []        # [copy path, due (monotonic), tries]
+
+
+def scale_copy_nova(copy: UObject) -> None:
+    if nova_factor() == 1.0:
+        return
+    try:
+        _nova_pending.append([copy._path_name(), time.monotonic() + NOVA_DELAY, 0])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _attr_base(path: str, ctx: UObject) -> float:
+    a = _attr(path)
+    try:
+        r = a.GetBaseValue(ContextSource=ctx)
+        return float(r[0] if isinstance(r, tuple) else r)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _nova_tick() -> None:
+    if not _nova_pending:
+        return
+    now = time.monotonic()
+    factor = nova_factor()
+    for entry in list(_nova_pending):
+        path, due, tries = entry
+        if now < due:
+            continue
+        copy = None
+        try:
+            copy = unrealsdk.find_object("WillowShield", path)
+        except Exception:  # noqa: BLE001
+            copy = None
+        if copy is None or factor == 1.0:
+            _nova_pending.remove(entry)
+            continue
+        scaled = []
+        for attr_path in NOVA_SIZE_ATTRS:
+            v = attr_value(attr_path, copy)
+            if not v:
+                continue
+            base = _attr_base(attr_path, copy)
+            if set_attr(attr_path, copy, base + (factor - 1.0) * v):
+                after = attr_value(attr_path, copy)
+                scaled.append(f"{attr_path.split('_')[-1]} {v:.0f} -> {after:.0f}" if after is not None else f"{attr_path.split('_')[-1]} {v:.0f} -> ?")
+        if scaled:
+            _nova_pending.remove(entry)
+            _log_once("nova:scaled", f"Digi-Jack nova radius x{factor:g}: " + ", ".join(scaled), always=True)
+        elif tries + 1 >= NOVA_TRIES:
+            _nova_pending.remove(entry)
+            _log_once("nova:none", f"Digi-Jack nova radius x{factor:g}: the shield copy has no nova size after "
+                                   f"{NOVA_TRIES} tries (not a nova shield?)", always=True)
+        else:
+            entry[1], entry[2] = now + NOVA_DELAY, tries + 1
 
 
 def _integrity_burst(pawn: UObject) -> None:
@@ -4611,78 +4949,9 @@ def _integrity_burst(pawn: UObject) -> None:
         _log_once("integrity:burst", "Integrity burst failed: " + traceback.format_exc().splitlines()[-1])
 
 
-_sponsored_cond = 0
-_sponsored_cmp = 0
-
-
-@hook("WillowGame.Behavior_CompareFloat:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_sponsored_cmp")
-def _on_sponsored_compare(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
-    """The first node the DamagedEnemy event runs. The event is now being raised (confirmed), but
-    the element conditional after this still never fires, so the chain stops at or before here."""
-    global _sponsored_cmp
-    if _sponsored_cmp >= 8:
-        return
-    try:
-        if "SponsoredBy" in obj.Outer._path_name():
-            _sponsored_cmp += 1
-            diag.detail(f"{TAG} Sponsored By: {obj.Name} ran (ValueB={obj.ValueB})")
-    except Exception:  # noqa: BLE001
-        pass
-
-
 @hook("WillowGame.Behavior_Conditional:ApplyBehaviorToContext", Type.PRE)
 def _on_integrity_conditional(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
     diag.hcrumb("skills._on_integrity_conditional")
-    # None of Sponsored By's five CauseDamage nodes ever fired in a whole session (2026-09-23), for
-    # any element, so the chain stops before them. This is the node that picks the element; if it
-    # never appears either, the skill's DamagedEnemy event is not reaching the graph at all - the
-    # same shape as SkillDefinition:OnKilledEnemy never firing for Jack's skills.
-    global _sponsored_cond
-    if _sponsored_cond < 10:
-        try:
-            # Only the element conditional: the manufacturer ones ate the whole budget last run.
-            if obj.Name == "Behavior_Conditional_19":
-                _sponsored_cond += 1
-                # What each evaluator says right now: shock routes and fires, slag never does,
-                # though WeaponDamage_Is_Amp measures 1.0 with a slag gun in hand.
-                # Read each evaluator the way the engine does - against the behaviour's OWN
-                # context - as well as against the pawn, which is what `doppelskill sponsored`
-                # measures. The damage nodes report their context as the PlayerController, and a
-                # slag shot falls through to CE_DoDamage_Normal while shock routes correctly, so
-                # the two readings are expected to disagree (2026-09-23).
-                pc = _pc()
-                pawn = pc.Pawn if pc is not None else None
-                ctx = args.ContextObject
-                says = []
-                # Report every condition, including the broken one. The slag condition (id4)
-                # silently vanished from this list, which is why slag always falls through to the
-                # Normal branch: its evaluator or its attribute is None at runtime even though the
-                # package has it wired (2026-09-23).
-                for c in obj.Conditions:
-                    cid = int(c.ConditionId)
-                    ev = getattr(c, "Condition", None)
-                    if ev is None:
-                        says.append(f"id{cid}: Condition is None")
-                        continue
-                    try:
-                        a = ev.Expression.AttributeOperand1
-                    except Exception as e:  # noqa: BLE001
-                        says.append(f"id{cid}: {ev.Name} expression unreadable ({e!r})")
-                        continue
-                    if a is None:
-                        says.append(f"id{cid}: {ev.Name} AttributeOperand1 is None")
-                        continue
-                    ap = a._path_name()
-                    says.append(f"id{cid}:{a.Name}=ctx {attr_value(ap, ctx)}/pawn {attr_value(ap, pawn)}")
-                if _sponsored_cond == 1:
-                    # Is the slag attribute even resident? If the object is missing, the import
-                    # cannot resolve and the condition is dead however well the package is wired.
-                    slag = _attr("D_Attributes.WeaponDamageType.WeaponDamage_Is_Amp")
-                    unrealsdk.logging.info(f"{TAG} Sponsored By: WeaponDamage_Is_Amp resident: {slag}")
-                unrealsdk.logging.info(f"{TAG} Sponsored By: element test on "
-                                       f"{ctx.Name if ctx is not None else '?'}; " + ", ".join(says))
-        except Exception:  # noqa: BLE001
-            pass
     """Integrity's 'enemy below 40% health' test. TPS's HealthStateExpressionEvaluator has
     bUsePercentage/HealthPercentage; BL2's only bDead/bInjured/bHealthy and, given the enemy's
     MIND as context, it says no whatever the flags (traced: bHealthy=True still fired nothing).
@@ -6346,7 +6615,8 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
         _log_once("ffyl:cast", "Potential FFYL cast failed: " + traceback.format_exc().splitlines()[-1])
 
 
-ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter, _on_clone_amp_pre, _on_clone_amp_damage, _on_clone_amp_projectile, _on_ci_projectile, _on_ci_compare_object, _on_ci_compare_float, _on_winning_kill, _on_sponsored_compare, _on_attempt_status, _on_remote_event)
+ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter, _on_clone_amp_pre, _on_clone_amp_damage, _on_clone_amp_projectile, _on_ci_projectile, _on_ci_compare_object, _on_ci_compare_float, _on_winning_kill, _on_attempt_status, _on_remote_event,
+             _on_mip_reset_node, _on_skill_deactivate, _on_skill_activate)
 # probes only: registered while diagnostic logging is on (diag.set_enabled)
 diag.DIAG_HOOKS += [_on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act]
 
