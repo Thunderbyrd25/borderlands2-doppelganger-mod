@@ -4668,8 +4668,13 @@ def make_options() -> list:
         "Digi-Jack nova radius", NOVA_CHOICES[0], list(NOVA_CHOICES),
         description="With You Have My Shield and a nova shield, how far the Digi-Jacks' novas reach "
                     "compared with yours. Takes effect with the next clone summoned.")
-    return [_integrity_fx_option, _ci_cash_option, _lean_option, digijack.make_op_option(), _nova_option,
-            digijack.make_chatter_option()]
+    global _omm_direct_option
+    _omm_direct_option = BoolOption(
+        "More accurate On My Mark", False, "On", "Off",
+        description="The Digi-Jacks throw their On My Mark grenades straight at the marked enemy on a fast, "
+                    "flat path, leading it if it moves, instead of lobbing them over.")
+    return [_integrity_fx_option, _ci_cash_option, _lean_option, _omm_direct_option, digijack.make_op_option(),
+            _nova_option, digijack.make_chatter_option()]
 
 
 def _lean_changed() -> None:
@@ -5802,6 +5807,46 @@ def _norm(v):
     return (v[0] / m, v[1] / m, v[2] / m)
 
 
+# "More accurate On My Mark" (the user's request, 2026-09-27; off by default): instead of the lob (our loft
+# plus the grenade definition's UpwardVelocityBonus), each grenade gets the exact velocity that reaches the
+# mark in a short flight time under gravity, so its path is fast and nearly straight; a moving enemy is led
+# by its horizontal velocity. The velocity goes on after the grenade's spawn events, which would otherwise
+# add the upward bonus back.
+OMM_DIRECT_SPEED = 3000.0                  # uu/s the flight time is worked out from
+OMM_DIRECT_TIME = (0.15, 0.7)              # seconds, nearest and farthest throws
+_omm_direct_option = None
+
+
+def omm_direct_on() -> bool:
+    return bool(_omm_direct_option.value) if _omm_direct_option is not None else False
+
+
+def _omm_direct_velocity(pc: UObject, proj: UObject, spawn, aim, target):
+    """(velocity, gravity, flight time) that take a grenade thrown from `spawn` to `aim`."""
+    sx, sy, sz = spawn.X, spawn.Y, spawn.Z
+    ax, ay, az = aim
+
+    def flight(x, y, z):
+        dist = math.sqrt((x - sx) ** 2 + (y - sy) ** 2 + (z - sz) ** 2)
+        return max(OMM_DIRECT_TIME[0], min(OMM_DIRECT_TIME[1], dist / OMM_DIRECT_SPEED))
+    t = flight(ax, ay, az)
+    if target is not None:
+        try:
+            v = target.Velocity
+            ax, ay = ax + float(v.X) * t, ay + float(v.Y) * t
+            t = flight(ax, ay, az)
+        except Exception:
+            pass
+    g = abs(float(pc.WorldInfo.WorldGravityZ))
+    for scale in (getattr(proj.Definition, "GravityScaling", 1.0), getattr(proj, "CustomGravityScaling", 1.0)):
+        try:
+            if float(scale) > 0:
+                g *= float(scale)
+        except Exception:
+            pass
+    return ((ax - sx) / t, (ay - sy) / t, (az - sz) / t + 0.5 * g * t), g, t
+
+
 def _on_my_mark(pc: UObject, force: bool = False) -> str:
     global _omm_used, _omm_logged
     from . import digijack
@@ -5823,6 +5868,7 @@ def _on_my_mark(pc: UObject, force: bool = False) -> str:
         pitch, yaw = rot.Pitch * math.pi / 32768.0, rot.Yaw * math.pi / 32768.0
         aim = (cam.X + math.cos(pitch) * math.cos(yaw) * 1200.0, cam.Y + math.cos(pitch) * math.sin(yaw) * 1200.0, cam.Z + math.sin(pitch) * 1200.0)
     thrown, notes = 0, []
+    direct = omm_direct_on()
     for entry in list(digijack._clones):
         clone = digijack._resolve_pawn(entry["path"])
         if clone is None:
@@ -5834,8 +5880,11 @@ def _on_my_mark(pc: UObject, force: bool = False) -> str:
             d = (aim[0] - cl.X, aim[1] - cl.Y, aim[2] - (cl.Z + 60.0))
             dist = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
             f = _norm(d)
-            loft = max(0.15, min(0.55, dist / 2000.0))          # arc it like a thrown grenade
-            direction = _norm((f[0], f[1], f[2] + loft))
+            if direct:
+                direction = f                                    # straight at it; the velocity is set below
+            else:
+                loft = max(0.15, min(0.55, dist / 2000.0))      # arc it like a thrown grenade
+                direction = _norm((f[0], f[1], f[2] + loft))
             spawn = unrealsdk.make_struct("Vector", X=cl.X + direction[0] * 70.0, Y=cl.Y + direction[1] * 70.0, Z=cl.Z + 60.0 + direction[2] * 70.0)
             global _omm_spawning
             _omm_spawning = True
@@ -5901,6 +5950,13 @@ def _on_my_mark(pc: UObject, force: bool = False) -> str:
                 proj.Instigator = clone
             except Exception as e:
                 notes.append(f"instigator: {str(e)[:60]}")
+            direct_vel = None
+            if direct:
+                try:
+                    direct_vel, g, t = _omm_direct_velocity(pc, proj, spawn, aim, target)
+                    direction = _norm(direct_vel)
+                except Exception as e:
+                    notes.append(f"direct aim: {str(e)[:80]}")
             try:
                 proj.Init(Direction=unrealsdk.make_struct("Vector", X=direction[0], Y=direction[1], Z=direction[2]))
             except Exception as e:
@@ -5938,6 +5994,15 @@ def _on_my_mark(pc: UObject, force: bool = False) -> str:
                 notes.append("DoOnSpawn")
             except Exception as e:
                 notes.append(f"DoOnSpawn: {str(e)[:80]}")
+            if direct_vel is not None:
+                try:                                 # after the spawn events, which add the definition's upward bonus
+                    before = proj.Velocity
+                    proj.Velocity = unrealsdk.make_struct("Vector", X=direct_vel[0], Y=direct_vel[1], Z=direct_vel[2])
+                    _log_once("omm:direct", f"On My Mark direct throw: gravity {g:.0f} uu/s2, flight {t:.2f} s, "
+                              f"speed {math.sqrt(sum(c * c for c in direct_vel)):.0f} (the grenade's own throw was "
+                              f"{math.sqrt(before.X ** 2 + before.Y ** 2 + before.Z ** 2):.0f}, up {before.Z:.0f})", always=True)
+                except Exception as e:
+                    notes.append(f"direct velocity: {str(e)[:80]}")
             try:
                 fuse = float(mod.FuseTime) or 1.2
             except Exception:

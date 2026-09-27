@@ -6,6 +6,7 @@ Update: drop the new sdk_mods folder in over the old one and start the game. No 
 
 - **Chronicler Of Pandora**, a new legendary class mod for Jack, based on the Pre-Sequel's Chronicler Of Elpis with its cryo bonuses turned into slag: +Slag Chance (slag guns), +Slag Damage, +Shield Capacity, and +4 to Lean On Me, Persistence, Optimism, Winning and Company Man. It is a reward for "More History of Simulated Violence" (the repeatable Digistruct Peak run): every time you finish it as Jack you can pick it instead of the gun. Other characters only see the gun.
 - New setting, **Lean On Me slag shot** (off by default): the Digi-Jacks' Lean On Me bonus shot is slag instead of corrosive, and the skill's description says so.
+- New setting, **More accurate On My Mark** (off by default): the Digi-Jacks throw their On My Mark grenades straight at the marked enemy on a fast, flat path, leading it if it moves, instead of lobbing them over.
 - New setting, **Digi-Jacks scale with OP level** (on by default): Digi-Jacks are your level plus your Overpower level, so they keep up in OP levels.
 - New setting, **Digi-Jack nova radius** (1x to 5x): with You Have My Shield, the Digi-Jacks wear a copy of your shield; this makes a nova shield's blast bigger on their copies. Your own shield's nova is not changed.
 
