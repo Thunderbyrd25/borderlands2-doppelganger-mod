@@ -82,16 +82,6 @@ def main(src, dst, dry=False, summary_from=None):
     struct.pack_into("<IiiiIiII", prefix, pkg.summary_pos, pkg.flags, len(pkg.names), name_off,
                      len(new_raw), export_off, len(pkg.imports), import_off, depends_off)
     struct.pack_into("<i", prefix, TOTAL_HEADER_SIZE_POS, header_size)
-    # ImportExportGuidsOffset: in a stock cooked file it points at the end of the depends table,
-    # which is TotalHeaderSize, with both guid counts 0. The laser Startup kept the stock value while
-    # its depends table had grown by 4 bytes per added export, leaving it 378 bytes inside the table
-    # (upk_header_diff.py, 2026-09-25). With nothing to relocate it simply follows the tables.
-    guids_pos = pkg.summary_pos + 32
-    guids_off, n_import_guids, n_export_guids = struct.unpack_from("<iii", prefix, guids_pos)
-    if n_import_guids or n_export_guids:
-        raise SystemExit(f"{src}: {n_import_guids} import / {n_export_guids} export guids; relocating them is not supported")
-    if guids_off:
-        struct.pack_into("<i", prefix, guids_pos, header_size)
     gen_pos = _generations_pos(pkg)
     gcount, = struct.unpack_from("<i", prefix, gen_pos)
     if 0 < gcount < 64:

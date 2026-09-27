@@ -5,7 +5,7 @@ script, for objects made of tagged properties (attributes, initialization
 definitions, special moves, behaviors ...).
 
     python upk_copy_exports.py <ours.upk> <source.upk> <out.upk> <path> [<path> ...] [--children] [--rename=old=new,...]
-                               [--remap-imports=GD_Cork_ClassMods=GD_ClassMods,...] [--import-from=<bl2 package>[;<bl2 package>...]]
+                               [--remap-imports=GD_Cork_ClassMods=GD_ClassMods,...]
 
 Requires the tables-at-EOF layout (digijack_shadercache.py). For every path
 (and, with --children, everything under it) the export entry and its data
@@ -15,8 +15,6 @@ FName in the tagged block re-indexed, every object reference mapped by path
 (copied objects, then our exports, then our imports; else None with a note).
 --remap-imports rewrites the leading package of IMPORT paths before they are
 resolved (TPS's GD_Cork_* base packages are BL2's GD_*: same objects, other name).
---import-from names a decompressed package (Borderlands 2's Startup) whose objects are imported
-when referenced and never copied, for building a package of our own rather than adding to it.
 Bytes after the tagged block (native tails) are copied verbatim; run
 upk_fix_bpd_tails.py afterwards for BehaviorProviderDefinitions. Missing
 outer packages (e.g. D_Attributes.Weapon) are copied too. Sizes never change
@@ -40,8 +38,8 @@ OBJECT_ARRAYS = {"Skills", "Knowledge", "Prioritization", "ValueResolverChain", 
                  "SpawnModules", "UpdateModules", "TrackedActiveSkills", "SkillEffectPresentations", "Flags", "Conditions"}
 OBJECT_KINDS = {"ObjectProperty", "ClassProperty", "ComponentProperty", "InterfaceProperty"}
 # 8-byte-element arrays that hold names: an array of 2n object refs is 8n bytes too, so the list is
-# explicit. upk_fix_name_arrays.py keeps the tags found in the Doppelganger port; the laser copy
-# left BehaviorProviderDefinition.ImplementedCustomEvents raw without it (2026-09-26).
+# explicit. upk_fix_name_arrays.py keeps the tags found in the port; without them a copied
+# BehaviorProviderDefinition.ImplementedCustomEvents came through raw (2026-09-26).
 from upk_fix_name_arrays import NAME_ARRAY_TAGS  # noqa: E402
 NAME_ARRAYS = {"CustomEvents", "AnimNames", "SocketNames", "BoneNames", "TagNames", "EventNames"} | NAME_ARRAY_TAGS
 
@@ -85,56 +83,6 @@ class Copier:
         self.import_remap = {}     # leading package -> replacement, for import paths
         self.notes = []
         self.added_imports = []
-        self.ref = None            # --import-from: a package whose exports are imported, never copied
-        self.ref_paths = {}        # its export paths -> [(index, class leaf)]
-
-    def use_reference(self, paths):
-        """Objects the reference packages export are imported rather than copied: a package of our
-        own importing from Borderlands 2's Startup the way the game's DLC packages do. Startup.upk is
-        hash-checked by the exe, so nothing can be added to it (Mods/Lasers/FINDINGS.md, 2026-09-25).
-        Several may be given (';'): GD_PlayerShared, which the player weapon holds refer to, lives in
-        the character packages, not in Startup."""
-        for path in paths.split(";") if isinstance(paths, str) else paths:
-            self.ref = Pkg(path)
-            for j in range(len(self.ref.exports)):
-                self.ref_paths.setdefault(self.ref.full_path(j + 1), []).append((j + 1, self.ref.class_of(j + 1)))
-
-    def ref_entry(self, mapped, want_cls=None):
-        """The reference export at `mapped`; with two at one path (a Gearbox icon SwfMovie and its
-        Texture2D), the one whose class leaf matches."""
-        entries = self.ref_paths.get(mapped)
-        if not entries:
-            return None
-        if want_cls:
-            for j, cls in entries:
-                if cls.split(".")[-1] == want_cls:
-                    return j, cls
-        return entries[0]
-
-    def ref_is_object(self, mapped):
-        """In the reference package as something other than a package: copying it would duplicate it."""
-        e = self.ref_entry(mapped)
-        return e is not None and e[1] != "Core.Package"
-
-    def ref_import(self, mapped, want_cls=None):
-        """An import of a reference-package object, its outer chain imported too."""
-        if mapped in self.our_imports:
-            return self.our_imports[mapped]
-        head, sep, leaf = mapped.rpartition(".")
-        if sep:
-            outer = self.ref_import(head) if head in self.ref_paths else self.import_package_chain(head)
-        else:
-            outer = 0
-        _j, cls = self.ref_entry(mapped, want_cls)
-        if cls == "Class":
-            cp, cn = "Core", "Class"
-        else:
-            cp, _, cn = cls.rpartition(".")
-        base, number = split_fname(leaf)
-        idx = self.tab.add_import(cp or "Core", cn, outer, base, number)
-        self.our_imports[mapped] = idx
-        self.added_imports.append(f"{mapped} [{cn}] (from the reference package)")
-        return idx
 
     #; resolution ---------------------------------------------------------
     def src_import_entry(self, i):
@@ -158,9 +106,6 @@ class Copier:
             return self.our_paths[mapped]
         if mapped in self.our_imports:
             return self.our_imports[mapped]
-        if self.ref is not None and mapped in self.ref_paths:
-            si = self.src_paths.get(path)
-            return self.ref_import(mapped, self.src.class_of(si).split(".")[-1] if si else None)
         if path in self.src_import_by_path:
             cp, cn, outer_idx, name = self.src_import_entry(self.src_import_by_path[path])
             outer_path = self.src.full_path(outer_idx) if outer_idx else "None"
@@ -323,17 +268,6 @@ class Copier:
         targets = [p for p in targets if p not in self.our_paths]
         for p in skipped:
             self.notes.append(f"{p}: already present, not copied")
-        if self.ref is not None:
-            # what Borderlands 2 already has is imported when referenced, never duplicated; nor is
-            # anything under such an object (a subobject belongs to its owner's version). Packages
-            # are still copied: a new object's outer chain is forced-export packages, as in
-            # GD_Doppelganger_Streaming_SF, whose D_Attributes holds 61 new objects and 114 imports.
-            def in_ref(p):
-                parts = p.split(".")
-                return any(self.ref_is_object(self.remap(".".join(parts[:k]))) for k in range(1, len(parts) + 1))
-            imported = [p for p in targets if in_ref(p)]
-            targets = [p for p in targets if not in_ref(p)]
-            print(f"  {len(imported)} object(s) already in the reference package: imported where referenced, not copied")
         base_index = self.tab.ec
         for k, path in enumerate(targets):
             self.new_index[path] = base_index + k + 1
@@ -406,10 +340,8 @@ class Copier:
         return bytes(t)
 
 
-def main(ours, source, out, paths, children=False, renames=None, import_remap=None, reference=None):
+def main(ours, source, out, paths, children=False, renames=None, import_remap=None):
     c = Copier(ours, source)
-    if reference:
-        c.use_reference(reference)
     c.renames = dict(renames or {})
     c.import_remap = dict(import_remap or {})
     data = c.copy(paths, children)
@@ -421,10 +353,7 @@ if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     renames = {}
     import_remap = {}
-    reference = None
     for a in sys.argv[1:]:
-        if a.startswith("--import-from="):
-            reference = a[len("--import-from="):]
         if a.startswith("--remap-imports="):
             for pair in a[len("--remap-imports="):].split(","):
                 old_, new_ = pair.split("=")
@@ -433,4 +362,4 @@ if __name__ == "__main__":
             for pair in a[len("--rename="):].split(","):
                 old, new = pair.split("=")
                 renames[old] = new
-    main(args[0], args[1], args[2], args[3:], "--children" in sys.argv, renames, import_remap, reference)
+    main(args[0], args[1], args[2], args[3:], "--children" in sys.argv, renames, import_remap)

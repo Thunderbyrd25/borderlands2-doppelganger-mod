@@ -6,8 +6,8 @@ Catalogue every UComponent subclass in Borderlands 2's script packages (componen
 A component's export data starts with TemplateOwnerClass and then NetIndex, 8 bytes where any other
 object has 4, so a tool that gets the class wrong reads every tag four bytes early and rewrites a
 block it has misread. upk_dump_props.is_component_class guessed from the name ("...Component",
-"Distribution..."); WillowPointLight is a PointLightComponent and fits neither, and the laser package's
-muzzle-flash lights came out scrambled ("Bad name index 22112/1483" on load, 2026-09-26). This walks
+"Distribution..."); WillowPointLight is a PointLightComponent and fits neither, and copied point
+lights came out scrambled ("Bad name index 22112/1483" on load, 2026-09-26). This walks
 each class export's SuperStruct instead, across packages by class name (script class names are unique
 game-wide), and keeps every class whose chain reaches Core.Component. The script packages are fully
 compressed: upk_decompress_full.py them first.

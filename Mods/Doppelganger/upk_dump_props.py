@@ -29,8 +29,8 @@ def is_component_class(cls: str) -> bool:
 
 def _component_catalogue():
     """The real set, from the script packages' class hierarchy (upk_component_classes.py): the name
-    test misses WillowPointLight, a PointLightComponent, and the laser package's muzzle-flash lights
-    came out scrambled (2026-09-26). The name test stays as the fallback for classes not listed."""
+    test misses WillowPointLight, a PointLightComponent, and copied point lights came out
+    scrambled (2026-09-26). The name test stays as the fallback for classes not listed."""
     import json
     import os
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "component_classes.json")
