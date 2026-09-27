@@ -24,7 +24,24 @@ def is_component_class(cls: str) -> bool:
     components, which a name check for "Component" misses; their copies came out shifted by the
     missing 4 bytes (2026-09-14, part_CompoundInterest_Explosion)."""
     leaf = cls.split(".")[-1]
-    return leaf.endswith("Component") or leaf.startswith("Distribution")
+    return leaf in COMPONENT_CLASSES or leaf.endswith("Component") or leaf.startswith("Distribution")
+
+
+def _component_catalogue():
+    """The real set, from the script packages' class hierarchy (upk_component_classes.py): the name
+    test misses WillowPointLight, a PointLightComponent, and the laser package's muzzle-flash lights
+    came out scrambled (2026-09-26). The name test stays as the fallback for classes not listed."""
+    import json
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "component_classes.json")
+    try:
+        with open(path) as fh:
+            return frozenset(json.load(fh))
+    except (OSError, ValueError):
+        return frozenset()
+
+
+COMPONENT_CLASSES = _component_catalogue()
 
 
 class Pkg:

@@ -74,8 +74,8 @@ class Table:
         self.eo += len(blob)
         return self.name_index[s]
 
-    def add_import(self, class_pkg, class_name, outer, name):
-        entry = struct.pack("<iiiiiii", self.ensure_name(class_pkg), 0, self.ensure_name(class_name), 0, outer, self.ensure_name(name), 0)
+    def add_import(self, class_pkg, class_name, outer, name, number=0):
+        entry = struct.pack("<iiiiiii", self.ensure_name(class_pkg), 0, self.ensure_name(class_name), 0, outer, self.ensure_name(name), number)
         self.t[self.import_end:self.import_end] = entry
         self.imports.append(struct.unpack("<iiiiiii", entry))
         self.ic += 1
