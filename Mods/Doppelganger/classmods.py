@@ -651,6 +651,13 @@ I_SHIELD = "GD_Balance_HealthAndDamage.HealthAndDamage.Init_HealthBonusFromShiel
 # through a twin slot on an attribute nothing reads: PrimaryStatBonus_Offhand, which BL2's stat parts
 # raise by the same grade as PrimaryStatBonus, so the number is always the real slot's.
 CARD_CHANCE_ATTR = "Doppel_ChroniclerSlagChance_Card"
+# The twin's attribute is a copy of a local-scope designer attribute: equipping applies every activated slot, and
+# the engine resolves an attribute's context through ContextResolverChain[0] (Borderlands2.exe+0xBF6787 reads
+# element 0 without a count check). The first build made it with construct_object and no template, an empty chain,
+# and equipping the Chronicler crashed on that null read (user's minidump, 2026-09-28). A copy of a plain stat would
+# share that stat's value resolver (WeaponStatusEffectChanceModifier writes an object property); a designer
+# attribute keeps its own value, keyed by the definition, which nothing else reads.
+CARD_ATTR_TEMPLATE = "GD_Shields.Misc.Att_ShieldNovaSize_Fire"
 # the card text: a copy of the relic Slag Damage line (number in the right column only; the weapon-card
 # "Slag Chance" presentation prints it inline as well, so the first card read "+50% Slag Chance  +50%")
 SLAG_CHANCE_PRES = "GD_AttributePresentation.Artifacts.AttrPresent_ArtifactInstigatedAmpDamageModifier"
@@ -707,9 +714,15 @@ def build_chronicler() -> dict | None:
         e.PerGradeUpgrade = per
         e.bEnforceMinimumGrade = True
         return e
-    card_attr = _find("AttributeDefinition", f"Transient.{CARD_CHANCE_ATTR}")
+    card_attr = _find("DesignerAttributeDefinition", f"Transient.{CARD_CHANCE_ATTR}")
     if card_attr is None:
-        card_attr = _construct("AttributeDefinition", _find("Package", "Transient"), CARD_CHANCE_ATTR)
+        card_template = _find("DesignerAttributeDefinition", CARD_ATTR_TEMPLATE)
+        if card_template is None:
+            return None
+        card_attr = construct_object("DesignerAttributeDefinition", _find("Package", "Transient"), CARD_CHANCE_ATTR, 0, card_template)
+        card_attr.ObjectFlags = int(card_attr.ObjectFlags) | RF_ROOTSET
+    if not list(card_attr.ContextResolverChain):
+        return None                               # never hand the engine an attribute it cannot resolve
     # TPS's Chronicler of Elpis numbers (its shield: 0.18 of the shield formula, 0.01 of it per grade)
     new = [stat_slot("PrimaryStatBonus", A_SLAG_CHANCE, A_IS_SLAG, stat, _init_data(1, I_STAT), _init_data(0.01, None)),
            stat_slot("PrimaryStatBonus02", A_SLAG_DAMAGE, None, stat, _init_data(1, I_STAT), _init_data(0.01, None)),
