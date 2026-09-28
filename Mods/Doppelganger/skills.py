@@ -1982,12 +1982,13 @@ def _on_clone_amp_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
         by = args.InstigatedBy
         if pc is not None and by is not None and by is pc:
             dtype = str(args.DamageType.Name if args.DamageType is not None else "")
+            merger = time.monotonic() < _merger_live_until       # Merger's beams arrive as the held gun's damage
             try:
                 # for Compound Interest's gate: was the damage that is about to land a gun's?
-                _ci_last_damage[obj._path_name()] = (time.monotonic(), dtype in CI_GUN_SOURCES)
+                _ci_last_damage[obj._path_name()] = (time.monotonic(), dtype in CI_GUN_SOURCES and not merger)
             except Exception:  # noqa: BLE001
                 pass
-            if dtype.find("Skill") < 0:
+            if dtype in SPONSORED_SOURCES and not merger:
                 _sponsored_damaged_enemy(pc, obj)
             return
     except Exception:  # noqa: BLE001
@@ -2485,7 +2486,15 @@ _ci_pending: list[str] = []      # counter projectile paths seen by PostBeginPla
 # barrel behaviours are not). Anything else neither applies, accrues nor consumes, as the text reads.
 CI_GUN_SOURCES = frozenset(("WillowDmgSource_Pistol", "WillowDmgSource_SubMachineGun", "WillowDmgSource_Shotgun",
                             "WillowDmgSource_MachineGun", "WillowDmgSource_AssaultRifle", "WillowDmgSource_SniperRifle",
-                            "WillowDmgSource_Laser"))
+                            "WillowDmgSource_Laser",
+                            # Borderlands 2's own class names (WillowGame's WillowDmgSource_* list, 2026-09-28): its
+                            # snipers are WillowDmgSource_Sniper, so sniper shots never counted; Bullet is the generic one
+                            "WillowDmgSource_Sniper", "WillowDmgSource_Bullet"))
+# What Sponsored By's bridge takes for a shot: a gun's damage, launchers included (Maliwan makes them). Everything else
+# is left out -- skills, grenades, melee, shields and above all damage over time (WillowDmgSource_StatusEffect): every
+# DoT tick of Merger's shock, and of the elemental guns' own, raised a shot and let the Maliwan boost put its element
+# on it (user, 2026-09-28). It used to take anything whose source was not a Skill.
+SPONSORED_SOURCES = CI_GUN_SOURCES | {"WillowDmgSource_Rocket"}
 CI_DAMAGED_ENTRY_NODES = frozenset(("Behavior_CompareFloat_1",                       # Default: applies the mark
                                     "Behavior_CompareObject_163", "Behavior_CompareObject_152",
                                     "Behavior_CompareObject_150", "Behavior_CompareObject_148"))   # Compounding 1-4
@@ -3110,6 +3119,13 @@ def _delegation_tick(now: float) -> None:
 MERGER_BEAM_BPD = "Quince_Doppel_FreeEnterprise.SpecialMoves.SpecialMove_DualLaser.BehaviorProviderDefinition_1"
 MERGER_SOCKETS = ("L_WristBeam_Muzzle", "R_WristBeam_Muzzle")
 _merger_beams_until = 0.0
+# While Merger's wrist beams are live (monotonic time). Their damage comes in as the player's gun damage, the
+# damage source of the gun in hand (the beams are the light-projectile manager's), so Sponsored By's bridge took
+# every beam hit for a shot: with the Maliwan boost up, Merger applied the Maliwan gun's element (user,
+# 2026-09-28), and Compound Interest counted the hits as gun hits. Jack cannot shoot while the move plays, so any
+# "gun" hit of his in this window is Merger's.
+_merger_live_until = 0.0
+MERGER_LIVE_GRACE = 0.3
 _merger_probe_lines = 0
 _merger_beam_sockets: dict[int, str] = {}     # beam index -> wrist socket it was fired from
 MERGER_FORWARD, MERGER_SIDE, MERGER_UP = 60.0, 12.0, 40.0     # beam start in the controller's view frame (calibrated by the probe)
@@ -3125,10 +3141,11 @@ def _v(x) -> str:
 @hook("WillowGame.Behavior_FireBeam:ApplyBehaviorToContext", Type.POST, hook_identifier="doppel_merger_beam")
 def _on_merger_beam(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     diag.hcrumb("skills._on_merger_beam")
-    global _merger_beams_until
+    global _merger_beams_until, _merger_live_until
     try:
         if obj.Outer._path_name().replace(":", ".") != MERGER_BEAM_BPD:
             return
+        _merger_live_until = time.monotonic() + 0.5          # the tick keeps it up while a wrist beam is enabled
         _merger_beams_until = time.monotonic() + 5.0
         _merger_beam_sockets.clear()
         global _merger_motion_lines, _merger_draw_lines
@@ -3483,7 +3500,7 @@ _merger_tick_cost: list[float] = []
 
 
 def _merger_tick_body(now: float) -> None:
-    global _merger_probe_lines, _merger_bone_failed
+    global _merger_probe_lines, _merger_bone_failed, _merger_live_until
     pc = _pc()
     pawn = pc.Pawn if pc is not None else None
     if pawn is None:
@@ -3513,6 +3530,7 @@ def _merger_tick_body(now: float) -> None:
             socket = _merger_beam_sockets.get(i)
             if socket is None:
                 continue
+            _merger_live_until = time.monotonic() + MERGER_LIVE_GRACE
             aim_name = MERGER_AIM_SOCKETS[socket]
             so = _body_socket(aim_name)
             if so is None:
@@ -4398,11 +4416,94 @@ def _on_cause_damage(obj: UObject, args: WrappedStruct, ret: None, func: BoundFu
 _explode_logged = 0
 
 
+# --- The Digi-Jacks' death novas (players on 0.9.8.1, 2026-09-28) -----------------------------------------------
+# The clone's body-death graph (BodyDeath_DigiJack's BehaviorProviderDefinition_6) sets off Optimism's explosion
+# and, with You Have My Shield, the clone's shield nova when it dies. Its native variable records lost 17 object
+# references when the graph came over from the Pre-Sequel (they were nulled where no import existed at the time;
+# compare the two packages with upk_bpd_tail_set.py --list): Optimism's damage is (enemy non-weapon damage x 2) x
+# (the Optimism grade x 0.5) and the grade attribute is gone, so it knocked enemies back for 0 damage; every
+# Att_ShieldNovaSize_* is gone, so the death nova had radius 0; and it fires after the clone's shield copy and its
+# PlayerMaster are gone, so its damage read 100. The graph copies its variables into the node's properties just
+# before this call, so the node is given the right numbers here, every time it runs:
+#   Optimism:   damage = Init_EnemyNonWeaponDamage (the engine evaluates it at the clone's level) x the grade
+#               (class-mod points included), TPS's formula
+#   death nova: damage, radius and status damage from the clone's shield copy if it is still there, otherwise the
+#               player's shield (the copy's source), with the nova radius setting on the radius.
+# The shield's own nova (broken by enemies) is the shield item's skill, not this graph, and was always right.
+CLONE_DEATH_BPD = ("BodyDeath_DigiJack", "BehaviorProviderDefinition_6")
+OPTIMISM_EXPLODE_NODE = "Behavior_Explode_2"
+INIT_ENEMY_NONWEAPON = "GD_Balance_HealthAndDamage.HealthAndDamage.Init_EnemyNonWeaponDamage"
+DEATH_NOVA_ELEMENTS = (("Shock", "Shock"), ("Incendiary", "Fire"), ("Corrosive", "Corrosive"), ("Explosive", "Explosive"))
+_death_nova_status: dict = {}      # node path -> the StatusEffectDamage scale the package gives it
+_death_nova_logged = 0
+
+
+def _init_value(const: float, init=None, scale: float = 1.0):
+    return unrealsdk.make_struct("AttributeInitializationData", BaseValueConstant=float(const), BaseValueAttribute=None,
+                                 InitializationDefinition=init, BaseValueScaleConstant=float(scale))
+
+
+def _fix_clone_death_nova(node: UObject, me: UObject) -> None:
+    global _death_nova_logged
+    outer = node.Outer
+    if outer is None or outer.Name != CLONE_DEATH_BPD[1] or outer.Outer is None or outer.Outer.Name != CLONE_DEATH_BPD[0]:
+        return
+    pc = _pc()
+    if pc is None:
+        return
+    if node.Name == OPTIMISM_EXPLODE_NODE:
+        g = grade("Optimism", pc)
+        init = _obj(INIT_ENEMY_NONWEAPON)
+        if g <= 0 or init is None:
+            return
+        node.DamageFormula = _init_value(0.0, init, float(g))      # as the graph's own variable: constant 0 + the init
+        note = f"Optimism explosion: enemy non-weapon damage x {g}"
+    else:
+        d = node.Definition
+        element = next((e for key, e in DEATH_NOVA_ELEMENTS if d is not None and key in d.Name), None)
+        if element is None:
+            return                                   # the Pre-Sequel's ice and singularity novas: nothing in BL2
+        pawn = me if getattr(me, "AIClass", None) is not None else getattr(me, "Pawn", None)
+        holder, scaled = None, False
+        copy_path = _shield_copies.get(pawn._path_name()) if pawn is not None else None
+        if copy_path:
+            try:
+                holder, scaled = unrealsdk.find_object("WillowShield", copy_path), True
+            except Exception:  # noqa: BLE001
+                holder = None
+        if holder is None:
+            holder, scaled = pc.Pawn, False
+        dmg = attr_value(f"GD_Shields.Misc.Att_ShieldNovaDamage_{element}", holder) or 0.0
+        size = attr_value(f"GD_Shields.Misc.Att_ShieldNovaSize_{element}", holder) or 0.0
+        if dmg <= 0.0 or size <= 0.0:
+            return
+        if not scaled:
+            size *= nova_factor()
+        path = node._path_name()
+        if path not in _death_nova_status:
+            sd = node.StatusEffectDamage
+            _death_nova_status[path] = float(sd.BaseValueScaleConstant) if sd.BaseValueAttribute is not None else None
+        node.DamageFormula = _init_value(dmg)
+        node.DamageRadiusFormula = _init_value(size)
+        status_scale = _death_nova_status[path]
+        if status_scale is not None:
+            node.StatusEffectDamage = _init_value(dmg * status_scale)
+        note = f"death nova ({element}): damage {dmg:.0f}, radius {size:.0f} from the {'shield copy' if scaled else 'player shield'}"
+    if _death_nova_logged < 4:
+        _death_nova_logged += 1
+        unrealsdk.logging.info(f"{TAG} Digi-Jack {note}")
+
+
 @hook("WillowGame.Behavior_Explode:ApplyBehaviorToContext", Type.PRE)
 def _on_explode(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     diag.hcrumb("skills._on_explode")
-    """Diagnostic: which explosion definitions the Digi-Jack graphs actually run (the burst on spawn)."""
+    """The Digi-Jacks' death novas get their numbers here (_fix_clone_death_nova); the rest is diagnostic: which
+    explosion definitions the Digi-Jack graphs actually run."""
     global _explode_logged
+    try:
+        _fix_clone_death_nova(obj, args.SelfObject)
+    except Exception:  # noqa: BLE001
+        _log_once("deathnova", "Digi-Jack death nova fix failed: " + traceback.format_exc().splitlines()[-1], always=True)
     if _explode_logged >= 12:
         return
     try:
@@ -4435,11 +4536,19 @@ def _on_explode(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
         except Exception:
             pass
         ai = getattr(me, "AIClass", None)
+        owner = None
+        if ai is None and "Shield" in str(getattr(getattr(me, "Class", None), "Name", "")):
+            owner = getattr(me, "Owner", None)          # a nova from a shield: whose shield is it?
+            ai = getattr(owner, "AIClass", None)
+        if ai is None and getattr(me, "Pawn", None) is not None:
+            ai = getattr(me.Pawn, "AIClass", None)      # the AI graph runs on the clone's mind (Potential)
         if ai is None or "DigiJack" not in str(ai.Name):
             return
         _explode_logged += 1
         d = obj.Definition
-        diag.info(f"{TAG} explode: {d.Name if d is not None else None} on {me.Name} (node {obj.Name}, provider {obj.Outer.Name})")
+        diag.info(f"{TAG} explode: {d.Name if d is not None else None} on {me.Name}"
+                  + (f" (shield of {owner.Name})" if owner is not None else "")
+                  + f" (node {obj.Name}, provider {obj.Outer.Name})")
     except Exception:
         pass
 

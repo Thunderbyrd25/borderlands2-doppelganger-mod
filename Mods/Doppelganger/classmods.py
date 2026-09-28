@@ -507,22 +507,46 @@ def _registered() -> bool:
     return sublibrary_registered("PackageAssetSublibrary_Types")
 
 
-_managers_cache: list = []
+_managers_cache: list = []         # PATHS, never wrappers
 _managers_cache_until = 0.0
 MANAGERS_CACHE_SECONDS = 60.0
+_managers_path_logged: list = []
 
 
 def _managers() -> list:
     """The live AssetLibraryManagers, found by find_all() at most once a minute (the scan of every
-    object in the game was most of an 8.7 ms frame every ten seconds, doppelperf 2026-09-25). A
-    level change clears it; a dead manager in the list is skipped by the callers' own try/except,
-    the way _live()'s callers always had to."""
+    object in the game was most of an 8.7 ms frame every ten seconds, doppelperf 2026-09-25).
+    The cache holds their paths and each call looks them up again: a load replaces the manager and
+    frees the old one, and reading a freed object is an access violation that no try/except
+    catches (the 2026-09-28 crash loading a save within a minute of the cache filling:
+    _main_libraries on a freed manager). Nothing calls reset() on a load, so the cache cannot rely
+    on being cleared; a manager that is gone is simply not found by path."""
     global _managers_cache, _managers_cache_until
     now = time.monotonic()
+    fresh = None
     if now >= _managers_cache_until:
-        _managers_cache = _live("AssetLibraryManager")
+        fresh = _live("AssetLibraryManager")
+        _managers_cache = [m._path_name() for m in fresh]
         _managers_cache_until = now + MANAGERS_CACHE_SECONDS
-    return _managers_cache
+    out = []
+    for path in _managers_cache:
+        mgr = _find("AssetLibraryManager", path)
+        try:
+            if mgr is None or int(mgr.ObjectFlags) & RF_DEAD:
+                continue
+        except Exception:
+            continue
+        out.append(mgr)
+    if len(out) < len(_managers_cache):
+        if fresh is None:            # one went away (a load): scan again now rather than report none
+            _managers_cache_until = 0.0
+            return _managers()
+        # just scanned and still not found by its own path: use the scan itself, this call only
+        if not _managers_path_logged:
+            _managers_path_logged.append(True)
+            _log(f"an AssetLibraryManager is not found by its path ({_managers_cache}); using find_all")
+        return fresh
+    return out
 
 
 def sublibrary_registered(leaf: str) -> bool:
