@@ -1263,6 +1263,10 @@ def poll() -> None:
                      f"(doppelsetup status): {detail}")
                 _show_dialog("Doppelganger", f"{n} of Jack's files could not be built, including one he needs to play: "
                                              f"{blocking[0]}. Open the console and run doppelsetup status.")
+            elif all("/Compat/Localization/" in p and "/WillowGame." not in p for p, _ in st["errors"]):
+                # only the echo lines' subtitles (copies of TPS's localization): the lines still play
+                _log(f"the subtitles of Jack's Inspire lines could not be copied from your Pre-Sequel files; the lines "
+                     f"play without them (doppelsetup status): {detail}")
             elif all(p.endswith("/Doppelganger_HUD.upk") for p, _ in st["errors"]):
                 # only Sponsored By's large HUD slot: it comes from TPS's base Startup.upk, which can
                 # differ between store builds; the boosts keep BL2's small tray icons instead

@@ -219,9 +219,11 @@ CLONE_GROUP_DISABLE_TAGS = ("VOBD_GEN_React_Death",)
 # notifies; since package v8 it points at GD_PlayerShared.Anims.WeaponAnim_Melee
 # like TPS's own Jack hold does (upk_set_objref.py), so nothing to do here.
 # Anim_DigiJack_Derez's own behaviour graph posts UnSummon_01 when the special
-# move plays (as in TPS); posting it here as well made the skill end sound
-# doubled and loud, so the graph is left to do it.
-DEREZ_SOUND = ""
+# move plays (as in TPS), and posting it here as well once made the end sound
+# doubled. But the special move is never played now (the PlayLoopAnim crash, see
+# _begin_derez), so nothing posted it and a recall was silent where TPS's clones
+# make their de-summon noise (players, 2026-09-29): it is posted here, per clone.
+DEREZ_SOUND = JACK_FX + ".DigiJack.Ak_Play_Dlc_Quince_FX_Jack_Digi_UnSummon_01"
 DEREZ_SOUND_EVENT = JACK_FX + ".DigiJack.Ak_Play_Dlc_Quince_FX_Jack_Digi_UnSummon_01"
 SKILL_START_SOUND = JACK_FX + ".Skills.Ak_Play_Dlc_Quince_FX_Jack_ActionSkill_Foley"
 SKILL_END_SOUND = JACK_FX + ".Skills.Ak_Play_Dlc_Quince_FX_Jack_ActionSkill_End_UI"
@@ -1644,12 +1646,15 @@ def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction)
         unrealsdk.logging.error("[Doppelganger] skills.on_skill_end failed: " + traceback.format_exc())
     _clear_clone_masters("skill ended")     # PRE hook: before the engine's own end handling sees pet pawns
     _restore_shared_data()
-    if SKILL_END_SOUND and _pc is not None:
+    global _end_sound_played
+    if SKILL_END_SOUND and _pc is not None and not _end_sound_played:
         try:
             if _pc.Pawn is not None:
                 _play_sound(_pc.Pawn, SKILL_END_SOUND, "skill end", not_replicated=True)
         except Exception:
             pass
+    _end_sound_played = False
+    _credit_end_gap()
     # Play the clip's end flourish; the HUD-off notify follows from the tick
     # once it has had BAR_END_FLOURISH_SECONDS (immediately if no clip).
     if not _bar_ended_early:
@@ -2083,6 +2088,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     global _last_tick_time, _heartbeat_accum, _active, _pc, _action_skill, _live_pc
     global _cached_mesh_component, _cached_max_health, _cached_pool_manager, _cached_ai_class, _cached_actor_class
     global _cached_collision_values, _cached_archetype, _cached_badass_archetype, _cached_balance_fields, _early_end_refund
+    global _end_began_at
     global _saved_aiclass_values, _saved_display_name, _deathtrap_sounds_done, _deathtrap_ai_retargeted
     global _dialog_bound, _summon_wiring_checked, _clone_body_death_silenced
     global _dumped_reference_turret, _dumped_health_pool
@@ -2141,7 +2147,11 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # Jack's voice from the first line, not the first cast (cheap: returns at once when bound / throttled).
     _ts = _tick_lap("deferred end", _ts)
     if in_play:
+        _refresh_clone_addrs()  # which pawns' attack loops are tracked (cheap: one lookup per clone)
+        _retire_tick()          # a recall ends the skill as soon as no clone has an attack callback queued
         _finish_deferred_end()  # runs even when nothing was queued, so the deferred deactivation cannot get stuck
+        _retire_watch_tick()
+        _forget_retired()
         _apply_cooldown_refund_tick(obj)
     _ts = _tick_lap("reap", _ts)
     _reap_zombies()
@@ -2170,6 +2180,11 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
             _duration_expired = False
             _skill_duration = None
             _early_end_refund = 0.0
+            _end_began_at = None
+            _retiring_addrs.clear()         # addresses are reused after a map change: never starve a stranger's attack
+            _retire_paths.clear()
+            _loop_pending.clear()
+            _clone_addrs.clear()
             _cached_mesh_component = None
             _cached_max_health = None
             _cached_pool_manager = None
@@ -2221,6 +2236,14 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
             )
 
     if not _active or _pc is None:
+        # A recall now ends the skill while the clones are still digistructing out, and everything below is the
+        # active skill's; the fade froze at its first value and the clones stood unfaded until removed (user,
+        # 2026-09-29). Their fade runs on real time from its own list, so it keeps going here.
+        if _ending_derez and in_play:
+            try:
+                _drive_derez(0.0)
+            except Exception:
+                unrealsdk.logging.error("[Doppelganger] de-rez after the skill ended: " + traceback.format_exc().splitlines()[-1])
         return
     # hitch hunting: any frame over 150 ms while the skill is active, with what the mod did last
     try:
@@ -3273,6 +3296,56 @@ def _begin_death(entry: dict, pawn: UObject, now: float) -> None:
         _play_death_burst(pawn)
 
 
+# --- for other mods (Extra Skill Trees' Divide and Conquer: Lateral Transfer) ------------------------------
+def live_clone_paths() -> list:
+    """Paths of the Digi-Jacks that are up (not de-rezzing after a death)."""
+    return [e["path"] for e in _clones if e.get("derez_until") is None]
+
+
+def kill_clone(path: str, label: str = "") -> dict | None:
+    """Kill one of our Digi-Jacks through its death path, as if it had died: burst, dissolve and on_clone_died
+    (Leadership, Optimism, Collaborate, ...). Returns its entry, or None when it is not ours or already going.
+    The upkeep loop replaces it once the body is gone, unless another clone was registered first
+    (spawn_clone_at)."""
+    for entry in _clones:
+        if entry["path"] != path:
+            continue
+        if entry.get("derez_until") is not None:
+            return None
+        pawn = _resolve_pawn(path)
+        if pawn is None:
+            return None
+        diag.info(f"[Doppelganger] clone killed by {label or 'another mod'} (side={entry['side']}): {pawn}")
+        _begin_death(entry, pawn, _game_now())
+        return entry
+    return None
+
+
+def spawn_clone_at(location, side: float, label: str = "") -> UObject | None:
+    """A Digi-Jack at a given spot (Lateral Transfer puts one where Jack stood), spawned and registered the way the
+    upkeep loop spawns a replacement, so the loop does not top up past MAX_CLONES. None while the skill is not
+    running."""
+    global _spawn_serial
+    skill = _action_skill
+    if not _active or skill is None or _duration_expired:
+        return None
+    _spawn_serial += 1
+    try:
+        badass = skills.badass_roll(first=(_spawn_serial == 1))
+    except Exception:
+        badass = False
+    new_pawn = _spawn_clone(skill.DeathTrap, side, badass, at=location)
+    path = _pawn_path(new_pawn) if new_pawn is not None else None
+    if path is None:
+        return None
+    _clones.append({"path": path, "side": side, "spawned": _game_now(), "cfx": _pending_cfx.pop(path, False), "badass": badass,
+                    "health_mult": skills.clone_health_multiplier(badass),
+                    "spawn_health_fraction": skills.optimism_spawn_health_fraction()})
+    diag.info(f"[Doppelganger] clone spawned for {label or 'another mod'} at ({location[0]:.0f}, {location[1]:.0f}, "
+              f"{location[2]:.0f}): {new_pawn}")
+    return new_pawn
+
+
 def _freeze_ai(pawn: UObject, label: str) -> None:
     """
     Deliberately a no-op. Every attempt to stop a retiring clone's AI at skill
@@ -3420,6 +3493,8 @@ def _drive_derez(now: float) -> None:
         pawn = _resolve_pawn(entry["path"])
         if pawn is None:
             continue
+        if entry in _ending_derez:
+            _revalidate_fade_materials(entry, pawn, real)
         if ramp == DEREZ_RAMP_SECONDS and not entry.get("cfx"):
             _ensure_burst_material()
             _drive_fx_schedule(entry, pawn, clock - start, DESUMMON_PARTICLES, "desummon_fx", "de-summon")
@@ -3434,6 +3509,39 @@ def _drive_derez(now: float) -> None:
         if ramp == DEATH_DISSOLVE_SECONDS and frac >= 1.0 and not entry.get("hidden"):
             entry["hidden"] = True
             _hide_pawn_now(pawn)
+
+
+# A retiring clone whose skill has already ended (the recall ends it at once now) can have its body material replaced
+# while it fades: the engine re-dresses a pawn whose owner changed, and the fade kept writing to the cached instance no
+# longer on screen, so the clone stood there unfaded until it was removed (user, 2026-09-29). Every 0.2 s the cached
+# body instance is checked against the one the mesh shows, and re-bound if it is not.
+_fade_rebind_logged = 0
+
+
+def _revalidate_fade_materials(entry: dict, pawn: UObject, now: float) -> None:
+    global _fade_rebind_logged
+    if now - entry.get("mats_checked", 0.0) < 0.2:
+        return
+    entry["mats_checked"] = now
+    cached = entry.get("mats_all") or []
+    try:
+        on_screen = pawn.Mesh.GetMaterial(0) if pawn.Mesh is not None else None
+    except Exception:
+        return
+    if not cached or on_screen is None:
+        return
+    try:
+        same = cached[0]._path_name() == on_screen._path_name()
+    except Exception:
+        same = False
+    if same:
+        return
+    entry.pop("mats_all", None)
+    entry.pop("mats_lasers", None)
+    if _fade_rebind_logged < 4:
+        _fade_rebind_logged += 1
+        unrealsdk.logging.info(f"[Doppelganger] de-rez: {pawn.Name}'s body material was replaced mid-fade "
+                               f"({on_screen.Name}); the fade follows the new one")
 
 
 def _has_target(pawn: UObject) -> bool:
@@ -4319,17 +4427,17 @@ def _dump_physics_state(pawn: UObject, label: str) -> None:
 _last_spawn_wall: float | None = None
 
 
-def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0, badass: bool = False) -> UObject | None:
+def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0, badass: bool = False, at=None) -> UObject | None:
     global _last_spawn_wall
     t0 = time.perf_counter()
     try:
-        return _spawn_clone_inner(reference_pawn, side, badass)
+        return _spawn_clone_inner(reference_pawn, side, badass, at)
     finally:
         _last_spawn_wall = _game_now()
         _lap(f"spawn clone side={side} badass={badass}", t0)
 
 
-def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badass: bool = False) -> UObject | None:
+def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badass: bool = False, at=None) -> UObject | None:
     """
     Custom spawn path for our own second Digi-Jack; DeathtrapActionSkill
     has no native repeatable spawn function to piggyback on (see module
@@ -4445,7 +4553,10 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # SDK, but FastTrace() does (False = blocked), FindSpot() genuinely nudges
     # a point out of geometry, and Move()/SetLocation() on an already-spawned
     # clone are refused outright; so the spot has to be right BEFORE Spawn().
-    candidate_loc, swept = _place_clone(player, candidate_loc, collision_extent(archetype), lateral_loc if TWO_LEG_SWEEP else None)
+    if at is not None:      # a given spot (spawn_clone_at): where the player just stood, so already clear
+        candidate_loc, swept = unrealsdk.make_struct("Vector", X=float(at[0]), Y=float(at[1]), Z=float(at[2])), True
+    else:
+        candidate_loc, swept = _place_clone(player, candidate_loc, collision_extent(archetype), lateral_loc if TWO_LEG_SWEEP else None)
 
     # Actor.FindSpot(Extent, out Location) is a standard, non-opaque UE3
     # engine function (confirmed present in BL2's own WillowGame.upk, not
@@ -7139,6 +7250,7 @@ def _drive_duration() -> None:
             f"{f_.get('now', 0):.1f}; de-rezzing the clones, the skill deactivates once they are gone")
         _bar_ended_early = True
         _bar_finish(_action_skill)          # the HUD sees the skill end now; the de-rez runs underneath
+        _begin_end(_pc)
         _queue_cleanup_all("skill ending")
         _end_deadline = time.monotonic() + DEREZ_SECONDS + 2.0
 
@@ -7255,6 +7367,245 @@ _end_deadline: float | None = None      # set at duration expiry: deactivate onc
 # duration comes off the cooldown. Applied here as a lump sum when the cooldown starts.
 END_EARLY_REFUND_FRACTION = 0.82
 _early_end_refund = 0.0
+# TPS deactivates the skill the moment it ends (a recall or the bar running out): the end sound plays, the clones
+# de-summon on their own and the cooldown is already running. Ours has to stay active until the clones are gone
+# (deactivating with a clone mid attack loop is the PlayLoopAnim crash), and BL2 starts the cooldown only at the
+# deactivation, so it sat still for the ~2-4 s the de-rez takes (players, 2026-09-29). So the end sound plays when the
+# end begins, and the time between that and the deactivation is added to the cooldown refund: the cooldown ends when
+# it would have had it started at the recall.
+_end_began_at: float | None = None
+_end_sound_played = False
+
+
+def _begin_end(pc) -> None:
+    """The skill's end has begun (recall or empty bar): the moment TPS would have deactivated it."""
+    global _end_began_at, _end_sound_played
+    _end_began_at = _game_now()
+    _start_retire()
+    if SKILL_END_SOUND and not _end_sound_played:
+        try:
+            if pc is not None and pc.Pawn is not None:
+                _play_sound(pc.Pawn, SKILL_END_SOUND, "skill end", not_replicated=True)
+                _end_sound_played = True
+        except Exception:
+            pass
+
+
+# --- Ending the skill at the recall itself --------------------------------------------------------------------------
+# The crash that forced the deferral is narrow: BL2's Action_AttackLoop defines PlayLoopAnim only inside its Attack
+# state (TPS added a class-level one), and every attack animation is played with a callback NAME the engine calls when
+# the animation finishes (PlayAnim(Anim, CallbackName)). Pull the action out of Attack while such a callback is queued
+# (the engine's skill-end handling of a pet does, and so does clearing PlayerMaster) and the call finds no function:
+# "Failed to find function PlayLoopAnim". So when the end begins, every retiring clone's attack loop is starved: its
+# PlayAnim is skipped (reported as played, so the action just waits) and the callback already queued is let fire. Once
+# no retiring clone has a callback queued, their PlayerMaster goes and the skill is ended there and then: the cooldown
+# starts while the clones are still digistructing out, as in TPS (players, 2026-09-29). If that is not seen within
+# RETIRE_SAFE_TIMEOUT (a hook that never fired, a callback that never came), the old path ends it once they are gone.
+RETIRE_SAFE_TIMEOUT = 1.5
+RECALL_FAST_END = True                    # `doppelskill recallfast on|off`: off = the old end, once the clones are gone
+_loop_pending: dict[int, str] = {}        # clone pawn address -> the callback its attack loop is waiting on
+_clone_addrs: set[int] = set()            # live clone addresses (refreshed from _clones every tick)
+_retiring_addrs: set[int] = set()
+_retire_paths: list[str] = []
+_retire_started: float | None = None
+_fast_end_logged = 0
+
+
+def _addr(obj) -> int | None:
+    try:
+        return obj._get_address() if obj is not None else None
+    except Exception:
+        return None
+
+
+def _action_pawn_addr(action) -> int | None:
+    try:
+        return _addr(action.MyGearboxPawn)
+    except Exception:
+        return None
+
+
+@hook("WillowGame.Action_AttackLoop:PlayAnim", Type.PRE, hook_identifier="doppel_loop_playanim")
+def _on_loop_play_anim(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    if not _clone_addrs and not _retiring_addrs:
+        return None
+    a = _action_pawn_addr(obj)
+    if a is None:
+        return None
+    if a in _retiring_addrs:
+        _loop_pending.pop(a, None)
+        return Block, True              # no animation, no callback: the action waits, harmlessly, to be torn down
+    if a in _clone_addrs:
+        try:
+            _loop_pending[a] = str(args.CallbackName)
+        except Exception:
+            _loop_pending[a] = "?"
+    return None
+
+
+def _loop_callback_fired(obj: UObject) -> None:
+    if not _loop_pending:
+        return
+    a = _action_pawn_addr(obj)
+    if a is not None:
+        _loop_pending.pop(a, None)
+
+
+@hook("WillowGame.Action_AttackLoop:Attack.PlayLoopAnim", Type.PRE, hook_identifier="doppel_loop_cb_loop")
+def _on_loop_cb_loop(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    _loop_callback_fired(obj)
+
+
+@hook("WillowGame.Action_AttackLoop:Attack.AnimFinished", Type.PRE, hook_identifier="doppel_loop_cb_finished")
+def _on_loop_cb_finished(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    _loop_callback_fired(obj)
+
+
+@hook("WillowGame.Action_AttackLoop:Attack.PlayStopAnim", Type.PRE, hook_identifier="doppel_loop_cb_stop")
+def _on_loop_cb_stop(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    _loop_callback_fired(obj)
+
+
+def _refresh_clone_addrs() -> None:
+    live = set()
+    for entry in _clones:
+        a = _addr(_resolve_pawn(entry["path"]))
+        if a is not None:
+            live.add(a)
+    _clone_addrs.clear()
+    _clone_addrs.update(live)
+    for a in list(_loop_pending):
+        if a not in live and a not in _retiring_addrs:
+            _loop_pending.pop(a, None)
+
+
+def _start_retire() -> None:
+    """The end begins: every clone about to be queued for de-rez is starved of new attack animations."""
+    global _retire_started
+    _retiring_addrs.clear()
+    _retire_paths.clear()
+    if not RECALL_FAST_END:
+        return
+    for entry in _clones:
+        pawn = _resolve_pawn(entry["path"])
+        a = _addr(pawn)
+        if a is not None:
+            _retiring_addrs.add(a)
+            _retire_paths.append(entry["path"])
+    _retire_started = time.monotonic()
+
+
+def _retire_tick() -> None:
+    """End the skill as soon as no retiring clone has an attack callback queued."""
+    global _retire_started, _end_deadline, _fast_end_logged
+    if _retire_started is None:
+        return
+    if not _active:
+        _retire_started = None
+        return
+    waiting = []
+    alive = []
+    for path in _retire_paths:
+        pawn = _resolve_pawn(path)
+        a = _addr(pawn)
+        if a is None:
+            continue
+        alive.append((path, pawn))
+        if a in _loop_pending:
+            waiting.append(_loop_pending[a])
+    elapsed = time.monotonic() - _retire_started
+    if waiting:
+        if elapsed > RETIRE_SAFE_TIMEOUT:
+            _retire_started = None
+            if _fast_end_logged < 6:
+                _fast_end_logged += 1
+                unrealsdk.logging.info(f"[Doppelganger] recall: {len(waiting)} clone(s) still had an attack callback queued "
+                                       f"({', '.join(waiting)}) after {RETIRE_SAFE_TIMEOUT:.1f}s; the skill ends once they are gone")
+        return
+    _retire_started = None
+    for path, pawn in alive:
+        try:
+            pawn.PlayerMaster = None        # no callback queued: safe now, and the engine's pet teardown leaves them be
+        except Exception:
+            unrealsdk.logging.error("[Doppelganger] recall: clearing PlayerMaster failed: " + traceback.format_exc().splitlines()[-1])
+    # The clones are the action skill's (and the controller's) JackClone instance data, and the skill's end tears
+    # down what its instance data points at: on the first recall that ended the skill at once the clones vanished
+    # instead of fading (user, 2026-09-29). Nothing addresses them by that name once they are retiring.
+    for holder in (_action_skill, _pc):
+        if holder is None:
+            continue
+        for name in ("JackClone", "JackClone2", "JackClone3", "JackClone4"):
+            try:
+                holder.RemoveInstanceData(name)
+            except Exception:
+                pass
+    if _fast_end_logged < 6:
+        _fast_end_logged += 1
+        unrealsdk.logging.info(f"[Doppelganger] recall: no attack callback queued on {len(alive)} retiring clone(s) after "
+                               f"{elapsed:.2f}s; ending the skill now, the clones keep digistructing out")
+    global _retire_watch_until, _retire_watch_next
+    if _retire_watches < 2:
+        _retire_watch_until = time.monotonic() + 2.0
+        _retire_watch_next = 0.0
+    _end_deadline = None
+    _end_action_skill()
+
+
+# The first two early ends log what their clones do for two seconds (still there? hidden? health?), so whatever
+# takes them away before the fade finishes shows up in an ordinary log.
+_retire_watch_until = 0.0
+_retire_watch_next = 0.0
+_retire_watches = 0
+
+
+def _retire_watch_tick() -> None:
+    global _retire_watch_next, _retire_watch_until, _retire_watches
+    if not _retire_watch_until:
+        return
+    now = time.monotonic()
+    if now > _retire_watch_until:
+        _retire_watch_until = 0.0
+        _retire_watches += 1
+        return
+    if now < _retire_watch_next:
+        return
+    _retire_watch_next = now + 0.25
+    states = []
+    for path in _retire_paths:
+        pawn = _resolve_pawn(path)
+        if pawn is None:
+            states.append(f"{path.split('.')[-1]}: gone")
+            continue
+        try:
+            mat_note = "-"
+            try:
+                m = pawn.Mesh.GetMaterial(0) if pawn.Mesh is not None else None
+                if m is not None:
+                    r = m.GetScalarParameterValue(ParameterName="p_DigiStructEnable", OutValue=0.0)
+                    val = r[1] if isinstance(r, tuple) and len(r) > 1 else r
+                    mat_note = f"{m.Name} DigiStructEnable {float(val):.2f}"
+            except Exception:
+                mat_note = "unreadable"
+            states.append(f"{pawn.Name}: hidden {bool(pawn.bHidden)}, health {float(pawn.GetHealth()):.0f}, body {mat_note}")
+        except Exception:
+            states.append(f"{path.split('.')[-1]}: unreadable")
+    unrealsdk.logging.info(f"[Doppelganger] recall watch +{2.0 - (_retire_watch_until - now):.2f}s: " + "; ".join(states))
+
+
+def _credit_end_gap() -> None:
+    """At the real deactivation: the seconds since the end began come off the cooldown too."""
+    global _end_began_at, _early_end_refund, _refund_rate_value, _refund_last_time
+    if _end_began_at is None:
+        return
+    gap = max(0.0, _game_now() - _end_began_at)
+    _end_began_at = None
+    if gap <= 0.0:
+        return
+    _early_end_refund += gap
+    _refund_rate_value = _early_end_refund / END_EARLY_REFUND_SECONDS
+    _refund_last_time = None
+    diag.info(f"[Doppelganger] cooldown: {gap:.1f}s between the end and the deactivation credited back "
+              f"({_early_end_refund:.1f}s to refund in all)")
 
 
 def remaining_duration() -> float:
@@ -7294,6 +7645,7 @@ def end_action_skill_early(reason: str) -> bool:
         _bar_finish(_action_skill)
     except Exception:
         unrealsdk.logging.error("[Doppelganger] early end: bar finish failed: " + traceback.format_exc())
+    _begin_end(_pc)
     _queue_cleanup_all("skill ended early")
     _end_deadline = time.monotonic() + DEREZ_SECONDS + 2.0
     return True
@@ -7367,6 +7719,16 @@ _refund_rate_value = 0.0
 
 def _early_end_refund_rate() -> float:
     return _refund_rate_value
+
+
+def _forget_retired() -> None:
+    """Once the queue is empty the retiring clones are gone: nothing left to starve."""
+    if _retiring_addrs and not _pending_cleanup and not _retire_watch_until:
+        _retiring_addrs.clear()
+        _retire_paths.clear()
+        for a in list(_loop_pending):
+            if a not in _clone_addrs:
+                _loop_pending.pop(a, None)
 
 
 def _finish_deferred_end() -> None:
@@ -7703,6 +8065,13 @@ def _tick_lifecycle() -> None:
                                                            f"health (gear on the clone); set to {health:.0f}")
                     except Exception:
                         unrealsdk.logging.error("[Doppelganger] clone spawn health failed: " + traceback.format_exc().splitlines()[-1])
+                # Bolster's damage grows with the time alive, a few times a second (the skill's effects update 4x/s)
+                if now >= entry.get("next_bolster", 0.0):
+                    entry["next_bolster"] = now + 0.25
+                    try:
+                        skills.bolster_damage_tick(pawn, now - entry.get("spawned", now))
+                    except Exception:  # noqa: BLE001
+                        pass
                 due = entry.setdefault("next_decay", entry.get("spawned", now) + DECAY_START_SECONDS)
                 ticks = 0
                 while now >= due and ticks < 10:

@@ -1207,6 +1207,8 @@ def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
     _pt = diag.section("characterslot.tick rooting probe", _pt)
     classmods.tick()
     diag.section("characterslot.tick classmods check", _pt)
+    if _new_picks:
+        _new_picks_tick(pawn)
 
     if pawn.Name in _swapped_pawn_names:      # the common frame: swapped already, nothing to look up
         _anim_recache_tick(pawn)
@@ -1286,7 +1288,35 @@ def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
     # the swap has just thrown away the AnimTree the weapons' cached slots pointed into
     _anim_recache[pawn.Name] = 120            # ~2 s of frames: the backpack fills over several
     _anim_recache_tick(pawn)
+    _strip_gaige_melee_mesh(pawn)
     diag.info("[Doppelganger] applied real Doppelganger mesh to spawned pawn.")
+
+
+# Jack's body classes began as Gaige's and kept her melee weapon mesh (Tulip_Melee.MecromancerHammer): Merger's
+# special move shows the melee mesh, so her hammer sat in Jack's left hand (user, 2026-09-29). TPS's Jack (and his
+# Digi-Jacks) have no melee mesh at all, only the 'Weapon' socket. The body classes lose it, and so does the live
+# pawn, whose components were filled from the body class when it spawned.
+JACK_BODY_CLASSES = ("GD_Doppelganger_Streaming.BodyClass_Mechromancer", "GD_Doppelganger_Streaming.BodyClass_DigiJack")
+
+
+def _strip_gaige_melee_mesh(pawn: UObject | None = None) -> None:
+    for path in JACK_BODY_CLASSES:
+        body = _safe_find_object("BodyClassDefinition", path)
+        try:
+            if body is not None and body.MeleeWeaponMesh is not None:
+                body.MeleeWeaponMesh = None
+        except Exception:  # noqa: BLE001
+            pass
+    if pawn is None:
+        return
+    for attr in ("MeleeWeaponMesh", "AttachedMeleeWeaponMesh"):
+        try:
+            comp = getattr(pawn, attr)
+            if comp is not None and comp.StaticMesh is not None and "Hammer" in comp.StaticMesh.Name:
+                comp.SetStaticMesh(NewMesh=None)
+                comp.SetHidden(True)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ApplyPlayerCustomizationData(NewSaveGame) is the load half of the cosmetics: it reads a loaded
@@ -1379,6 +1409,130 @@ def _block_customization_for_doppelganger(
     if blocked:
         return Block, None
     return None
+
+
+# --- A new Jack wears the head and skin picked on the new-character screen ------------------------------------------
+# The screen's ConfirmCharacter(PlayerIndex) requests EquippedHeadCustomization[PlayerIndex] and
+# EquippedSkinCustomization[PlayerIndex] through the menu's replication info, publishes the cached save and starts the
+# game. For Jack the game-start ApplyPlayerCustomizationData is then handed the PREVIOUS Jack's save (seen 2026-09-29:
+# SaveGameId 65532, 27093 s played), and that save's head is what the new character came in wearing; the skin mostly
+# survived (user, 2026-09-29, twice). So the picks are read off the screen at confirm, by path (never held as objects
+# across the map change), and once the new Jack is in play they are requested through his replication info, and again
+# whenever RemoteCustomizations does not list them, for NEW_PICKS_WATCH seconds: a single request made during the load
+# was overridden by the rest of it. Choosing an existing character from the load list drops the picks.
+# An earlier version of this (removed the same day) never ran: its hooks were not in ALL_HOOKS, and it read the
+# Equipped* fixed arrays as single objects (they are per-player tuples).
+NEW_PICKS_SECONDS = 300.0       # a confirm older than this did not start the game being entered
+NEW_PICKS_FIRST = 3.0           # first request, seconds after the new Jack is first seen in play
+NEW_PICKS_RETRY = 2.0
+NEW_PICKS_WATCH = 40.0          # seconds after the first sighting to keep them on
+NEW_PICKS_MAX_ROUNDS = 12
+_new_picks: dict[str, str] = {}             # "Head" / "Skin" -> CustomizationDefinition path
+_new_picks_at = 0.0
+_new_picks_state: dict = {}
+
+
+def _jack_definition(c) -> str | None:
+    """The path of one of Jack's own customization definitions, else None."""
+    try:
+        if c is None:
+            return None
+        from . import customs
+        path = c._path_name()
+        if path in set(customs._made.values()) or path.startswith(customs.DEFAULTS_PACKAGE + "."):
+            return path
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def forget_new_picks(why: str = "") -> None:
+    global _new_picks_at
+    if _new_picks and why:
+        unrealsdk.logging.info(f"[Doppelganger] customs: new-character picks dropped ({why})")
+    _new_picks.clear()
+    _new_picks_state.clear()
+    _new_picks_at = 0.0
+
+
+@hook("WillowGame.CharacterSelectionReduxGFxMovie:ConfirmCharacter", Type.PRE, hook_identifier="doppel_confirm_character")
+def _on_confirm_character(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    diag.hcrumb("characterslot._on_confirm_character")
+    global _new_picks_at
+    forget_new_picks()
+    try:
+        index = int(args.PlayerIndex)
+    except Exception:  # noqa: BLE001
+        index = 0
+    got = {}
+    for kind, attr in (("Head", "EquippedHeadCustomization"), ("Skin", "EquippedSkinCustomization")):
+        try:
+            slots = getattr(obj, attr)
+            c = slots[index] if 0 <= index < len(slots) else None
+        except Exception:  # noqa: BLE001
+            c = None
+        path = _jack_definition(c)
+        if path:
+            got[kind] = path
+    if not got:
+        return                                  # another class confirmed (or nothing picked)
+    _new_picks.update(got)
+    _new_picks_at = time.monotonic()
+    unrealsdk.logging.info("[Doppelganger] customs: new Jack confirmed wearing "
+                           + ", ".join(p.split(".")[-1] for p in got.values()))
+
+
+def _new_picks_tick(pawn: UObject) -> None:
+    """From mesh_tick while Jack is in play: put the new character's picks on him and keep them there."""
+    if not _new_picks:
+        return
+    now = time.monotonic()
+    st = _new_picks_state
+    if not st:
+        if now - _new_picks_at > NEW_PICKS_SECONDS:
+            forget_new_picks(f"the confirm was over {NEW_PICKS_SECONDS:.0f} s before Jack came into play")
+            return
+        st.update(started=now, due=now + NEW_PICKS_FIRST, rounds=0, requested=0, worn_logged=False)
+        return
+    if now < st["due"]:
+        return
+    st["due"] = now + NEW_PICKS_RETRY
+    try:
+        pri = pawn.PlayerReplicationInfo
+        if pri is None:
+            return
+        worn = []
+        try:
+            worn = [c._path_name() for c in pri.RemoteCustomizations if c is not None]
+        except Exception:  # noqa: BLE001
+            pass
+        missing = [path for path in _new_picks.values() if path not in worn]
+        leaf = lambda paths: ", ".join(x.split(".")[-1] for x in paths) or "nothing"   # noqa: E731
+        if now - st["started"] > NEW_PICKS_WATCH or st["rounds"] >= NEW_PICKS_MAX_ROUNDS:
+            if missing:
+                unrealsdk.logging.info(f"[Doppelganger] customs: the new Jack still lacks {leaf(missing)} after "
+                                       f"{st['requested']} request(s); he wears {leaf(worn)}")
+            forget_new_picks()
+            return
+        if not missing:
+            if not st["worn_logged"]:
+                st["worn_logged"] = True
+                unrealsdk.logging.info(f"[Doppelganger] customs: the new Jack wears the screen's picks "
+                                       f"({leaf(_new_picks.values())}) after {st['requested']} request(s)")
+            return                              # watched to the end of the window: the load can still swap them
+        st["rounds"] += 1
+        st["worn_logged"] = False
+        for path in missing:
+            d = _safe_find_object("CustomizationDefinition", path)
+            if d is not None:
+                pri.InitiateCustomizationRequest(NewCustomization=d)
+                st["requested"] += 1
+        if st["rounds"] <= 4:
+            unrealsdk.logging.info(f"[Doppelganger] customs: new Jack wore {leaf(worn)}; requested {leaf(missing)} "
+                                   f"({now - st['started']:.1f} s in)")
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.error("[Doppelganger] customs: new-character picks: " + traceback.format_exc().splitlines()[-1])
+        forget_new_picks()
 
 
 @hook("WillowGame.WillowPlayerReplicationInfo:InitiateCustomizationRequest", Type.PRE)
@@ -1512,6 +1666,7 @@ def _clear_unloaded_dlc_flag(
     func: BoundFunction,
 ) -> None:
     diag.hcrumb("characterslot._clear_unloaded_dlc_flag")
+    forget_new_picks("an existing character was chosen")
     try:
         register_doppelganger_slot()
     except Exception as e:  # noqa: BLE001
@@ -2393,6 +2548,7 @@ ALL_HOOKS = (
     _force_default_save_game,
     _force_licensed_to_save_game,
     _block_customization_for_doppelganger,
+    _on_confirm_character,
     _log_customization_request,
     _log_clear_customizations,
     _clear_unloaded_dlc_flag,

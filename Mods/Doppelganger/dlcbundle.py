@@ -71,7 +71,31 @@ def content_files() -> list:
     for lang in langs:
         if all(os.path.isfile(os.path.join(audio, lang, f)) for f in pair):
             files += [f"Audio\\{lang}\\{f}" for f in pair]
-    return files
+    return files + localization_files()
+
+
+# Localization files the engine reads through the bundle: the echo lines' subtitles (Ake_Quince_VOBD, looked up
+# by the Wwise sound's name when the line plays) and the speaker name (GD_Quince_Dialog_Player / _DialogName).
+# The native scan lists everything in the folder, but the bundle we install in its place listed only the audio,
+# so the files were on disk and the game never read them (players: Inspire's lines have no subtitles, 2026-09-29).
+# Our WillowGame.int stays out: customs.py names the usage class at runtime.
+LOCALIZATION_PACKAGES = ("Ake_Quince_VOBD", "GD_Quince_Dialog_Player", "GD_Quince_DialogName")
+
+
+def localization_files() -> list:
+    out = []
+    loc = os.path.join(COMPAT_DIR, "Localization")
+    try:
+        langs = sorted(d for d in os.listdir(loc) if os.path.isdir(os.path.join(loc, d)))
+    except OSError:
+        return out
+    for lang in langs:
+        for f in sorted(os.listdir(os.path.join(loc, lang))):
+            if os.path.splitext(f)[0] in LOCALIZATION_PACKAGES:
+                out.append(f"Localization\\{lang}\\{f}")
+    return out
+
+
 CONTENT_DIR = os.path.join(COMPAT_DIR, "Content")
 TULIP_CONTENT_DIR = os.path.join(_GAME_ROOT, "DLC", "Tulip", "Compat", "Content")   # where the packages actually live (install_dlc.py)
 
@@ -151,6 +175,18 @@ def _fire_installed(where: str) -> None:
             unrealsdk.logging.error(f"{_LOG} deferred loader failed: " + traceback.format_exc())
     # Jack's banks sit in the pck files this install just mapped; the bank half of this module (an
     # on_installed callback above) binds them to his AkEvents via RequiredBank.
+    _subtitle_probe()
+
+
+def _subtitle_probe() -> None:
+    """One line saying whether the engine now finds an echo line's subtitle (Localize reads the same files)."""
+    try:
+        cdo = unrealsdk.find_class("Object").ClassDefaultObject
+        text = cdo.Localize("Dlc_Quince_VOBD_Doppelganger_GEN_Start_Inspiration_01", "Subtitles[0]", "Ake_Quince_VOBD")
+        unrealsdk.logging.info(f"{_LOG} subtitles: {len(localization_files())} localization file(s) in the bundle; "
+                               f"Localize(Start_Inspiration_01) -> {str(text)[:80]!r}")
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.info(f"{_LOG} subtitles: probe failed: " + traceback.format_exc().splitlines()[-1])
 
 
 def package_file(name: str) -> str | None:
@@ -803,6 +839,153 @@ def bank_status() -> None:
                 log(f"{_LOG} banks: GetDLCAudioPackageBasePath({audio!r}) -> {mgr.GetDLCAudioPackageBasePath(AudioPackageFile=audio, Path='')}")
             except Exception as e:  # noqa: BLE001
                 log(f"{_LOG} banks: GetDLCAudioPackageBasePath({audio!r}) raised {e!r}")
+
+
+# --- Gaige's own events, bound to her own banks --------------------------------------------------------------------
+# 2026-09-29, second half: binding afterwards was not enough. The engine makes a package's voice bank object only for
+# voice events that package's own linker creates, and ours kept every one of hers resident, so no bank existed to bind
+# to. The streaming package's three Gaige namespaces are now renamed (Ake_Tulip_Mechromancer -> Ake_TulipCopy_...,
+# Ake_Tulip_VOBD_PL_Mechromancer -> Ake_TulipCopy_..., GD_Tulip_Dialog_Player -> GD_TulipCopy_...): our copies keep
+# serving the Digi-Jacks by index, and hers load from her own package. This binder stays for the six BL2 events her
+# SFX bank shares with ours and for the renamed copies her animations' notifies may still point at.
+# Jack's streaming package began as Gaige's and still carries every one of her AkEvents under her own paths (68 voice
+# lines, 30 skill and Deathtrap sounds), plus her dialog group and tags. It loads at the menu, before her package, so
+# those copies are the ones in memory, and the engine sets RequiredBank only on the events of the package it loads as
+# a character: hers were never bound, her voice bank was never asked for, and Gaige said nothing whenever the mod was
+# on (vanilla: she talks; user, 2026-09-29). So once her character has loaded (the engine's Transient bank objects
+# exist), every event of her banks is pointed at them, read from Tulip's own pck files. Her voice always; her skill /
+# Deathtrap sounds only while no Jack is in the game, since his Digi-Jacks run Deathtrap's graphs and stay quiet only
+# because those events have no bank (see the note on build_jack_audio).
+GAIGE_BANK_BASE = "GD_Tulip_Mechro_Streaming_SF"
+TULIP_AUDIO_DIR = os.path.join(_GAME_ROOT, "DLC", "Tulip", "Compat", "Audio")
+GAIGE_BIND_SECONDS = 3.0
+_gaige_kinds: dict[int, str] | None = None
+_gaige_event_paths: list[str] | None = None
+_gaige_bound_to: dict[str, str] = {}          # kind -> the bank object path the events were last bound to
+_gaige_next = 0.0
+
+
+def gaige_event_kinds() -> dict[int, str]:
+    global _gaige_kinds
+    if _gaige_kinds is None:
+        kinds: dict[int, str] = {}
+        for lang_dir, suffix in (("", "SFX"), ("English(US)", "Voice")):
+            path = os.path.join(TULIP_AUDIO_DIR, lang_dir, "Audio_Banks_tulip.pck")
+            try:
+                with open(path, "rb") as f:
+                    bank = Bank(Pck(f.read()).bank(fnv1_32(f"{GAIGE_BANK_BASE}_{suffix}")))
+                for kind, oid, _ in bank.objects:
+                    if kind == 4:
+                        kinds[oid] = suffix
+            except Exception:  # noqa: BLE001
+                unrealsdk.logging.error(f"{_LOG} Gaige's banks: could not read {path}: " + traceback.format_exc().splitlines()[-1])
+        _gaige_kinds = kinds
+    return _gaige_kinds
+
+
+_gaige_voice_logged = False
+
+
+def _make_gaige_voice_bank(template: UObject):
+    """The engine made her SFX bank object but not her voice one (2026-09-29: bound 28 SFX events, no
+    Transient.GD_Tulip_Mechro_Streaming_SF_Voice to bind her 68 lines to): it makes a package's voice bank only for
+    voice events that package brings itself, and all of hers were already resident as Jack's copies. So it is made
+    here the way the engine makes its own: Transient.<file>_Voice, ShortId = FNV-1 of the name (her voice bank's id
+    in Tulip's language pck), the rest copied from her SFX bank object. Posting an event that requires it loads it."""
+    global _gaige_voice_logged
+    name = f"{GAIGE_BANK_BASE}_Voice"
+    try:
+        transient = unrealsdk.find_object("Package", "Transient")
+        bank = unrealsdk.construct_object("AkBank", transient, name, 0x4000)     # RF_RootSet: nothing else holds it
+        want_id = fnv1_32(name)
+        try:
+            if (int(bank.ShortId) & 0xFFFFFFFF) != want_id:
+                bank.ShortId = want_id
+        except Exception:  # noqa: BLE001
+            pass
+        for attr in ("AutoLoad", "NumAsyncLoaders", "GenerateDefinition"):
+            try:
+                setattr(bank, attr, getattr(template, attr))
+            except Exception:  # noqa: BLE001
+                pass
+        if not _gaige_voice_logged:
+            _gaige_voice_logged = True
+            unrealsdk.logging.info(
+                f"{_LOG} Gaige's voice bank object made: {bank._path_name()} ShortId={int(bank.ShortId) & 0xFFFFFFFF} "
+                f"(want {want_id}); her SFX bank ShortId={int(template.ShortId) & 0xFFFFFFFF} "
+                f"(FNV-1 {fnv1_32(GAIGE_BANK_BASE + '_SFX')}), AutoLoad={template.AutoLoad} NumAsyncLoaders={template.NumAsyncLoaders}")
+        return bank
+    except Exception:  # noqa: BLE001
+        if not _gaige_voice_logged:
+            _gaige_voice_logged = True
+            unrealsdk.logging.error(f"{_LOG} Gaige's voice bank object could not be made: " + traceback.format_exc().splitlines()[-1])
+        return None
+
+
+def gaige_bank_tick(pc: UObject) -> None:
+    """From the tick, for every character: bind Gaige's events once her bank objects exist, and again whenever the
+    engine remakes them (a level load)."""
+    global _gaige_next, _gaige_event_paths
+    now = time.monotonic()
+    if now < _gaige_next:
+        return
+    _gaige_next = now + GAIGE_BIND_SECONDS
+    try:
+        from . import digijack
+        jack_in_game = bool(digijack._jack_in_session(pc))
+    except Exception:  # noqa: BLE001
+        jack_in_game = True                   # unsure: leave the skill sounds alone
+    banks = {}
+    for suffix in ("Voice", "SFX"):
+        try:
+            banks[suffix] = unrealsdk.find_object("AkBank", f"Transient.{GAIGE_BANK_BASE}_{suffix}")
+        except Exception:  # noqa: BLE001
+            banks[suffix] = None
+    # (a script-made Transient.<file>_Voice AkBank never loaded: posting through it returned AkPlayingId 0,
+    # 2026-09-29; the real fix is that her voice events are her own package's again, see the rename note above)
+    if jack_in_game:
+        banks["SFX"] = None
+    want = {k: b._path_name() for k, b in banks.items() if b is not None}
+    if not want:
+        return
+    kinds = gaige_event_kinds()
+    if not kinds:
+        return
+    # the first pass walks every AkEvent (~50 ms); later ones re-check hers by path (~100 lookups every few
+    # seconds), which also catches bank objects the engine remade under the same name at a level load
+    if _gaige_event_paths is None:
+        events = unrealsdk.find_all("AkEvent")
+    else:
+        events = []
+        for path in _gaige_event_paths:
+            try:
+                events.append(unrealsdk.find_object("AkEvent", path))
+            except Exception:  # noqa: BLE001
+                pass
+    found, counts = [], {"Voice": 0, "SFX": 0, "kept": 0}
+    for ev in events:
+        try:
+            kind = kinds.get(int(ev.ShortId) & 0xFFFFFFFF)
+            if kind is None:
+                continue
+            found.append(ev._path_name())
+            bank = banks.get(kind)
+            if bank is None:
+                continue
+            cur = ev.RequiredBank
+            if cur is not None and cur._path_name() == bank._path_name():
+                counts["kept"] += 1
+                continue
+            ev.RequiredBank = bank
+            counts[kind] += 1
+        except Exception:  # noqa: BLE001
+            continue
+    if _gaige_event_paths is None:
+        _gaige_event_paths = found
+    _gaige_bound_to.update(want)
+    if counts["Voice"] or counts["SFX"]:
+        unrealsdk.logging.info(f"{_LOG} Gaige's events bound to her own banks: {counts} of {len(found)} "
+                               f"({', '.join(want.values())}{'; skill sounds left alone, a Jack is in the game' if jack_in_game else ''})")
 
 
 def _doppelbankfix_command(line: str, cmd_len: int) -> None:

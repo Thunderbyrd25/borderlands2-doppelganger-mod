@@ -96,6 +96,17 @@ OURS_VERBATIM = ("DLC/Tulip/Compat/Content/GuidCache_doppelganger.upk", "DLC/Dop
                  "DLC/Doppelganger/Compat/Config/WillowDlc.ini", "DLC/Doppelganger/Compat/Localization/INT/WillowGame.int")
 # shipped files that are a TPS file unchanged
 COPIES = {"DLC/Doppelganger/Compat/Textures/CharTextures_doppelganger.tfc": "tps:DLC/Quince/Compat/Textures/CharTextures_quince.tfc"}
+# The subtitles of Jack's echo lines (Inspire's "inspired" / "disappointed" lines are dialog echo events; TPS's
+# Ake_Quince_VOBD localization holds exactly those 40 lines' text), per language both games have. Borderlands 2
+# looks them up by the AkEvents' package name, which is still Ake_Quince_VOBD (players: no subtitles, 2026-09-29).
+SUBTITLE_LANGS = (("INT", "int"), ("DEU", "DEU"), ("ESN", "ESN"), ("FRA", "FRA"), ("ITA", "ITA"), ("JPN", "JPN"), ("KOR", "KOR"))
+# ... and the speaker's name those subtitles carry (WillowDialogNameTag.CallerName of DialogName_PL_Doppel, TPS's
+# GD_Quince_Dialog_Player localization; GD_Quince_DialogName's with it): the lines had no text in game even with the
+# subtitle file in place (user, 2026-09-29), and a nameless caller is the one piece of the subtitle still missing
+SUBTITLE_FILES = tuple(f"Localization/{lang}/{name}.{ext}" for lang, ext in SUBTITLE_LANGS
+                       for name in ("Ake_Quince_VOBD", "GD_Quince_Dialog_Player", "GD_Quince_DialogName"))
+for _rel in SUBTITLE_FILES:
+    COPIES[f"DLC/Doppelganger/Compat/{_rel}"] = f"tps:DLC/Quince/Compat/{_rel}"
 
 
 def targets():
@@ -109,7 +120,7 @@ def targets():
     for rel in ("Compat/contver.bin", "Compat/Config/WillowDlc.ini", "Compat/Localization/INT/WillowGame.int",
                 "Compat/Textures/CharTextures_doppelganger.tfc",
                 "Compat/Audio/Audio_Banks_doppelganger.pck", "Compat/Audio/Audio_Streaming_doppelganger.pck",
-                "Compat/Audio/English(US)/Audio_Banks_doppelganger.pck", "Compat/Audio/English(US)/Audio_Streaming_doppelganger.pck"):
+                "Compat/Audio/English(US)/Audio_Banks_doppelganger.pck", "Compat/Audio/English(US)/Audio_Streaming_doppelganger.pck")             + tuple(f"Compat/{r}" for r in SUBTITLE_FILES):
         out.append((f"DLC/Doppelganger/{rel}", os.path.join(GAME, "DLC", "Doppelganger", *rel.split("/"))))
     return out
 

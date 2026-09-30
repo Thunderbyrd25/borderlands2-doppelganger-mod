@@ -21,6 +21,10 @@ sys.path.insert(0, HERE)
 from build_release import GAME, RUNTIME  # noqa: E402
 
 LIVE_MOD = os.path.join(GAME, "sdk_mods", "Doppelganger")
+# the mod profile tool (Documents/bl2-mod-profiles) parks a mod a profile turns off as sdk_mods/.Doppelganger,
+# which the SDK skips: deploy into the parked folder then, so it stays whole (a partial live folder would load)
+if not os.path.isdir(LIVE_MOD) and os.path.isdir(os.path.join(GAME, "sdk_mods", ".Doppelganger")):
+    LIVE_MOD = os.path.join(GAME, "sdk_mods", ".Doppelganger")
 
 
 def sha1(path):

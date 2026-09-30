@@ -34,7 +34,7 @@ from . import progression  # noqa: F401  TPS or BL2 skill progression rules (thr
 from . import hudslot  # noqa: F401  Sponsored By's large HUD slot (doppelhud, step 1: tray injection test)
 
 __author__ = "Isaac"
-__version__ = "0.9.8.2"
+__version__ = "0.9.9"
 
 HOOKS = (
     digijack._on_started,
@@ -49,6 +49,10 @@ HOOKS = (
     digijack._on_return_to_title,
     digijack._on_pre_client_travel,
     digijack._on_pre_commit_map_change,
+    digijack._on_loop_play_anim,        # recall: the attack-loop callbacks that decide when the skill can end safely
+    digijack._on_loop_cb_loop,
+    digijack._on_loop_cb_finished,
+    digijack._on_loop_cb_stop,
     *playertick.ALL_HOOKS,
     *skills.ALL_HOOKS,
     *characterslot.ALL_HOOKS,

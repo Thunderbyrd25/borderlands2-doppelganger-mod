@@ -395,11 +395,26 @@ def preload_default_packages() -> str:
     (user, 2026-09-22). Loading them ourselves makes the objects resident, so the engine's by-name
     load is never reached."""
     import os
+    from . import characterslot
     done = []
+    deferred = []
     for name in DEFAULT_CD_PACKAGES:
         leaf = name[:-3]
         if _find("CustomizationData_Head", f"{leaf}.Default") is not None or _find("CustomizationData_Skin", f"{leaf}.Default") is not None:
             continue                          # already resident
+        # At import nothing in Tulip's folder loads by name yet (Gaige's own packages failed the same way,
+        # 2026-09-29), and loaded by path this skin package's copies of Gaige's body textures took her paths
+        # before the menu built her: black body at launch. So at import it waits; the next registration (the
+        # character-select switch, a save load, the 10 s check) loads it by name, as the engine itself would.
+        if getattr(characterslot, "_import_phase", False):
+            try:
+                if unrealsdk.load_package(name) is not None:
+                    done.append(name)
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            deferred.append(name)
+            continue
         for attempt in (name, os.path.join(TULIP_CONTENT, name + ".upk")):
             try:
                 if unrealsdk.load_package(attempt) is not None:
@@ -407,7 +422,76 @@ def preload_default_packages() -> str:
                     break
             except Exception:  # noqa: BLE001
                 continue
+    if deferred:
+        return f"preloaded {done}; {deferred} wait for a by-name load after import"
     return f"preloaded {done}" if done else "defaults already resident"
+
+
+# Every Jack customization package carries Gaige's body and head textures under her own paths (his Master_Player
+# copy and Mati_Default_Body reference them; 108 skins also carry her skin instance of the same colour), and the
+# engine keeps whichever copy loads first. Ours are byte-equivalent to hers, yet when ours win her body renders
+# black: at launch with Gaige last played (our default packages load at import, before the menu loads her skin)
+# and after a Jack -> Gaige switch (user, 2026-09-29; the same shape as the black class mods of 0.9.6, which the
+# Ultra HD pack's copies winning hid). So her own packages are loaded first, by name, and the shared textures
+# rooted: our packages then find them resident and use hers.
+GAIGE_ORIGINAL_PACKAGES = ("CD_Mechro_Skin_Default_SF", "CD_Mechro_Head_Default_SF", "CD_Mechro_Head_Mechro001_SF")
+GAIGE_SHARED_ART = tuple(f"Tulip_Char_Mechromancer.Textures.Mechromancer{part}_{kind}" for part in ("Body", "Head")
+                         for kind in ("Dif", "Msk", "Nrm")) \
+    + tuple(f"CD_Heads_Mechro_Tulip.Textures.Mechro001_{kind}" for kind in ("Dif", "Nrm", "Comp"))
+_gaige_pinned = False
+
+
+def pin_gaige_originals() -> str:
+    global _gaige_pinned
+    if _gaige_pinned:
+        return "Gaige's art already pinned"
+    loaded, failed = [], []
+    for name in GAIGE_ORIGINAL_PACKAGES:
+        try:
+            if unrealsdk.load_package(name) is not None:
+                loaded.append(name)
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        failed.append(name)
+    rooted = missing = 0
+    for path in GAIGE_SHARED_ART:
+        tex = _find("Texture2D", path)
+        if tex is None:
+            missing += 1
+            continue
+        try:
+            if not int(tex.ObjectFlags) & RF_ROOTSET:
+                tex.ObjectFlags = int(tex.ObjectFlags) | RF_ROOTSET
+            rooted += 1
+        except Exception:  # noqa: BLE001
+            missing += 1
+    _gaige_pinned = not failed
+    return (f"Gaige's own art first: {len(loaded)} of {len(GAIGE_ORIGINAL_PACKAGES)} packages loaded"
+            + (f" (failed: {failed})" if failed else "") + f", {rooted} textures rooted" + (f", {missing} missing" if missing else ""))
+
+
+_pin_next_try = 0.0
+_pin_tries = 0
+
+
+def pin_tick() -> None:
+    """Retry the pin from the first menu ticks until Tulip's folder loads by name. The pin at import always
+    fails (nothing there loads by name yet), and the next registration came too late: at the Jack save load the
+    engine had already loaded his skin package, so the pin rooted his copies instead of hers (the black body
+    after a Jack -> Gaige switch, 2026-09-29). Half a second after the folder becomes loadable is well before
+    the menu loads the last save."""
+    global _pin_next_try, _pin_tries
+    if _gaige_pinned:
+        return
+    now = time.monotonic()
+    if now < _pin_next_try:
+        return
+    _pin_next_try = now + 0.5
+    _pin_tries += 1
+    note = pin_gaige_originals()
+    if _gaige_pinned:
+        diag.info(f"[Doppelganger] customs: {note} (menu tick, try {_pin_tries})")
 
 
 def register(for_jack: bool = False) -> str:
@@ -438,7 +522,7 @@ def register(for_jack: bool = False) -> str:
     elif pc is not None and pc.Pawn is not None and not _playing_jack():
         prune_if_not_ours(False)
         return "another character is in play; Jack's customizations left out"
-    notes = [set_eligible_usage(), register_on_demand_names()]
+    notes = [pin_gaige_originals(), set_eligible_usage(), register_on_demand_names()]
     how = _load_defs_package()
     notes.append(f"definitions package {how}")
     notes.append(preload_default_packages())

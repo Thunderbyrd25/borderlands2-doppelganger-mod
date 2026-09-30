@@ -72,9 +72,9 @@ DAMAGE_EVENT_MIN_GAP = 0.0         # Accountability: one event per TakeDamage, l
 
 _logged: set = set()
 _gear_dirty = True
-_gear_last = -1
+_gear_last = None     # (pawn path, Hyperion pieces) last written
 _gear_next_check = 0.0
-_ammo_last = -1.0
+_ammo_last = None     # (pawn path, fullness) last written
 _ammo_next_check = 0.0
 _cash_last: int | None = None
 _last_damage_event = 0.0
@@ -591,6 +591,43 @@ def fire_on_clone(pawn: UObject, event: str, provider_path: str = CLONE_BODY_DEA
         return False
 
 
+# --- the death nova at the moment of death -----------------------------------------------------------------------
+# You Have My Shield's death nova is the YouHaveMyShield sequence of the clone's death graph, on OnKilledBy. Our
+# clones only really die at cleanup (Suicide, DEATH_SECONDS after the dissolve starts), so the nova came a second
+# after the clone visibly went; TPS's clones die at once and the nova is instant (players, 2026-09-29). So the
+# death raises OnKilledBy itself, then NovaProcced: the sequence's own "already went off" flag, which its chain
+# tests (CompareBool_0) before any nova, so the OnKilledBy that Suicide raises later finds it set. The 'Skill'
+# sequence also answers OnKilledBy (CloneDied to the master's skills); the death already sends those through
+# CE_CloneDespawned, so its entry nodes are held back for the early raise. Raised early, the chain also sees the
+# clone's own shield copy, which cleanup releases before Suicide.
+EARLY_NOVA_BLOCKED = frozenset([f"Behavior_SkillCustomEvent_{n}" for n in range(12, 18)]
+                               + ["Behavior_Conditional_4", "Behavior_Conditional_5"])
+_early_nova = False
+
+
+def raise_clone_death_nova(pawn: UObject) -> None:
+    global _early_nova
+    _early_nova = True
+    try:
+        fire_on_clone(pawn, "OnKilledBy")
+    finally:
+        _early_nova = False
+    fire_on_clone(pawn, "NovaProcced")
+
+
+def _early_nova_blocks(node: UObject) -> bool:
+    try:
+        return (_early_nova and node.Name in EARLY_NOVA_BLOCKED
+                and node.Outer._path_name().replace(":", ".") == CLONE_BODY_DEATH_BPD)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@hook("WillowGame.Behavior_SkillCustomEvent:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_early_nova_sce")
+def _on_early_nova_skill_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    return (Block, None) if _early_nova_blocks(obj) else None
+
+
 def clone_sequence_states(pawn: UObject) -> str:
     """Enabled state of every sequence of the clone's death and AI graphs (IsBehaviorSequenceEnabled)."""
     out = []
@@ -685,8 +722,8 @@ def reset_session() -> None:
     _last_weapon_path = None
     _action_skill_keys = None
     _cash_last = None
-    _gear_last = -1
-    _ammo_last = -1.0
+    _gear_last = None
+    _ammo_last = None
     _fx_applied = False
     _fx_materials.clear()
     _fx_next_try = 0.0
@@ -728,6 +765,23 @@ def on_skill_end(pc: UObject | None) -> None:
 
 
 BOLSTER_HEALTH_PER_GRADE = 0.06      # Att_Bolster_DigiJackHealthPerLevel
+# Bolster's other half, "the longer a Digi-Jack is alive the more damage it does" (players: Bolster did nothing to
+# the clones' damage, 2026-09-29). The clone damage skill scales Att_DigiJack_DamageBonusFromSkills (the wrist
+# lasers' multiplier) by Init_Bolster_DamageBonus_Calc = Init_DigiJack_TimeAlive x Att_Bolster_TotalDamageBonus,
+# with TimeAlive = D_Attributes.Time.CurrentTime - Att_DigiJack_SpawnTime in TPS. Borderlands 2 has no CurrentTime
+# attribute (the port nulled it, so that term is 0) and TPS's native skill wrote the other two. So: SpawnTime is
+# set to -1 at spawn, which makes TimeAlive exactly 1, and the total is written on every upkeep tick as
+# Att_Bolster_DigiJackDamagePerLevel (0.02) x the Bolster grade x the seconds the clone has been alive.
+BOLSTER_DAMAGE_PER_GRADE = 0.02      # Att_Bolster_DigiJackDamagePerLevel
+ATT_BOLSTER_DAMAGE = "GD_Quince_JackClone.Misc.Att_Bolster_TotalDamageBonus"
+ATT_DIGIJACK_SPAWN_TIME = "GD_Quince_JackClone.Misc.Att_DigiJack_SpawnTime"
+
+
+def bolster_damage_tick(pawn: UObject, alive_seconds: float) -> None:
+    """The clone's Bolster damage total for how long it has been alive (see BOLSTER_DAMAGE_PER_GRADE)."""
+    if _bolster_grade_at_start <= 0 or pawn is None:
+        return
+    set_attr(ATT_BOLSTER_DAMAGE, pawn, BOLSTER_DAMAGE_PER_GRADE * _bolster_grade_at_start * max(0.0, alive_seconds))
 BADASS_HEALTH_BONUS = 0.5            # Att_PromoteTheRanks_BadassHealthBonus (TPS flag resolver; additive with Bolster)
 OPTIMISM_HEALTH_PER_DEATH = 0.05     # Att_Optimism_HealthReductionAmount, per stack of Att_Optimism_KillCount
 ATT_OPTIMISM_KILLS = "Quince_Doppel_GreaterGood.Misc.Att_Optimism_KillCount"
@@ -959,6 +1013,8 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
     bolster = BOLSTER_HEALTH_PER_GRADE * _bolster_grade_at_start
     if bolster > 0:
         set_attr("GD_Quince_JackClone.Misc.Att_Bolster_TotalHealthBonus", pawn, bolster)
+        set_attr(ATT_DIGIJACK_SPAWN_TIME, pawn, -1.0)      # TimeAlive = 0 - (-1) = 1: the damage total carries the time
+        bolster_damage_tick(pawn, 0.0)
     diag.crumb("on_clone_spawned: bolster done")
     if grade("Collaborate", pc) > 0:          # the same route for Collaborate's share, from the first frame
         push_collaborate_to_clones("clone spawned", force=True)
@@ -1496,6 +1552,19 @@ SPONSORED_DAMAGE_SOURCES = ("Bullet", "Rocket")     # the event's own constraint
 _sponsored_raised = 0
 _sponsored_guard = False
 
+# ...and only here. The chain's first node (Behavior_CompareFloat_10, the Maliwan flag test) is let through only
+# inside one of our raises: players reported the Maliwan second helping on grenades, shield novas and the Orphan
+# Maker's self-damage (2026-09-29). The element is read from the gun in hand, not from what did the damage, so
+# any other raise of DamagedEnemy while a Maliwan gun is held becomes a bonus hit; the skill's own event
+# constraints include TPS's OzWillowDmgSource_Laser, a class Borderlands 2 does not have, and a constraint whose
+# source did not resolve matches every source. Our raise covers every gun hit already, so nothing is lost.
+SPONSORED_BPD = "Quince_Doppel_FreeEnterprise.Skills.SponsoredBy.BehaviorProviderDefinition_0"
+SPONSORED_ENTRY = "Behavior_CompareFloat_10"
+SPONSORED_RAISE_WINDOW = 0.05       # the chain runs inside our raise; anything later was raised by something else
+_sponsored_raise_at = 0.0
+_sponsored_blocked = 0
+_last_pc_damage = ("", "", "")       # (source, causer class, target) of the player's latest hit, for the log
+
 
 # Sponsored By's manufacturer bonus works for every element except slag (user, 2026-09-23), which
 # rules out the whole graph being dead and rules out my reading that the bonus is the parent's
@@ -1587,6 +1656,138 @@ def _sponsored_state(pc: UObject) -> dict | None:
     return st
 
 
+# Optional (off by default, user 2026-09-29): Sponsored By on the Orphan Maker's self-damage. The skill used to take
+# every raise of its DamagedEnemy event, the Orphan Maker's hit on Jack included, and players liked the element it
+# rolled on him; the round-1 fixes limited the bridge to enemies. With the setting on, that one self-hit is raised
+# again, through the same route, so the element lands at the rate it would on an enemy. The Orphan Maker is the
+# Captain Scarlett DLC's Jakobs shotgun (GD_Orchid_BossWeapons, title part Title__Unique_OrphanMaker).
+def _orphan_self_on() -> bool:
+    try:
+        return bool(_orphan_self_option.value)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _is_orphan_maker(causer: UObject | None, pc: UObject) -> bool:
+    w = causer
+    try:
+        if w is None or "Weapon" not in w.Class.Name:
+            w = pc.Pawn.Weapon
+        dd = w.DefinitionData
+        for part in (dd.TitlePartDefinition, dd.BalanceDefinition, dd.PrefixPartDefinition):
+            if part is not None and "OrphanMaker" in part.Name:
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+_orphan_notes = 0
+
+
+def _orphan_note(dtype: str, causer, orphan: bool) -> None:
+    """The first self-hits with the setting on, recognised or not: what the Orphan Maker's hit looks like."""
+    global _orphan_notes
+    if _orphan_notes >= 6:
+        return
+    _orphan_notes += 1
+    try:
+        cname = causer.Class.Name if causer is not None else None
+    except Exception:  # noqa: BLE001
+        cname = "?"
+    try:
+        cname = f"{cname} {causer._path_name()}" if causer is not None else cname
+    except Exception:  # noqa: BLE001
+        pass
+    unrealsdk.logging.info(f"{TAG} Sponsored By on the Orphan Maker: self-hit ({dtype}, causer {cname}) "
+                           + ("recognised, raised on Jack" if orphan else "not taken (not the Orphan Maker, or not a gun hit)"))
+
+
+# A status effect landed on Jack from the Orphan Maker case but did him no harm (user, 2026-09-29): the damage a pawn
+# deals itself is scaled by the causer's GetInstigatorSelfDamageScale, and Sponsored By's five element nodes leave
+# Behavior_CauseDamage.InstigatorSelfDamageScale at its default, so the bonus hit and the DoT ticks that name the node
+# as their causer came to nothing on him (the Orphan Maker's own damage node sets its scale; that is how it hurts).
+# Only this case ever aims those nodes at Jack, so they get a full scale once the case is used; on enemies the scale
+# plays no part.
+SPONSORED_DAMAGE_NODES = tuple(f"{SPONSORED_BPD}.Behavior_CauseDamage_{i}" for i in (5, 6, 7, 8, 9))
+SPONSORED_SELF_SCALE = 1.0
+_self_scale_checked = 0.0
+
+
+def _sponsored_self_damage_scale() -> None:
+    global _self_scale_checked
+    now = time.monotonic()
+    if now - _self_scale_checked < 5.0:
+        return
+    _self_scale_checked = now
+    for path in SPONSORED_DAMAGE_NODES:
+        try:
+            node = unrealsdk.find_object("Behavior_CauseDamage", path)
+            if abs(float(node.InstigatorSelfDamageScale) - SPONSORED_SELF_SCALE) > 1e-6:
+                node.InstigatorSelfDamageScale = SPONSORED_SELF_SCALE
+        except Exception:  # noqa: BLE001
+            _log_once("orphan:scale:" + path, "Sponsored By self-damage scale not set on " + path.split(".")[-1] + ": "
+                      + traceback.format_exc().splitlines()[-1])
+
+
+# The element's DoT: Sponsored By's nodes carry no StatusEffectDamage (TPS's neither), so its status effects tick at the
+# base of about 1 a second on anyone. The user chose to keep that for enemies and give the Orphan Maker case a real DoT
+# (2026-09-29): for the length of the raise on Jack, the five nodes' StatusEffectDamage is a fraction of the Orphan
+# Maker's own self-hit, then back to what the package holds, so enemy hits never see it. `doppelskill orphandot <f>`.
+SPONSORED_SELF_DOT = 0.2
+_orphan_dot_logged = 0
+
+
+def _sponsored_self_dot(self_hit: float) -> list:
+    """Set the nodes' StatusEffectDamage for the self raise; returns what to put back."""
+    global _orphan_dot_logged
+    saved = []
+    value = max(0.0, self_hit) * SPONSORED_SELF_DOT
+    for path in SPONSORED_DAMAGE_NODES:
+        try:
+            node = unrealsdk.find_object("Behavior_CauseDamage", path)
+            cur = node.StatusEffectDamage
+            saved.append((path, (float(cur.BaseValueConstant), cur.BaseValueAttribute, cur.InitializationDefinition,
+                                 float(cur.BaseValueScaleConstant))))
+            node.StatusEffectDamage = unrealsdk.make_struct("AttributeInitializationData", BaseValueConstant=value,
+                                                            BaseValueAttribute=None, InitializationDefinition=None,
+                                                            BaseValueScaleConstant=1.0)
+        except Exception:  # noqa: BLE001
+            _log_once("orphan:dot:" + path, "Sponsored By self DoT not set on " + path.split(".")[-1] + ": "
+                      + traceback.format_exc().splitlines()[-1])
+    if _orphan_dot_logged < 3:
+        _orphan_dot_logged += 1
+        unrealsdk.logging.info(f"{TAG} Sponsored By on the Orphan Maker: self-hit {self_hit:.0f}, element DoT base "
+                               f"{value:.0f} ({SPONSORED_SELF_DOT:g} of the hit)")
+    return saved
+
+
+def _sponsored_restore_dot(saved: list) -> None:
+    for path, (const, attr, init, scale) in saved:
+        try:
+            node = unrealsdk.find_object("Behavior_CauseDamage", path)
+            node.StatusEffectDamage = unrealsdk.make_struct("AttributeInitializationData", BaseValueConstant=const,
+                                                            BaseValueAttribute=attr, InitializationDefinition=init,
+                                                            BaseValueScaleConstant=scale)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _is_orphan_self_hit(dtype: str, causer, pc: UObject) -> bool:
+    """The Orphan Maker's hit on its user. Not a gun hit (measured 2026-09-29: the generic DamageType, and the causer is
+    a Behavior_CauseDamage node, the weapon's own self-damage behaviour), so it is known by that node: one of the
+    Orphan Maker's own, or any damage node while the Orphan Maker is the gun in hand."""
+    try:
+        if causer is not None and causer.Class.Name == "Behavior_CauseDamage":
+            path = causer._path_name()
+            if path.startswith(("Quince_Doppel", "GD_Doppelganger", "GD_Quince")):
+                return False            # Sponsored By's own bonus hit (or another Jack skill's): never raise on that
+            return "OrphanMaker" in path or _is_orphan_maker(None, pc)
+    except Exception:  # noqa: BLE001
+        pass
+    return dtype in SPONSORED_SOURCES and _is_orphan_maker(causer, pc)
+
+
 def _sponsored_damaged_enemy(pc: UObject, enemy: UObject) -> None:
     global _sponsored_raised, _sponsored_guard
     if _sponsored_guard or enemy is None or pc is None:
@@ -1594,7 +1795,9 @@ def _sponsored_damaged_enemy(pc: UObject, enemy: UObject) -> None:
     st = _sponsored_state(pc)
     if st is None:
         return
+    global _sponsored_raise_at
     _sponsored_guard = True              # the bonus damage re-enters this path; do not stack
+    _sponsored_raise_at = time.monotonic()
     t0 = time.perf_counter()
     try:
         st["kernel"].ActivateBehaviorEventFromScript(ConsumerHandle=st["handle"], ProviderDefinition=st["bpd"],
@@ -1970,7 +2173,7 @@ def _on_clone_amp_damage(obj: UObject, args: WrappedStruct, ret, func: BoundFunc
 @hook("WillowGame.WillowPawn:AdjustDamage", Type.PRE, hook_identifier="doppel_clone_amp_pre")
 def _on_clone_amp_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     """Watch only: what a clone's ordinary shot lands for, so the multiplier can be sized."""
-    global _amp_base_last
+    global _amp_base_last, _last_pc_damage
     diag.hcrumb("skills._on_clone_amp_pre")
     if not AMP_ENABLED:
         return
@@ -1988,8 +2191,26 @@ def _on_clone_amp_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
                 _ci_last_damage[obj._path_name()] = (time.monotonic(), dtype in CI_GUN_SOURCES and not merger)
             except Exception:  # noqa: BLE001
                 pass
-            if dtype in SPONSORED_SOURCES and not merger:
+            try:
+                _last_pc_damage = (dtype, args.DamageCauser.Class.Name if args.DamageCauser is not None else "-", obj.Name)
+            except Exception:  # noqa: BLE001
+                pass
+            # an enemy: not Jack himself (the Orphan Maker's self-damage is a gun hit on his own pawn) nor a player
+            if dtype in SPONSORED_SOURCES and not merger and obj is not pc.Pawn and "PlayerPawn" not in obj.Class.Name:
                 _sponsored_damaged_enemy(pc, obj)
+            elif obj is pc.Pawn and not merger and _orphan_self_on():
+                # the optional special case: the Orphan Maker's hit on Jack himself runs Sponsored By like a hit
+                # on an enemy, so the skill's own graph rolls its element on him at its usual chance (the element
+                # comes only with the Maliwan bonus, i.e. a Maliwan gun held just before)
+                orphan = _is_orphan_self_hit(dtype, args.DamageCauser, pc)
+                _orphan_note(dtype, args.DamageCauser, orphan)
+                if orphan:
+                    _sponsored_self_damage_scale()
+                    saved = _sponsored_self_dot(float(args.InDamage))
+                    try:
+                        _sponsored_damaged_enemy(pc, obj)
+                    finally:
+                        _sponsored_restore_dot(saved)
             return
     except Exception:  # noqa: BLE001
         pass
@@ -2392,6 +2613,7 @@ def on_clone_died(pawn: UObject, badass: bool) -> None:
     global _clone_deaths_this_cast
     _clone_deaths_this_cast += 1
     despawned = fire_on_clone(pawn, "CE_CloneDespawned")
+    raise_clone_death_nova(pawn)
     # the stack this death just gave Collaborate reaches the clones already standing only once their
     # own attributes carry it and the applied effects are recomputed
     push_collaborate_to_clones("clone death", force=True)
@@ -2525,9 +2747,28 @@ def _on_ci_compare_object(obj: UObject, args: WrappedStruct, ret, func: BoundFun
     return _ci_gate(obj, args)
 
 
+def _sponsored_gate(obj: UObject):
+    """Block Sponsored By's DamagedEnemy chain unless our own raise started it (see SPONSORED_BPD)."""
+    global _sponsored_blocked
+    try:
+        if obj.Name != SPONSORED_ENTRY or obj.Outer._path_name().replace(":", ".") != SPONSORED_BPD:
+            return None
+        if time.monotonic() - _sponsored_raise_at <= SPONSORED_RAISE_WINDOW:
+            return None
+        if _sponsored_blocked < 6:
+            _sponsored_blocked += 1
+            src, causer, target = _last_pc_damage
+            diag.info(f"{TAG} Sponsored By: blocked a DamagedEnemy that was not ours (the player's last hit: "
+                      f"{src or '-'} by {causer} on {target})")
+        return Block, None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 @hook("WillowGame.Behavior_CompareFloat:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_ci_gate_float")
 def _on_ci_compare_float(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
-    return _ci_gate(obj, args)
+    blocked = _sponsored_gate(obj)
+    return blocked if blocked is not None else _ci_gate(obj, args)
 
 
 @hook("WillowGame.WillowProjectile:PostBeginPlay", Type.POST, hook_identifier="doppel_ci_projectile")
@@ -3920,12 +4161,57 @@ def _manufacturer_name(inv_obj: UObject) -> str:
         return ""
 
 
+# The Hyperion allegiance relic counts as a Hyperion piece for Company Man (user, 2026-09-29): relics carry a relic
+# maker, not the gun maker they are loyal to. BL2's allegiance relics are Artifact_AllegianceA..H in manufacturer
+# order (A Bandit, B Dahl, C Hyperion, D Jakobs, E Maliwan, F Tediore, G Torgue, H Vladof: read from their effects).
+HYPERION_ALLEGIANCE = "GD_Artifacts.A_Item.Artifact_AllegianceC"
+
+
+def _is_hyperion_allegiance(inv_obj: UObject) -> bool:
+    try:
+        d = inv_obj.DefinitionData.ItemDefinition
+        return d is not None and d._path_name() == HYPERION_ALLEGIANCE
+    except Exception:
+        return False
+
+
 def hyperion_gear_count(pc: UObject) -> int:
     n = 0
     for obj in _equipped_weapons(pc) + _equipped_items(pc):
-        if _manufacturer_name(obj) == "Hyperion":
+        if _manufacturer_name(obj) == "Hyperion" or _is_hyperion_allegiance(obj):
             n += 1
     return n
+
+
+# `doppelskill relics`: a ring of relics round the player for testing Company Man's allegiance case
+TEST_RELICS = ("A_AllegianceC", "A_AllegianceC", "A_AllegianceC_Rare", "A_AllegianceB", "A_AllegianceE", "A_Vitality", "A_Proficiency")
+
+
+def drop_test_relics(pc: UObject) -> str:
+    pawn = pc.Pawn
+    try:
+        level = int(pc.PlayerReplicationInfo.ExpLevel)
+    except Exception:
+        level = 1
+    kernel = unrealsdk.find_class("ItemPool").ClassDefaultObject
+    dropped = []
+    for k, leaf in enumerate(TEST_RELICS):
+        try:
+            bal = unrealsdk.find_object("InventoryBalanceDefinition", f"GD_Artifacts.A_Item.{leaf}")
+            ret = kernel.SpawnBalancedInventoryFromInventoryBalanceDefinition(InvBalanceDefinition=bal, Quantity=1, GameStage=level,
+                                                                              AwesomeLevel=0, ContextSource=pawn, SpawnedInventory=[])
+            spawned = ret[1] if isinstance(ret, tuple) else []
+            a = 2 * math.pi * k / len(TEST_RELICS)
+            for inv in spawned or []:
+                loc = unrealsdk.make_struct("Vector", X=pawn.Location.X + math.cos(a) * 160, Y=pawn.Location.Y + math.sin(a) * 160,
+                                            Z=pawn.Location.Z + 40)
+                vel = unrealsdk.make_struct("Vector", X=math.cos(a) * 40, Y=math.sin(a) * 40, Z=150)
+                inv.DropFrom(StartLocation=loc, StartVelocity=vel, bTorque=False, Torque=unrealsdk.make_struct("Vector", X=0, Y=0, Z=0),
+                             bForceNoRBPhysics=False)
+                dropped.append(leaf + (" (Hyperion allegiance)" if _is_hyperion_allegiance(inv) else ""))
+        except Exception:
+            dropped.append(f"{leaf} failed: " + traceback.format_exc().splitlines()[-1][:80])
+    return f"{TAG} relics dropped at level {level}: {', '.join(dropped)}; Company Man counts {hyperion_gear_count(pc)} Hyperion piece(s) now"
 
 
 def ammo_fullness(pc: UObject) -> float:
@@ -3952,21 +4238,83 @@ def _refresh_attributes(pc: UObject) -> None:
         _gear_dirty = False
         _gear_next_check = now + GEAR_REFRESH_SECONDS
         if grade("CompanyMan", pc) > 0:          # the grade read is the expensive part: only when a refresh is due
-            n = hyperion_gear_count(pc)
-            if n != _gear_last:
-                _gear_last = n
-                if set_attr(ATT_HYPERION_PIECES, pawn, n):
-                    diag.info(f"{TAG} Company Man: {n} Hyperion piece(s) equipped")
+            # keyed by the pawn as well: a load can swap the pawn after a write, and the new one starts at 0 while
+            # the count had not changed, so Company Man's icon stayed off until a Hyperion item was re-equipped
+            # (players, 2026-09-29)
+            key = (pawn._path_name(), hyperion_gear_count(pc))
+            if key != _gear_last:
+                _gear_last = key
+                if set_attr(ATT_HYPERION_PIECES, pawn, key[1]):
+                    diag.info(f"{TAG} Company Man: {key[1]} Hyperion piece(s) equipped")
     if now >= _ammo_next_check:
         _ammo_next_check = now + AMMO_REFRESH_SECONDS
         if grade("TaxationofTradeRoutes", pc) > 0:
             f = ammo_fullness(pc)
-            if abs(f - _ammo_last) > 0.01:
-                _ammo_last = f
+            path = pawn._path_name()
+            if _ammo_last is None or path != _ammo_last[0] or abs(f - _ammo_last[1]) > 0.01:      # per pawn, as above
+                _ammo_last = (path, f)
                 set_attr(ATT_AMMO_FULLNESS, pawn, f)
 
 
 # --- hooks -----------------------------------------------------------------------------------------------------------------
+# --- vehicle crew animations keyed by the pawn's name ------------------------------------------------------------
+# Jack's pawn archetype is named Pawn_Mechromancer (it began as Gaige's), and the DLC vehicles that look up their
+# crew animations by the pawn's name (VehicleCrewAnimSetLookupTable.Mappings: CharacterName -> TheAnimSet; the
+# Scarlett sandskiffs' GD_Orchid_Hovercraft.AnimSets.AnimSets_Hovercraft) gave him Gaige's female-rig sets on his
+# male rig (players: bad posture in the sandskiffs, 2026-09-29). v84 settled the vehicles his body class maps
+# (DLCVehicleAnimSetMappings) on Axton's sets, as his rig has every Soldier track bone; these tables are the same
+# fix at runtime: while the local player is Jack, a table with both a Pawn_Mechromancer and a Pawn_Soldier entry
+# gives the Mechromancer entry Axton's set, and gets its own back when anyone else is played. (A Gaige in the same
+# co-op game as a Jack would share the table and see Axton's poses.)
+VEHICLE_TABLE_SECONDS = 2.0
+_vehicle_tables: dict = {}       # table path -> the Mechromancer entry's own AnimSet path
+_vehicle_next = 0.0
+_vehicle_patched_logged: set = set()
+
+
+def _vehicle_anim_tick(ours: bool) -> None:
+    global _vehicle_next
+    now = time.monotonic()
+    if now < _vehicle_next:
+        return
+    _vehicle_next = now + VEHICLE_TABLE_SECONDS
+    try:
+        tables = [t for t in unrealsdk.find_all("VehicleCrewAnimSetLookupTable", exact=False) if not t.Name.startswith("Default__")]
+    except Exception:  # noqa: BLE001
+        return
+    for table in tables:
+        try:
+            path = table._path_name()
+            maps = list(table.Mappings)
+            names = [str(m.CharacterName) for m in maps]
+            if "Pawn_Mechromancer" not in names or "Pawn_Soldier" not in names:
+                continue
+            k, soldier = names.index("Pawn_Mechromancer"), maps[names.index("Pawn_Soldier")].TheAnimSet
+            current = maps[k].TheAnimSet
+            if ours:
+                if soldier is None or current is soldier:
+                    continue
+                _vehicle_tables.setdefault(path, current._path_name() if current is not None else "")
+                want = soldier
+            else:
+                if path not in _vehicle_tables:
+                    continue
+                own = _vehicle_tables.pop(path)
+                want = unrealsdk.find_object("AnimSet", own) if own else None
+            new = []
+            for i, m in enumerate(maps):
+                e = unrealsdk.make_struct("VehicleCrewAnimSetMapping", CharacterName=m.CharacterName,
+                                          TheAnimSet=want if i == k else m.TheAnimSet)
+                new.append(e)
+            table.Mappings = new
+            if ours and path not in _vehicle_patched_logged:
+                _vehicle_patched_logged.add(path)
+                diag.info(f"{TAG} vehicle crew anims: {table.Name} gives Jack {want.Name} (was {current.Name if current else None})")
+        except Exception:  # noqa: BLE001
+            _log_once("vehicleanims:" + str(getattr(table, "Name", "?")), "vehicle crew anim table fix failed: "
+                      + traceback.format_exc().splitlines()[-1])
+
+
 def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> None:
     """From playertick (was its own POST PlayerTick hook)."""
     global _last_dt
@@ -3983,6 +4331,7 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         _lean_tick()
         _nova_tick()
         _quote_tick()
+    _vehicle_anim_tick(ours)
     if not ours:
         # the level gate lives in three Startup objects every class shares; this return used to come
         # before progression's tick, so after a Jack session everyone else kept his first-point level
@@ -4060,6 +4409,7 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         diag.crumb("skills: amp")
         amp_tick()                           # the clones' amp shields, spent outside the damage stack
         winning_tick()                       # and Winning's restore when a kill refreshed it
+        mip_spend_tick(obj)                  # and a cash drop that stayed down: Money Is Power's spend
         diag.section("skills.tick amp+winning", t)
     except Exception:
         _log_once("progression:tick", "progression tick failed: " + traceback.format_exc().splitlines()[-1])
@@ -4082,6 +4432,8 @@ def _on_menu_closed(obj: UObject, args: WrappedStruct, ret: None, func: BoundFun
         return
     _gear_dirty = True
     forget_action_skill_keys()               # the options menu is one of these: the bind may have changed
+    if grade("MoneyIsPower", obj) > 0:
+        _mip_note("menu", f"menu closed, OzOnMenuClosed raised ({_mip_context(obj)})")
     fire("SponsoredBy", "OzOnMenuClosed", pc=obj)
     fire("MoneyIsPower", "OzOnMenuClosed", pc=obj)
 
@@ -4114,6 +4466,7 @@ def _on_currency_changed(obj: UObject, args: WrappedStruct, ret: None, func: Bou
     try:
         c = args.ChangedCurrency
         form, now_amount, last_amount = int(c.FormOfCurrency), int(c.CurrentAmount), int(c.LastKnownAmount)
+        stat = str(c.StatName)
     except Exception:
         _log_once("cash", "OnCurrencyChanged args unreadable: " + traceback.format_exc().splitlines()[-1])
         return
@@ -4122,11 +4475,39 @@ def _on_currency_changed(obj: UObject, args: WrappedStruct, ret: None, func: Bou
         diag.info(f"{TAG} currency {form}: {last_amount} -> {now_amount}")
     if form != CURRENCY_CASH or grade("MoneyIsPower", obj) <= 0:
         return
-    # Only spends arrive here (measured: cash pickups never change LastKnownAmount, purchases do);
-    # pickups come from the pickup actor itself (_on_picked_up).
-    if now_amount < last_amount:
-        _mip_note("spend", f"cash {last_amount} -> {now_amount} taken as a spend, stacks drain ({_mip_context(obj)})")
-        fire("MoneyIsPower", "OnPaidCashForUse", pc=obj)
+    # challenge popups for collecting money reset the stacks (players, 2026-09-29): every cash change is noted
+    # with its stat, next to the challenge and menu notes below, to see which path it takes
+    _mip_note("cash", f"cash change {last_amount} -> {now_amount} (stat {stat})")
+    # Pickups come from the pickup actor itself (_on_picked_up); a drop is a spend only if it stays down.
+    _mip_cash["now"] = now_amount
+    if now_amount < last_amount and _mip_cash["pending"] is None:
+        _mip_cash["pending"] = {"from": last_amount, "to": now_amount, "at": time.monotonic(), "stat": stat}
+
+
+# A cash drop starts Money Is Power's countdown (OnPaidCashForUse -> CE_StartRemovingStacks), and the drop used to be
+# taken as a spend the moment it was reported. A player picked up a Hodunk's cash, the money challenge popped, and the
+# stacks counted down as if money had been spent (a streamer, reported 2026-09-29; not reproduced here: 600 stacks
+# through several challenge popups kept every one). The graph has only two ways to start the countdown, that spend
+# and OnBledOut, and nothing else in Jack's package raises it. So the drop is now held for a moment and taken as a
+# spend only if the cash is still below where it was, which rides out a count that dips and comes straight back
+# (a correction right after a pickup, most likely from a co-op host).
+MIP_SPEND_CONFIRM_SECONDS = 0.75
+_mip_cash: dict = {"now": None, "pending": None}
+
+
+def mip_spend_tick(pc: UObject) -> None:
+    pending = _mip_cash["pending"]
+    if pending is None or time.monotonic() - pending["at"] < MIP_SPEND_CONFIRM_SECONDS:
+        return
+    _mip_cash["pending"] = None
+    now = _mip_cash["now"]
+    if now is not None and now < pending["from"]:
+        _mip_note("spend", f"cash {pending['from']} -> {now} (stat {pending['stat']}) stayed down: a spend, stacks drain "
+                           f"({_mip_context(pc)})")
+        fire("MoneyIsPower", "OnPaidCashForUse", pc=pc)
+    else:
+        _mip_note("dip", f"cash dipped {pending['from']} -> {pending['to']} (stat {pending['stat']}) and came back to {now}: "
+                         f"not a spend ({_mip_context(pc)})")
 
 
 # --- Money Is Power: what wipes the stacks (diagnostic, 2026-09-27) --------------------------------
@@ -4137,7 +4518,9 @@ def _on_currency_changed(obj: UObject, args: WrappedStruct, ret: None, func: Bou
 # player was in and how many stacks there were, a few of each kind per session.
 MIP_STACKS = "Quince_Doppel_FreeEnterprise.Misc.Att_MoneyIsPower_Stacks"
 MIP_RESET_NODE = "Behavior_SimpleMath_1381"
-MIP_LOG_CAP = 8
+MIP_LOG_CAP = 20     # raised for the challenge-popup reports (2026-09-29)
+MIP_RESTORE_SECONDS = 2.0
+_mip_saved: dict = {}          # the stacks as the skill switched off: {'when', 'pc', 'body'}
 _mip_logged: dict[str, int] = {}
 
 
@@ -4178,6 +4561,9 @@ def _on_mip_reset_node(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
 
 
 def _mip_skill_note(skill: UObject, what: str) -> None:
+    """Notes the skill switching off / on. Switched off and straight back on (the game refreshing skills, which
+    challenge completions may do), the stacks the switch-off zeroed are put back: the skill's graph zeroes them
+    on OnDeactivated, meant for the skill really going away."""
     try:
         d = skill.Definition
         if d is None or d.Name != "MoneyIsPower":
@@ -4188,6 +4574,33 @@ def _mip_skill_note(skill: UObject, what: str) -> None:
     if pc is None or not _ours(pc):
         return
     _mip_note(what, f"skill {what} ({_mip_context(pc)})")
+    from . import characterslot
+    body = characterslot.character_pawn(pc)
+    try:
+        if what == "switching off":
+            _mip_saved.update(when=time.monotonic(), pc=attr_value(MIP_STACKS, pc), body=attr_value(MIP_STACKS, body))
+        elif what == "switched on" and _mip_saved and time.monotonic() - _mip_saved["when"] <= MIP_RESTORE_SECONDS:
+            restored = []
+            for key, ctx in (("pc", pc), ("body", body)):
+                value = _mip_saved.get(key)
+                if value and ctx is not None and set_attr(MIP_STACKS, ctx, value):
+                    restored.append(f"{value:.0f} on the {'controller' if key == 'pc' else 'body'}")
+            _mip_saved.clear()
+            if restored:
+                _mip_note("restore", "switched straight back on: stacks put back (" + ", ".join(restored) + ")")
+    except Exception:  # noqa: BLE001
+        _log_once("mip:restore", "Money Is Power restore failed: " + traceback.format_exc().splitlines()[-1])
+
+
+@hook("WillowGame.WillowPlayerController:ClientOnChallengeComplete", Type.POST, hook_identifier="doppel_mip_challenge")
+def _on_challenge_complete(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """A challenge level completed (the popup): noted with the stacks, to line up with a reset."""
+    diag.hcrumb("skills._on_challenge_complete")
+    try:
+        if _ours(obj) and grade("MoneyIsPower", obj) > 0:
+            _mip_note("challenge", f"challenge completed ({_mip_context(obj)})")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @hook("WillowGame.Skill:Deactivate", Type.PRE, hook_identifier="doppel_mip_deactivate")
@@ -4749,6 +5162,7 @@ def _integrity_changed(value) -> None:
 
 
 _integrity_fx_forced = None
+_orphan_self_option = None
 
 
 def make_options() -> list:
@@ -4777,13 +5191,18 @@ def make_options() -> list:
         "Digi-Jack nova radius", NOVA_CHOICES[0], list(NOVA_CHOICES),
         description="With You Have My Shield and a nova shield, how far the Digi-Jacks' novas reach "
                     "compared with yours. Takes effect with the next clone summoned.")
+    global _orphan_self_option
+    _orphan_self_option = BoolOption(
+        "Sponsored By on the Orphan Maker", False, "On", "Off",
+        description="The Orphan Maker's hit on you counts for Sponsored By like a hit on an enemy: the element "
+                    "your gun's manufacturer grants can land on you, at the same chance it has on enemies.")
     global _omm_direct_option
     _omm_direct_option = BoolOption(
         "More accurate On My Mark", False, "On", "Off",
         description="The Digi-Jacks throw their On My Mark grenades straight at the marked enemy on a fast, "
                     "flat path, leading it if it moves, instead of lobbing them over.")
-    return [_integrity_fx_option, _ci_cash_option, _lean_option, _omm_direct_option, digijack.make_op_option(),
-            _nova_option, digijack.make_chatter_option()]
+    return [_integrity_fx_option, _ci_cash_option, _lean_option, _omm_direct_option, _orphan_self_option,
+            digijack.make_op_option(), _nova_option, digijack.make_chatter_option()]
 
 
 def _lean_changed() -> None:
@@ -5073,6 +5492,8 @@ def _on_integrity_conditional(obj: UObject, args: WrappedStruct, ret, func: Boun
     health fraction and fire the node's output link 1 (its single condition's id) through the
     kernel when the enemy is low; the script is blocked either way."""
     global _integrity_logged
+    if _early_nova and _early_nova_blocks(obj):
+        return Block, None
     try:
         if obj.Name not in INTEGRITY_CONDITIONAL_NAMES:      # every AI graph's conditionals land here: the cheap test first
             return None
@@ -5187,6 +5608,12 @@ FX_RUNTIME_MATERIALS = {
     "MortarFlare": (FX_MASTER_TRAN, {"Emissive_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif", "Opc_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif"}),
     "MortarEmbers": (FX_MASTER_TRAN, {"Emissive_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif", "Opc_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif"}),
     "MortarBurst": (FX_MASTER_TRAN, {"Emissive_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif", "Opc_GP": "FX_Shared_Lighting.Textures.Round_Flare_Sun_Dif"}),
+    # On My Mark's painter beam: TPS draws it with FX_CREA_Constructor.Materials.Mat_ConstructorLaser, a BL2 material
+    # (the Constructor's laser) that Borderlands 2 cooks only into Axton's package and some maps, so the port left the
+    # beam emitter with no material and it drew nothing (user, 2026-09-29: "super buggy / nonexistent"). A beam needs
+    # a master compiled for beams (add2); the texture is TPS's laser, as on the wrist bolts. The colour is the
+    # emitter's own BeamColor (TPS: cyan-blue).
+    "PainterBeam": (FX_MASTER_ADD2, {"Emissive_GP": "Quince_FX.Textures.Laser_Default_Comp", "Opc_GP": "Quince_FX.Textures.Laser_Default_Comp"}),
 }
 FX_PARTICLE_EMITTERS = {
     # particle system: {EmitterName: runtime material name}; emitters not listed keep what they have
@@ -5200,6 +5627,7 @@ FX_PARTICLE_EMITTERS = {
                                                  "ParticleSpriteEmitter_2": "MortarBurst", "ParticleSpriteEmitter_3": "MortarBolts"},
     # v88: Potential's spawn nova; its two crackle sheets are TPS's Mat_EridianBolts_Omni_INST, the comet's bolt material
     "Quince_FX.Particles.PS_DigiJack_Potential": {"ParticleSpriteEmitter_7": "MortarBolts", "Flat": "MortarBolts"},
+    "Quince_Doppel_Hero.Particles.Part_TargetPainterBeam": {"Beam": "PainterBeam"},
 }
 # The Inspire systems carry one text emitter per language TPS shipped (Inspired_ENG, _DEU, _ESN,
 # _FRA, _ITA, _RUS). Only the English one came through the import with a material; the other five
@@ -5738,6 +6166,25 @@ ON_MY_MARK_MARKER = "Quince_FX.Particles.PS_LaserGuided_Target"
 ON_MY_MARK_MARKER_SECONDS = 1.5
 _omm_marker_path: str | None = None
 _omm_marker_until = 0.0
+# TPS also paints the mark with a beam from Jack (user, 2026-09-29: missing): its summon graph's Behavior_FireBeam_13,
+# FireMode_TargetPainter (EWWFT_Beam, Part_TargetPainterBeam, lifetime 1 s) from the SnapZoom socket. That graph is
+# TPS's native action skill, which never runs here, so the beam is the particle itself: its beam modules read the
+# SourceLocation / TargetLocation particle parameters (and the tangents), set from Jack's gun to the mark every tick.
+ON_MY_MARK_BEAM = "Quince_Doppel_Hero.Particles.Part_TargetPainterBeam"
+ON_MY_MARK_BEAM_SECONDS = 1.0
+# The width is the emitter's BeamSize parameter (ParticleModuleSize_0, DPM_Normal onto MaxOutput (10, 3, 3)). Left
+# unset it falls back to its Constant, a 2-unit line that vanishes a few metres out (still no beam once it had a
+# material, user 2026-09-29); TPS's beam code sets it, so it is set here: 1.0 is the full 10 units.
+ON_MY_MARK_BEAM_SIZE = 1.0
+# TPS's beam comes up from the bottom middle of the screen and reads a good deal thicker than the 10 units the
+# parameter can reach (user's TPS screenshot, 2026-09-29), so the width is the size curve's MaxOutput, widened at
+# runtime, and the start is a point under the camera: forward, right, up in camera space. `doppelskill beamwidth w`,
+# `doppelskill beamfrom f r u`.
+ON_MY_MARK_BEAM_WIDTH = 30.0                  # user-tuned 2026-09-29 (with the start at 10, 0, -40)
+ON_MY_MARK_BEAM_FROM = [10.0, 0.0, -40.0]
+ON_MY_MARK_BEAM_SIZE_DIST = ON_MY_MARK_BEAM + ".ParticleModuleSize_0.DistributionVectorParticleParameter_2"
+_omm_beam: dict = {}              # {"comp": path, "target": pawn path or None, "aim": (x, y, z), "until": t}
+_omm_beam_reports = 0             # the first few beams report where they really are (their bounds) to the log
 
 
 def _omm_show_marker(pc: UObject, target, aim) -> None:
@@ -5754,6 +6201,141 @@ def _omm_show_marker(pc: UObject, target, aim) -> None:
         _play_ak(pc.Pawn, ON_MY_MARK_AK["trace"])
     except Exception:
         _log_once("omm:marker", "On My Mark marker failed: " + traceback.format_exc().splitlines()[-1])
+    _omm_start_beam(pc, target, aim)
+
+
+def _omm_beam_ends(pc: UObject):
+    """(source, target) of the painter beam: a point under the camera, and the mark.
+
+    The gun's GetMuzzleLoc came back behind the eye (the hidden third-person weapon): the beam ran straight down the
+    line of sight and showed only while strafing. From the right wrist it read as thin and off to the side next to
+    TPS, where it rises from the bottom middle of the screen (user, 2026-09-29)."""
+    pawn = pc.Pawn
+    eye, r = pawn.GetPawnViewLocation(), pc.Rotation
+    lead = MERGER_LEAD * _last_dt                # led by the pawn's motion, as the wrist beams are
+    try:
+        v = pawn.Velocity
+        eye_at = (eye.X + v.X * lead, eye.Y + v.Y * lead, eye.Z + v.Z * lead)
+    except Exception:  # noqa: BLE001
+        eye_at = (eye.X, eye.Y, eye.Z)
+    pitch, yaw = r.Pitch * math.pi / 32768.0, r.Yaw * math.pi / 32768.0
+    F = (math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch))
+    R = (-math.sin(yaw), math.cos(yaw), 0.0)
+    U = (-math.sin(pitch) * math.cos(yaw), -math.sin(pitch) * math.sin(yaw), math.cos(pitch))
+    x, y, z = ON_MY_MARK_BEAM_FROM
+    src = tuple(e + x * f + y * rr + z * u for e, f, rr, u in zip(eye_at, F, R, U))
+    dst = _omm_beam["aim"]
+    target = _omm_beam.get("target")
+    if target:
+        try:
+            t = unrealsdk.find_object("Pawn", target)
+            if t is not None and t.GetHealth() > 0:
+                dst = (t.Location.X, t.Location.Y, t.Location.Z + 30.0)
+        except Exception:  # noqa: BLE001
+            pass
+    return src, dst
+
+
+def _omm_set_beam(comp: UObject, src, dst) -> None:
+    d = _norm((dst[0] - src[0], dst[1] - src[1], dst[2] - src[2]))
+    vec = lambda v: unrealsdk.make_struct("Vector", X=float(v[0]), Y=float(v[1]), Z=float(v[2]))  # noqa: E731
+    comp.SetVectorParameter(ParameterName="SourceLocation", Param=vec(src))
+    comp.SetVectorParameter(ParameterName="TargetLocation", Param=vec(dst))
+    comp.SetVectorParameter(ParameterName="SourceTangent", Param=vec(d))
+    comp.SetVectorParameter(ParameterName="TargetTangent", Param=vec(d))
+    comp.SetVectorParameter(ParameterName="BeamSize", Param=vec((ON_MY_MARK_BEAM_SIZE,) * 3))
+    comp.SetFloatParameter(ParameterName="SourceStrength", Param=0.0)
+    comp.SetFloatParameter(ParameterName="TargetStrength", Param=0.0)
+
+
+def _omm_beam_width() -> None:
+    """The beam's width is its size curve's output for our BeamSize of 1.0: set that output to the width we want."""
+    try:
+        dist = unrealsdk.find_object("DistributionVectorParticleParameter", ON_MY_MARK_BEAM_SIZE_DIST)
+        w = float(ON_MY_MARK_BEAM_WIDTH)
+        cur = dist.MaxOutput
+        if (cur.X, cur.Y, cur.Z) != (w, w, w):
+            dist.MaxOutput = unrealsdk.make_struct("Vector", X=w, Y=w, Z=w)
+    except Exception:  # noqa: BLE001
+        _log_once("omm:width", "On My Mark beam width not set: " + traceback.format_exc().splitlines()[-1])
+
+
+def _omm_start_beam(pc: UObject, target, aim, seconds: float = ON_MY_MARK_BEAM_SECONDS) -> None:
+    _omm_beam_width()
+    try:
+        ps = unrealsdk.find_object("ParticleSystem", ON_MY_MARK_BEAM)
+        _omm_beam.clear()
+        _omm_beam.update(target=target._path_name() if target is not None else None, aim=tuple(aim),
+                         until=time.monotonic() + seconds, report_at=time.monotonic() + 0.2)
+        src, dst = _omm_beam_ends(pc)
+        loc = unrealsdk.make_struct("Vector", X=src[0], Y=src[1], Z=src[2])
+        comp = pc.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=ps, SpawnLocation=loc,
+                                                       SpawnRotation=unrealsdk.make_struct("Rotator", Pitch=0, Yaw=0, Roll=0))
+        if comp is None:
+            _omm_beam.clear()
+            return
+        _omm_set_beam(comp, src, dst)
+        _omm_beam["comp"] = comp._path_name()
+    except Exception:  # noqa: BLE001
+        _omm_beam.clear()
+        _log_once("omm:beam", "On My Mark beam failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def _omm_beam_tick(pc: UObject) -> None:
+    if not _omm_beam.get("comp"):
+        return
+    try:
+        comp = unrealsdk.find_object("ParticleSystemComponent", _omm_beam["comp"])
+        if time.monotonic() >= _omm_beam["until"] or pc.Pawn is None:
+            comp.DeactivateSystem()
+            _omm_beam.clear()
+            return
+        src, dst = _omm_beam_ends(pc)
+        _omm_set_beam(comp, src, dst)
+        if _omm_beam.get("report_at") and time.monotonic() >= _omm_beam["report_at"]:
+            _omm_beam["report_at"] = 0.0
+            _omm_beam_report(comp, src, dst)
+    except Exception:  # noqa: BLE001
+        _omm_beam.clear()
+
+
+def _omm_beam_report(comp: UObject, src, dst) -> None:
+    """Where the beam really is, a moment after it started: a beam spanning Jack to the mark has bounds about half
+    the distance in radius, centred between them; tiny bounds mean no beam particle was built."""
+    global _omm_beam_reports
+    if _omm_beam_reports >= 3:
+        return
+    _omm_beam_reports += 1
+    try:
+        b = comp.Bounds
+        dist = math.dist(src, dst)
+        mid = tuple((a + c) / 2 for a, c in zip(src, dst))
+        req = None
+        try:
+            em = comp.Template.Emitters[0]
+            req = em.LODLevels[0].RequiredModule.Material
+        except Exception:  # noqa: BLE001
+            pass
+        unrealsdk.logging.info(
+            f"{TAG} On My Mark beam: {dist:.0f} uu from ({src[0]:.0f}, {src[1]:.0f}, {src[2]:.0f}); bounds radius "
+            f"{b.SphereRadius:.0f} at ({b.Origin.X:.0f}, {b.Origin.Y:.0f}, {b.Origin.Z:.0f}), expected ~{dist / 2:.0f} at "
+            f"({mid[0]:.0f}, {mid[1]:.0f}, {mid[2]:.0f}); active {comp.bIsActive}, hidden {comp.HiddenGame}, "
+            f"material {req.Name if req is not None else None}")
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.info(f"{TAG} On My Mark beam report failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def omm_beam_test(pc: UObject, seconds: float = 5.0) -> str:
+    """`doppelskill beamtest`: the painter beam from Jack's gun to a point 800 units ahead, for a few seconds."""
+    eye, r = pc.Pawn.GetPawnViewLocation(), pc.Rotation
+    pitch, yaw = r.Pitch * math.pi / 32768.0, r.Yaw * math.pi / 32768.0
+    f = (math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch))
+    aim = (eye.X + f[0] * 800.0, eye.Y + f[1] * 800.0, eye.Z + f[2] * 800.0)
+    global _omm_beam_reports
+    _omm_beam_reports = 0
+    _omm_start_beam(pc, None, aim, seconds)
+    return (f"{TAG} painter beam on for {seconds:.0f} s to a point 800 units ahead" if _omm_beam.get("comp")
+            else f"{TAG} painter beam did not spawn (see the log)")
 
 
 BFF_ARROW = "Quince_FX.Particles.Part_BestFootForward_Up"
@@ -5890,6 +6472,29 @@ def _omm_tick(pc: UObject) -> None:
         _omm_new_activation(pc)
     _omm_prev_active = active
     _omm_marker_tick(pc)
+    _omm_beam_tick(pc)
+
+
+def _omm_enemy(pc: UObject, target) -> bool:
+    """On My Mark's target must be a living enemy: not a Digi-Jack, not a player, and hostile by the game's own test
+    (Pawn.IsEnemy: BL2 goes by allegiance; the team test let friendly NPCs through, user 2026-09-28)."""
+    if target is None:
+        return False
+    try:
+        from . import digijack
+        path = target._path_name()
+        if any(e.get("path") == path for e in digijack._clones):
+            return False
+        if "PlayerPawn" in target.Class.Name or target.GetHealth() <= 0:
+            return False
+    except Exception:  # noqa: BLE001
+        return False                                   # not a pawn (no health): not a mark
+    for a, b in ((pc.Pawn, target), (target, pc.Pawn)):
+        try:
+            return bool(a.IsEnemy(anObject=b))
+        except Exception:  # noqa: BLE001
+            continue
+    return False
 
 
 def _crosshair_target(pc: UObject):
@@ -5968,6 +6573,8 @@ def _on_my_mark(pc: UObject, force: bool = False) -> str:
     if pdef is None:
         return "grenade mod has no projectile definition"
     target = _crosshair_target(pc)
+    if not force and not _omm_enemy(pc, target):
+        return "no enemy under the crosshair"          # (user, 2026-09-28: it threw at the air, and at clones)
     if target is not None:
         tl = target.Location
         aim = (tl.X, tl.Y, tl.Z + 30.0)
@@ -6485,37 +7092,159 @@ def _on_dialog_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction
 # 2026-09-22). GearboxDialogComponent.StopTalking is the event that actually ends a line, so that
 # is what releases the queue; the poll stays only as a floor, held off until the line has had time
 # to be longer than the flicker, and the timeout still catches a line that never reports at all.
-INSPIRE_SCREEN_TIMEOUT = 6.0
-INSPIRE_SCREEN_FLOOR = 1.5           # no release from the poll before this, whatever IsTalking says
+# Rewritten 2026-09-29 (user: the word still came ~4 s late at times, or while Jack was still talking). The request
+# (the skill's dialog node, going down, another player's line) only books a slot; the line counts as started when
+# a dialog component's Talk actually plays the Inspire AkEvent (a line that loses the floor to another never plays,
+# and its word used to arrive at the timeout anyway), and it counts as finished when the AkComponent playing that
+# event stops playing it (AkComponent.IsPlayingEvent). Before, any component's StopTalking after 0.4 s released it
+# (a clone's or an older line's: the word mid-sentence), and a line whose StopTalking never came waited out the
+# timeout. Fallbacks: that same dialog component's StopTalking, then the event's MaxDuration (its longest take).
+INSPIRE_EVENTS = {"inspired": "Ake_Quince_VOBD.Dlc_Quince_VOBD_PL_Doppelganger.Ak_Play_Dlc_Quince_VOBD_Doppelganger_GEN_Start_Inspiration",
+                  "disillusioned": "Ake_Quince_VOBD.Dlc_Quince_VOBD_PL_Doppelganger.Ak_Play_Dlc_Quince_VOBD_Doppelganger_GEN_React_Disappointment"}
+INSPIRE_START_WAIT = 2.5             # a booked line that has not started by then never will (another had the floor)
+INSPIRE_FIND_WINDOW = 1.5            # how long to look for the AkComponent playing it
+INSPIRE_FIND_EVERY = 0.1
 _screen_queue: list = []
+_inspire_sub_logged = 0
 
 
-def queue_inspire_screen(which: str, why: str = "") -> None:
-    """The screen effect and its sting, to play when Jack has finished saying the line."""
-    _screen_queue.append({"which": which, "at": time.monotonic(), "spoke": False})
-    diag.info(f"{TAG} Inspire ({which}): line started{' (' + why + ')' if why else ''}; "
-              f"the word follows when it ends")
+def queue_inspire_screen(which: str, why: str = "", dialog: UObject | None = None) -> None:
+    """Book the screen effect and its sting for Jack's next Inspire line; with `dialog`, that line has started.
+    A second booking while one of the same kind is still waiting for its line is the same line (the skill's
+    graph can raise the dialog event more than once)."""
+    now = time.monotonic()
+    for e in _screen_queue:
+        if e["which"] == which and (e["started"] is None or now - e["started"] < 0.5):
+            if dialog is not None and e["started"] is None:
+                _inspire_line_started(e, dialog)
+            return
+    entry = {"which": which, "at": now, "started": None, "dlg": None, "ak": None, "seen": False,
+             "next_find": 0.0, "finds": 0, "cap": 0.0, "why": why}
+    _screen_queue.append(entry)
+    if dialog is not None:
+        _inspire_line_started(entry, dialog)
+    diag.info(f"{TAG} Inspire ({which}): booked ({why}); the word follows the line")
 
 
-def _is_talking(pawn: UObject) -> bool | None:
+def _inspire_line_started(entry: dict, dialog: UObject) -> None:
+    now = time.monotonic()
+    entry["started"] = now
     try:
-        comp = pawn.DialogComponent
-        return None if comp is None else bool(comp.IsTalking())
+        entry["dlg"] = dialog._path_name()
     except Exception:  # noqa: BLE001
-        return None
+        entry["dlg"] = None
+    try:
+        longest = float(unrealsdk.find_object("AkEvent", INSPIRE_EVENTS[entry["which"]]).MaxDuration)
+    except Exception:  # noqa: BLE001
+        longest = 6.0
+    entry["cap"] = now + max(1.0, longest) + 0.3
+    diag.info(f"{TAG} Inspire ({entry['which']}): line started {now - entry['at']:.2f}s after it was booked")
+
+
+def _talk_event_path(act) -> str:
+    try:
+        data = list(act.TalkData)
+        ev = data[0].TalkAkEvent if data else None
+        return ev._path_name() if ev is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@hook("GearboxFramework.GearboxDialogComponent:Talk", Type.PRE, hook_identifier="doppel_inspire_talk")
+def _on_inspire_talk(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """A booked Inspire line actually starting (every line in the world passes here: the queue test comes first)."""
+    if not any(e["started"] is None for e in _screen_queue):
+        return
+    try:
+        path = _talk_event_path(args.TalkAction)
+    except Exception:  # noqa: BLE001
+        return
+    for entry in _screen_queue:
+        if entry["started"] is None and path == INSPIRE_EVENTS[entry["which"]]:
+            _inspire_line_started(entry, obj)
+            return
+
+
+def _ak_components_near(dialog_path: str | None, everywhere: bool = True) -> list:
+    """AkComponents that may be playing the line: the dialog component's owner's, the player's, then (with
+    `everywhere`) all of them."""
+    out, seen = [], set()
+
+    def add(comp):
+        try:
+            key = comp._path_name()
+        except Exception:  # noqa: BLE001
+            return
+        if key not in seen:
+            seen.add(key)
+            out.append(comp)
+    owners = []
+    try:
+        if dialog_path:
+            owners.append(unrealsdk.find_object("GearboxDialogComponent", dialog_path).Owner)
+    except Exception:  # noqa: BLE001
+        pass
+    pc = _pc()
+    if pc is not None:
+        owners.append(pc.Pawn)
+    for owner in owners:
+        try:
+            for comp in owner.AllComponents:
+                if comp is not None and "AkComponent" in comp.Class.Name:
+                    add(comp)
+        except Exception:  # noqa: BLE001
+            pass
+    if everywhere:
+        try:
+            for comp in unrealsdk.find_all("AkComponent", exact=False):
+                if not comp.Name.startswith("Default__") and comp.Owner is not None:
+                    add(comp)
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def _inspire_subtitle_note(comp: UObject) -> None:
+    """What the engine made of the line's subtitle (the echo lines showed none, 2026-09-29)."""
+    global _inspire_sub_logged
+    if _inspire_sub_logged >= 4:
+        return
+    _inspire_sub_logged += 1
+    try:
+        pend = comp.PendingSubtitle
+        name = str(pend.OriginalFileName)
+        data = len(list(pend.StreamedSubtitleData))
+    except Exception as e:  # noqa: BLE001
+        name, data = f"unreadable ({e})", -1
+    try:
+        kill = len(list(comp.SubtitlesPendingKill))
+    except Exception:  # noqa: BLE001
+        kill = -1
+    try:
+        owner = comp.Owner.Class.Name if comp.Owner is not None else None
+    except Exception:  # noqa: BLE001
+        owner = "?"
+    unrealsdk.logging.info(f"{TAG} Inspire subtitle: played by {owner}'s AkComponent; OriginalFileName {name!r}, "
+                           f"subtitle data {data}, pending kill {kill}")
 
 
 def _release_inspire_screen(pc: UObject, why: str) -> None:
+    for entry in list(_screen_queue):
+        _release_one(pc, entry, why)
+
+
+def _release_one(pc: UObject, entry: dict, why: str) -> None:
+    if entry in _screen_queue:
+        _screen_queue.remove(entry)
     if pc is None or pc.Pawn is None:
         return
-    for entry in list(_screen_queue):
-        _screen_queue.remove(entry)
-        which = entry["which"]
-        diag.info(f"{TAG} Inspire ({which}): {why} after {time.monotonic() - entry['at']:.1f}s")
-        _play_ak(pc.Pawn, INSPIRE_AK["rainbow" if which == "inspired" else "disillusioned"])
-        _inspire_screen(pc, which)
-        if which == "inspired":
-            start_rainbow_sweep()
+    which = entry["which"]
+    started = entry["started"] or entry["at"]
+    diag.info(f"{TAG} Inspire ({which}): {why}, {time.monotonic() - started:.1f}s after the line started")
+    _play_ak(pc.Pawn, INSPIRE_AK["rainbow" if which == "inspired" else "disillusioned"])
+    _inspire_screen(pc, which)
+    if which == "inspired":
+        start_rainbow_sweep()
 
 
 INSPIRE_SPEAK_MIN = 0.4              # a StopTalking this soon is the previous line, not ours
@@ -6530,36 +7259,67 @@ def _on_stop_talking(obj: UObject, args: WrappedStruct, ret, func: BoundFunction
     through a WillowDialogEchoActor's component, not the speaker's, which the co-op path already
     knew (_on_remote_inspire). Every release therefore fell through to the timeout, which is the
     word arriving long after the quote (user, 2026-09-22). Any component will do, since the queue
-    only holds anything while one of Jack's own Inspire lines is in flight; INSPIRE_SPEAK_MIN keeps
-    a StopTalking that lands in the same instant as the trigger from ending it before it starts."""
+    only holds anything while one of Jack's own Inspire lines is in flight. Since 2026-09-29 only the
+    component that started the line counts, and only while the sound itself could not be found."""
     if not _screen_queue:
         return
-    if time.monotonic() - _screen_queue[0]["at"] < INSPIRE_SPEAK_MIN:
+    try:
+        path = obj._path_name()
+    except Exception:  # noqa: BLE001
         return
     pc = _pc()
     if pc is None or pc.Pawn is None:
         return
-    _release_inspire_screen(pc, "line ended (StopTalking)")
+    for entry in list(_screen_queue):
+        if entry["started"] is not None and entry["ak"] is None and entry["dlg"] == path \
+                and time.monotonic() - entry["started"] >= INSPIRE_SPEAK_MIN:
+            _release_one(pc, entry, "line ended (StopTalking of its own component)")
 
 
 def inspire_screen_tick(pc: UObject) -> None:
-    """The backstop: a line that stops without the event, or never reports talking at all."""
+    """Follow each started line's sound to its end (see INSPIRE_EVENTS)."""
     if not _screen_queue or pc is None or pc.Pawn is None:
         return
     now = time.monotonic()
-    talking = _is_talking(pc.Pawn)
     for entry in list(_screen_queue):
-        waited = now - entry["at"]
-        if waited < INSPIRE_SCREEN_FLOOR:
+        try:
+            event = unrealsdk.find_object("AkEvent", INSPIRE_EVENTS[entry["which"]])
+        except Exception:  # noqa: BLE001
+            event = None
+        # look for the sound: before Talk reports the start (the start is then the moment it is found playing),
+        # and for a while after it
+        looking = entry["started"] is None or now - entry["started"] < INSPIRE_FIND_WINDOW
+        if entry["ak"] is None and event is not None and looking and now >= entry["next_find"]:
+            entry["next_find"] = now + INSPIRE_FIND_EVERY
+            entry["finds"] += 1           # the owner's and the player's every time, every component every third
+            for comp in _ak_components_near(entry["dlg"], everywhere=entry["finds"] % 3 == 0):
+                try:
+                    if comp.IsPlayingEvent(AkEvent=event):
+                        entry["ak"], entry["seen"] = comp._path_name(), True
+                        if entry["started"] is None:
+                            _inspire_line_started(entry, comp)
+                            entry["dlg"] = None
+                        _inspire_subtitle_note(comp)
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+        if entry["started"] is None:
+            if now - entry["at"] > INSPIRE_START_WAIT:
+                _screen_queue.remove(entry)
+                diag.info(f"{TAG} Inspire ({entry['which']}): the line never started ({entry['why']}); no word")
             continue
-        if talking is False and entry.get("spoke"):
-            _release_inspire_screen(pc, "line quiet")
-            return
-        if talking:
-            entry["spoke"] = True
-        if waited > INSPIRE_SCREEN_TIMEOUT:
-            _release_inspire_screen(pc, "timed out waiting for the line")
-            return
+        if entry["ak"] is not None and event is not None:
+            try:
+                playing = bool(unrealsdk.find_object("AkComponent", entry["ak"]).IsPlayingEvent(AkEvent=event))
+            except Exception:  # noqa: BLE001
+                playing = False
+            if playing:
+                entry["seen"] = True
+            elif entry["seen"]:
+                _release_one(pc, entry, "line finished")
+                continue
+        if now >= entry["cap"]:
+            _release_one(pc, entry, "its longest take's length passed")
 
 
 # Everything Jack says meets at his dialog component, whoever triggered it: the mod's own calls,
@@ -6597,7 +7357,9 @@ def _on_dialog_chatter(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
     """The lines the mod triggers itself, which come through the pawn's own component."""
     try:
         pc = _pc()
-        if pc is None or pc.Pawn is None or obj is not pc.Pawn.DialogComponent:
+        # the local player's own component, and only while that player is Jack: with the chatter setting below
+        # "Every time", other characters' lines were thinned out too (found 2026-09-29)
+        if pc is None or pc.Pawn is None or obj is not pc.Pawn.DialogComponent or not _ours(pc):
             return None
         tag = args.EventTag
         name = str(tag.Name) if tag is not None else ""
@@ -6654,7 +7416,7 @@ def _on_remote_inspire(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
         if _remote_inspire_logged < 6:
             _remote_inspire_logged += 1
             diag.info(f"{TAG} remote Inspire ({which}): {event.Name}")
-        queue_inspire_screen(which, "another player's Jack")
+        queue_inspire_screen(which, "another player's Jack", dialog=obj)
     except Exception:  # noqa: BLE001
         _log_once("inspire:remote", "remote Inspire failed: " + traceback.format_exc().splitlines()[-1])
 
@@ -6746,6 +7508,12 @@ def _skill_key_hold_tick(pc: UObject) -> None:
                 diag.info(f"{TAG} hold-to-retract: skill key held {HOLD_TO_END_SECONDS}s -> Digi-Jacks retracted")
 
 
+# Other mods' uses of the action-skill tap while the skill runs (Extra Skill Trees' Lateral Transfer: tap while
+# aiming at a Digi-Jack to swap places with it). A handler takes the controller and returns True when it took the
+# tap; On My Mark then does not fire. They are asked first, in order.
+ACTION_TAP_HANDLERS: list = []
+
+
 @hook("WillowGame.WillowUIInteraction:InputKey", Type.PRE)
 def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     diag.hcrumb("skills._on_input_key")
@@ -6772,6 +7540,12 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
             was_down, was_done = _skill_key_down_since, _skill_key_hold_done
             _skill_key_down_since, _skill_key_hold_done = 0.0, False
             if was_down and not was_done and digijack._active and not pc.Pawn.bIsInjured:
+                for handler in list(ACTION_TAP_HANDLERS):
+                    try:
+                        if handler(pc):
+                            return
+                    except Exception:  # noqa: BLE001
+                        _log_once("taphandler", "action-skill tap handler failed: " + traceback.format_exc().splitlines()[-1])
                 if not _omm_used and grade("OnMyMark", pc) > 0:      # the tap: On My Mark
                     _on_my_mark(pc)
             return
@@ -6789,7 +7563,7 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
         _log_once("ffyl:cast", "Potential FFYL cast failed: " + traceback.format_exc().splitlines()[-1])
 
 
-ALL_HOOKS = (_on_menu_closed, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter, _on_clone_amp_pre, _on_clone_amp_damage, _on_clone_amp_projectile, _on_ci_projectile, _on_ci_compare_object, _on_ci_compare_float, _on_winning_kill, _on_attempt_status, _on_remote_event,
+ALL_HOOKS = (_on_inspire_talk, _on_early_nova_skill_event, _on_menu_closed, _on_challenge_complete, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter, _on_clone_amp_pre, _on_clone_amp_damage, _on_clone_amp_projectile, _on_ci_projectile, _on_ci_compare_object, _on_ci_compare_float, _on_winning_kill, _on_attempt_status, _on_remote_event,
              _on_mip_reset_node, _on_skill_deactivate, _on_skill_activate)
 # probes only: registered while diagnostic logging is on (diag.set_enabled)
 diag.DIAG_HOOKS += [_on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act]
@@ -6803,7 +7577,7 @@ def _command(line: str, cmd_len: int) -> None:
     out = unrealsdk.logging.info
     try:
         if not parts or parts[0] == "help":
-            out(f"{TAG} doppelskill grade <leaf> | attr <path> | set <path> <value> | fire <leaf> <event> | active | gear | shield | sponsored | winning | amp [on|off|mode projectile|damage|multiplier] | level [up|xp|set] | respec | tree | starttime | inspire [inspired|disillusioned] [now]")
+            out(f"{TAG} doppelskill grade <leaf> | attr <path> | set <path> <value> | fire <leaf> <event> | active | gear | shield | sponsored | winning | amp [on|off|mode projectile|damage|multiplier] | level [up|xp|set] | respec | money [piles|reset] | relics | orphandot [fraction] | recallfast [on|off] | beamtest [seconds] | beamwidth <w> | beamfrom <f> <r> <u> | tree | starttime | inspire [inspired|disillusioned] [now]")
         elif parts[0] == "grade":
             out(f"{TAG} {parts[1]}: grade {grade(parts[1], pc)}")
         elif parts[0] == "yhmsshare":
@@ -6869,6 +7643,42 @@ def _command(line: str, cmd_len: int) -> None:
             out(f"{TAG} active skills: {names}")
         elif parts[0] == "gear":
             out(f"{TAG} Hyperion pieces {hyperion_gear_count(pc)}, ammo fullness {ammo_fullness(pc):.2f}, cash {_cash(pc)}")
+        elif parts[0] == "recallfast":
+            from . import digijack
+            if len(parts) > 1:
+                digijack.RECALL_FAST_END = parts[1].lower() in ("on", "1", "true", "yes")
+            out(f"{TAG} recall ends the skill at once: {'on' if digijack.RECALL_FAST_END else 'off (ends once the clones are gone)'}")
+        elif parts[0] == "orphandot":
+            global SPONSORED_SELF_DOT
+            if len(parts) > 1:
+                SPONSORED_SELF_DOT = float(parts[1])
+            out(f"{TAG} Sponsored By on the Orphan Maker: element DoT base = {SPONSORED_SELF_DOT:g} x the self-hit")
+        elif parts[0] == "relics":
+            out(drop_test_relics(pc))
+        elif parts[0] == "beamwidth" and len(parts) > 1:
+            global ON_MY_MARK_BEAM_WIDTH
+            ON_MY_MARK_BEAM_WIDTH = float(parts[1])
+            out(f"{TAG} On My Mark beam width {ON_MY_MARK_BEAM_WIDTH:g}; {omm_beam_test(pc)}")
+        elif parts[0] == "beamfrom" and len(parts) > 3:
+            ON_MY_MARK_BEAM_FROM[:] = [float(x) for x in parts[1:4]]
+            out(f"{TAG} On My Mark beam starts at {ON_MY_MARK_BEAM_FROM} (forward, right, up from the camera); {omm_beam_test(pc)}")
+        elif parts[0] == "beamtest":
+            out(omm_beam_test(pc, float(parts[1]) if len(parts) > 1 else 5.0))
+        elif parts[:2] == ["money", "reset"]:
+            # "For the Hoard!" and "Dolla Dolla Bills, Y'all" (GD_Challenges.Economy): their levels are the stat
+            # values below, so zeroing the stats puts every level back to be earned (and popped) again
+            stats = pc.PlayerStats
+            for stat in ("STAT_PLAYER_MOST_DOLLARS_HAD_ON_HAND", "STAT_PLAYER_DOLLARS_COLLECTED_FROM_CASH_DROPS"):
+                stats.SetIntStat(StatId=stat, Value=0, bSkipNotify=False)
+            out(f"{TAG} For the Hoard! and Dolla Dolla Bills, Y'all reset (their stats are 0); save and reload if the "
+                f"challenge screen still shows them done")
+        elif parts[0] == "money":
+            # cash piles dropped around the player, through Compound Interest's cash dropper (Pool_Money_1 rolls
+            # at the player's level): enough pickups to set off the cash challenges' popups
+            piles = int(parts[1]) if len(parts) > 1 else 30
+            loc = pc.Pawn.Location
+            _ci_cash_queue.append((float(loc.X), float(loc.Y), float(loc.Z) + 120.0, None, piles, "doppelskill money"))
+            out(f"{TAG} {piles} cash pile(s) on the way; the Money Is Power notes go to the log")
         elif parts[0] == "respec":
             # free respec for testing: the station's own path (ServerPurchaseSkillTreeReset) ends here after charging
             r = pc.ResetSkillTree(bIgnoreProficiencies=True, bIsCharacterLoad=False)

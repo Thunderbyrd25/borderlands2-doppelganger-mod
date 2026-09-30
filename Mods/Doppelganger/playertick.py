@@ -69,12 +69,14 @@ def _on_player_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFun
     _guard("characterslot.wrist_tick", characterslot.wrist_tick, obj, pawn, ours)
     # Runs for every character, not just Jack: the customization manager is shared, so his entries
     # have to be taken back out of it when someone else is playing (see customs.prune_if_not_ours).
-    from . import customs
+    from . import customs, dlcbundle
     # NOTE 2026-09-24: gating this on `pawn is not None` - so we only prune while someone else is
     # actually playing - stopped the cliff stand-in appearing, including for a brand new save that
     # had just been verified working. Reverted pending an explanation; the class-select screen not
     # letting Jack's head and skin be edited is the symptom that gating was meant to fix, and the
     # two are evidently the same mechanism pulling in opposite directions.
+    _guard("customs.pin_tick", customs.pin_tick)              # Gaige's own body art resident before any of Jack's
+    _guard("dlcbundle.gaige_bank_tick", dlcbundle.gaige_bank_tick, obj)   # and her own events bound to her own banks
     _guard("customs.prune_if_not_ours", customs.prune_if_not_ours, ours)
     if pawn is not None:                     # a character in play (not a menu or a load): who it is is settled
         from . import classmods
