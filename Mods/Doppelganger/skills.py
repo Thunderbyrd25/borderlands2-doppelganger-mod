@@ -1773,6 +1773,160 @@ def _sponsored_restore_dot(saved: list) -> None:
             pass
 
 
+# --- `doppelskill shieldwatch [s]`: what keeps Jack's shield short of full (2026-09-30) ---------------------------
+# A Transformer under the Orphan Maker case (Sponsored By's shock rolled on Jack) refills from the absorbed shock but
+# stays about 5% short of full (user). Nothing in the mod writes Jack's shield there, and the shock node is BL2's own
+# DmgType_Shock_Impact, so the watch logs every half second: the shield, the shield pool's attributes (its recharge
+# delay and rate among them), the pawn's status-effect properties, and every hit on him in between.
+SHIELD_WATCH_HOOKS = ("WillowGame.WillowPawn:AdjustDamage", "WillowGame.WillowPlayerPawn:TakeDamage",
+                      "WillowGame.WillowPawn:TakeDamage", "Engine.Pawn:TakeDamage")
+SHIELD_WATCH_ID = "doppel_shieldwatch"
+_shield_watch: dict = {}
+
+
+def _brief(v, depth: int = 0) -> str:
+    try:
+        if isinstance(v, (int, float, bool, str)):
+            return f"{v:.1f}" if isinstance(v, float) else str(v)
+        if isinstance(v, UObject):
+            s = f"{v.Class.Name}'{v.Name}'"
+            if depth == 0:
+                inner = []
+                for p in v.Class._properties():
+                    if any(k in p.Name for k in ("Status", "Effect")):
+                        inner.append(f"{p.Name}={_brief(getattr(v, p.Name), 1)}")
+                if inner:
+                    s += " {" + ", ".join(inner[:8]) + "}"
+            return s
+        if hasattr(v, "__len__"):
+            n = len(v)
+            return f"[{n}]" + (f" first {_brief(v[0], depth + 1)}" if n and depth < 2 else "")
+        return type(v).__name__
+    except Exception as e:  # noqa: BLE001
+        return f"? ({type(e).__name__})"
+
+
+def _shield_watch_hit(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    try:
+        if not _shield_watch or obj._path_name() != _shield_watch.get("pawn"):
+            return
+        dtype = args.DamageType.Name if getattr(args, "DamageType", None) is not None else "-"
+        causer = getattr(args, "DamageCauser", None)
+        amount = getattr(args, "InDamage", None)
+        if amount is None:
+            amount = getattr(args, "DamageAmount", None)
+        try:
+            fname = func.func.Name
+        except Exception:  # noqa: BLE001
+            fname = "hit"
+        _shield_watch["hits"].append(f"{fname} {dtype} {float(amount or 0):.0f} by "
+                                     f"{causer.Class.Name + ' ' + causer.Name if causer is not None else '-'}")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _shield_watch_stop(why: str) -> None:
+    for fn in SHIELD_WATCH_HOOKS:
+        try:
+            unrealsdk.hooks.remove_hook(fn, Type.PRE, SHIELD_WATCH_ID)
+        except Exception:  # noqa: BLE001
+            pass
+    if _shield_watch:
+        unrealsdk.logging.info(f"{TAG} shield watch ended ({why})")
+    _shield_watch.clear()
+
+
+def shield_watch_start(pc: UObject, seconds: float) -> str:
+    pawn = pc.Pawn if pc is not None else None
+    if pawn is None:
+        return "no pawn"
+    _shield_watch_stop("restarted")
+    attrs = []
+    try:
+        for a in unrealsdk.find_all("AttributeDefinition", exact=False):
+            path = a._path_name()
+            if path.startswith("D_Attributes.ShieldResourcePool."):
+                attrs.append(path)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        status = [p.Name for p in pawn.Class._properties()        # the component, not the 30 modifier floats
+                  if "Status" in p.Name and "Modifier" not in p.Name and "VfTable" not in p.Name and not p.Name.startswith("b")]
+    except Exception:  # noqa: BLE001
+        status = []
+    _shield_watch.update(until=time.monotonic() + seconds, next=0.0, attrs=sorted(attrs), status=status, hits=[],
+                         pawn=pawn._path_name(), started=time.monotonic())
+    for fn in SHIELD_WATCH_HOOKS:
+        try:
+            unrealsdk.hooks.add_hook(fn, Type.PRE, SHIELD_WATCH_ID, _shield_watch_hit)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        shield = pawn.ShieldArmor if hasattr(pawn, "ShieldArmor") else None
+    except Exception:  # noqa: BLE001
+        shield = None
+    unrealsdk.logging.info(f"{TAG} shield watch: {seconds:.0f} s; pool attributes: "
+                           + (", ".join(a.split(".")[-1] for a in attrs) or "none found")
+                           + f"; status properties: {', '.join(status) or 'none'}; shield item {_brief(shield, 1)}")
+    return f"shield watch on for {seconds:.0f} s: reproduce it, then send the log"
+
+
+def shield_watch_tick(pc: UObject) -> None:
+    if not _shield_watch:
+        return
+    now = time.monotonic()
+    if now > _shield_watch["until"]:
+        _shield_watch_stop("time")
+        return
+    if now < _shield_watch["next"]:
+        return
+    _shield_watch["next"] = now + 0.5
+    pawn = pc.Pawn
+    if pawn is None or pawn._path_name() != _shield_watch["pawn"]:
+        return
+    try:
+        parts = [f"shield {float(pawn.GetShieldStrength()):.0f}/{float(pawn.GetMaxShieldStrength()):.0f}"]
+        vals = []
+        for path in _shield_watch["attrs"]:
+            v = attr_value(path, pawn)
+            if v is not None:
+                vals.append(f"{path.split('.')[-1].replace('Shield', '')} {v:g}")
+        parts.append("pool: " + ", ".join(vals))
+        parts.append("status: " + "; ".join(f"{n}={_brief(getattr(pawn, n))}" for n in _shield_watch["status"]))
+        hits = _shield_watch["hits"]
+        if hits:
+            parts.append(f"hits since last: {len(hits)}: " + " | ".join(hits[-4:]))
+            hits.clear()
+        unrealsdk.logging.info(f"{TAG} shield watch +{now - _shield_watch['started']:.1f}s: " + " / ".join(parts))
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.info(f"{TAG} shield watch sample failed: " + traceback.format_exc().splitlines()[-1])
+
+
+# The self raise waits for the self-hit to land. It ran from the damage hook's PRE, before the hit: with a Transformer
+# the shock it rolled was absorbed into a still-full shield (nothing to fill), then the self-hit took its share, so the
+# shield sat one self-hit short of full for as long as the Orphan Maker fired (shieldwatch, 2026-09-30: 7357366 max,
+# 310901 per hit, held at 7046465 through every shot, full only ~15 s after the last). Raised from the tick instead, the
+# absorbed shock refills what the hit just took.
+_orphan_self_pending: list[float] = []
+
+
+def orphan_self_tick(pc: UObject) -> None:
+    if not _orphan_self_pending:
+        return
+    hits = _orphan_self_pending[:4]
+    _orphan_self_pending.clear()
+    pawn = pc.Pawn
+    if pawn is None or not _orphan_self_on():
+        return
+    for self_hit in hits:
+        _sponsored_self_damage_scale()
+        saved = _sponsored_self_dot(self_hit)
+        try:
+            _sponsored_damaged_enemy(pc, pawn)
+        finally:
+            _sponsored_restore_dot(saved)
+
+
 def _is_orphan_self_hit(dtype: str, causer, pc: UObject) -> bool:
     """The Orphan Maker's hit on its user. Not a gun hit (measured 2026-09-29: the generic DamageType, and the causer is
     a Behavior_CauseDamage node, the weapon's own self-damage behaviour), so it is known by that node: one of the
@@ -2204,13 +2358,8 @@ def _on_clone_amp_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
                 # comes only with the Maliwan bonus, i.e. a Maliwan gun held just before)
                 orphan = _is_orphan_self_hit(dtype, args.DamageCauser, pc)
                 _orphan_note(dtype, args.DamageCauser, orphan)
-                if orphan:
-                    _sponsored_self_damage_scale()
-                    saved = _sponsored_self_dot(float(args.InDamage))
-                    try:
-                        _sponsored_damaged_enemy(pc, obj)
-                    finally:
-                        _sponsored_restore_dot(saved)
+                if orphan and len(_orphan_self_pending) < 8:
+                    _orphan_self_pending.append(float(args.InDamage))     # raised once the hit has landed
             return
     except Exception:  # noqa: BLE001
         pass
@@ -4410,6 +4559,9 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         amp_tick()                           # the clones' amp shields, spent outside the damage stack
         winning_tick()                       # and Winning's restore when a kill refreshed it
         mip_spend_tick(obj)                  # and a cash drop that stayed down: Money Is Power's spend
+        mip_load_reset_tick(obj)             # and the stacks a save load must not carry over
+        orphan_self_tick(obj)                # and the Orphan Maker case's Sponsored By raise, after its hit landed
+        shield_watch_tick(obj)               # `doppelskill shieldwatch`, while it runs
         diag.section("skills.tick amp+winning", t)
     except Exception:
         _log_once("progression:tick", "progression tick failed: " + traceback.format_exc().splitlines()[-1])
@@ -4590,6 +4742,49 @@ def _mip_skill_note(skill: UObject, what: str) -> None:
                 _mip_note("restore", "switched straight back on: stacks put back (" + ", ".join(restored) + ")")
     except Exception:  # noqa: BLE001
         _log_once("mip:restore", "Money Is Power restore failed: " + traceback.format_exc().splitlines()[-1])
+
+
+# The stacks are a DesignerAttributeDefinition (Scope Local): the engine keeps the value per context object, and the
+# zero the skill writes as the save-quit tears the world down does not reliably reach the next session. Players who
+# saved, quit and went straight back in kept their stacks (user, 2026-09-30); TPS starts every load at none. So reaching
+# the main menu (characterslot's FrontendGFxMovie Start hook) and a Jack save load (its FinishSaveGameLoad hook) arm a
+# reset, done once his pawn is in play. Both are needed: a quick Continue with the same character loads no save (the
+# first test: no FinishSaveGameLoad between the save-quit and the way back in). Fast travel does neither, so the stacks
+# still ride through level changes as they do in TPS.
+MIP_LOAD_RESET_DELAY = 1.0
+_mip_load_reset: dict = {}     # {'armed': monotonic time} while a reset is due
+
+
+def mip_reset_on_load() -> None:
+    """From Jack's save load: zero Money Is Power's stacks once his pawn is in play."""
+    _mip_load_reset["armed"] = time.monotonic()
+    _mip_load_reset.pop("seen", None)
+    _mip_saved.clear()         # a switch-off from the session that ended is never put back
+
+
+def mip_load_reset_tick(pc: UObject) -> None:
+    if "armed" not in _mip_load_reset:
+        return
+    pawn = pc.Pawn
+    if pawn is None:
+        return
+    now = time.monotonic()
+    seen = _mip_load_reset.setdefault("seen", now)
+    if now - seen < MIP_LOAD_RESET_DELAY:
+        return
+    _mip_load_reset.clear()
+    from . import characterslot
+    body = characterslot.character_pawn(pc)
+    zeroed = []
+    for label, ctx in (("controller", pc), ("body", body)):
+        value = attr_value(MIP_STACKS, ctx) if ctx is not None else None
+        if value and set_attr(MIP_STACKS, ctx, 0.0):
+            zeroed.append(f"{value:.0f} on the {label}")
+    if zeroed:
+        unrealsdk.logging.info(f"{TAG} Money Is Power: stacks left over from the last session cleared ("
+                               + ", ".join(zeroed) + ")")
+    else:
+        unrealsdk.logging.info(f"{TAG} Money Is Power: load check, no stacks carried over")
 
 
 @hook("WillowGame.WillowPlayerController:ClientOnChallengeComplete", Type.POST, hook_identifier="doppel_mip_challenge")
@@ -5175,7 +5370,7 @@ def make_options() -> list:
         "Integrity explosions", True, "On", "Off",
         description="The burst Integrity sets off on an enemy when its bonus damage lands. Off if "
                     "you would rather see what you are shooting at.",
-        on_change_anytime=lambda option, value: _integrity_changed(value))
+        **diag.on_change(lambda option, value: _integrity_changed(value)))
     _ci_cash_option = BoolOption(
         "Compound Interest drops cash", False, "On", "Off",
         description="When Compound Interest pays out, the enemy also drops one money pile at its level for "
@@ -5186,7 +5381,7 @@ def make_options() -> list:
         "Lean On Me slag shot", False, "On", "Off",
         description="Lean On Me's bonus Digi-Jack shot deals slag instead of corrosive. The skill's "
                     "description changes to match.",
-        on_change_anytime=lambda option, value: _lean_changed())
+        **diag.on_change(lambda option, value: _lean_changed()))
     _nova_option = SpinnerOption(
         "Digi-Jack nova radius", NOVA_CHOICES[0], list(NOVA_CHOICES),
         description="With You Have My Shield and a nova shield, how far the Digi-Jacks' novas reach "
@@ -7655,6 +7850,8 @@ def _command(line: str, cmd_len: int) -> None:
             out(f"{TAG} Sponsored By on the Orphan Maker: element DoT base = {SPONSORED_SELF_DOT:g} x the self-hit")
         elif parts[0] == "relics":
             out(drop_test_relics(pc))
+        elif parts[0] == "shieldwatch":
+            out(f"{TAG} " + shield_watch_start(pc, float(parts[1]) if len(parts) > 1 else 30.0))
         elif parts[0] == "beamwidth" and len(parts) > 1:
             global ON_MY_MARK_BEAM_WIDTH
             ON_MY_MARK_BEAM_WIDTH = float(parts[1])

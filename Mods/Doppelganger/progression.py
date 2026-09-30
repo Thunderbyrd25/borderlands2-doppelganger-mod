@@ -42,17 +42,17 @@ def make_options() -> list:
         "Single-point row", TIER_CHOICES[0], list(TIER_CHOICES),
         description="Points needed in each tree's single-skill row to open the next. The Pre-Sequel asks 1, "
                     "Borderlands 2 asks 5. Raising it refunds your points.",
-        on_change_anytime=lambda option, value: _tiers_changed(value))       # called before the value updates
+        **diag.on_change(lambda option, value: _tiers_changed(value)))       # called before the value updates
     _level_option = SpinnerOption(
         "Action skill level", LEVEL_CHOICES[1], list(LEVEL_CHOICES),
         description="Level Jack gets his first skill point and Expendable Assets at. The Pre-Sequel uses 3, "
                     "Borderlands 2 uses 5. Raising it refunds your points.",
-        on_change_anytime=lambda option, value: _first_point_changed(value))
+        **diag.on_change(lambda option, value: _first_point_changed(value)))
     _total_option = BoolOption(
         "Pre-Sequel skill point total", False,
         description="Stop at 68 skill points, what The Pre-Sequel gives over 70 levels. Leave it off for "
                     "Borderlands 2's 76. Unspent points are recounted.",
-        on_change_anytime=lambda option, value: _recount_soon())
+        **diag.on_change(lambda option, value: _recount_soon()))
     return [_tier_option, _level_option, _total_option]
 
 

@@ -71,6 +71,39 @@ def set_enabled(on: bool) -> None:
     unrealsdk.logging.info(f"{TAG} diagnostic logging {'on' if on else 'off'} ({len(DIAG_HOOKS)} probe hooks)")
 
 
+# mods_base 1.12 (SDK 3.8) renamed ValueOption's on_change to on_change_anytime, same behaviour, and
+# older ones reject the new name: "DropdownOption.__init__() got an unexpected keyword argument
+# 'on_change_anytime'", the mod failed to import and every Jack save read as corrupt (a player on an
+# older SDK, 2026-09-30). Options pass their callback through on_change(), which uses whichever name
+# the installed mods_base takes.
+_on_change_name: str | None = None
+
+
+def on_change(callback) -> dict:
+    """`**diag.on_change(cb)` in an option's constructor: cb runs on every change of its value."""
+    global _on_change_name
+    if _on_change_name is None:
+        try:
+            import inspect
+            from mods_base import BoolOption
+            params = inspect.signature(BoolOption).parameters
+            _on_change_name = "on_change_anytime" if "on_change_anytime" in params else "on_change"
+        except Exception:  # noqa: BLE001
+            _on_change_name = "on_change_anytime"
+    return {_on_change_name: callback}
+
+
+def sdk_note() -> str:
+    """The mods_base and Python versions, for the support log."""
+    import sys
+    try:
+        import mods_base
+        base = getattr(mods_base, "__version__", "?")
+    except Exception:  # noqa: BLE001
+        base = "?"
+    return f"mods_base {base}, Python {sys.version.split()[0]}"
+
+
 def make_option():
     """The BoolOption for build_mod(options=...); its saved value applies as the settings load."""
     global _option
@@ -78,7 +111,7 @@ def make_option():
     _option = BoolOption("Diagnostic logging", False,
                          description="Write the mod's detailed log to the SDK log. Turn it on, reproduce the bug, "
                                      "then send Binaries\\Win32\\Plugins\\unrealsdk.log.",
-                         on_change_anytime=lambda option, value: set_enabled(value))
+                         **on_change(lambda option, value: set_enabled(value)))
     return _option
 
 

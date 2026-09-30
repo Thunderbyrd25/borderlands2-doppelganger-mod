@@ -767,10 +767,11 @@ def _inspire_changed(value) -> None:
 def make_inspire_option():
     global _inspire_option
     from mods_base import SpinnerOption
+    from . import diag
     choices = [INSPIRE_FOLLOW] + tps_voice_languages()
     _inspire_option = SpinnerOption(
         "Inspire language", INSPIRE_FOLLOW, choices,
-        on_change_anytime=lambda option, value: _inspire_changed(value),
+        **diag.on_change(lambda option, value: _inspire_changed(value)),
         description="The language Jack's Inspire lines are spoken in; the rest of the game is untouched. "
                     "Only applies next launch: the game holds its own audio open.")
     return _inspire_option

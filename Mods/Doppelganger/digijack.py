@@ -3164,7 +3164,7 @@ def make_chatter_option():
         "Jack's chatter", CHATTER_CHOICES[0], list(CHATTER_CHOICES),
         description="How often Jack says any of his own lines: clones, action skill, Sponsored By, "
                     "Leadership and the rest. Inspire is never held back.",
-        on_change_anytime=lambda option, value: _chatter_changed(value))
+        **diag.on_change(lambda option, value: _chatter_changed(value)))
     return _chatter_option
 
 
@@ -3321,10 +3321,14 @@ def kill_clone(path: str, label: str = "") -> dict | None:
     return None
 
 
-def spawn_clone_at(location, side: float, label: str = "") -> UObject | None:
+def spawn_clone_at(location, side: float, label: str = "", extra: bool = False) -> UObject | None:
     """A Digi-Jack at a given spot (Lateral Transfer puts one where Jack stood), spawned and registered the way the
     upkeep loop spawns a replacement, so the loop does not top up past MAX_CLONES. None while the skill is not
-    running."""
+    running.
+
+    extra=True (Divide and Conquer) registers one on top of the set instead: it is left out of the MAX_CLONES count
+    and the taken sides, so the loop keeps the usual two as well, and it is never leashed, so it only dies to damage
+    and decay. It retires with the others when the skill ends, and its death runs the usual death path."""
     global _spawn_serial
     skill = _action_skill
     if not _active or skill is None or _duration_expired:
@@ -3338,11 +3342,14 @@ def spawn_clone_at(location, side: float, label: str = "") -> UObject | None:
     path = _pawn_path(new_pawn) if new_pawn is not None else None
     if path is None:
         return None
-    _clones.append({"path": path, "side": side, "spawned": _game_now(), "cfx": _pending_cfx.pop(path, False), "badass": badass,
-                    "health_mult": skills.clone_health_multiplier(badass),
-                    "spawn_health_fraction": skills.optimism_spawn_health_fraction()})
-    diag.info(f"[Doppelganger] clone spawned for {label or 'another mod'} at ({location[0]:.0f}, {location[1]:.0f}, "
-              f"{location[2]:.0f}): {new_pawn}")
+    entry = {"path": path, "side": side, "spawned": _game_now(), "cfx": _pending_cfx.pop(path, False), "badass": badass,
+             "health_mult": skills.clone_health_multiplier(badass),
+             "spawn_health_fraction": skills.optimism_spawn_health_fraction()}
+    if extra:
+        entry["extra"] = True
+    _clones.append(entry)
+    diag.info(f"[Doppelganger] {'extra ' if extra else ''}clone spawned for {label or 'another mod'} at "
+              f"({location[0]:.0f}, {location[1]:.0f}, {location[2]:.0f}): {new_pawn}")
     return new_pawn
 
 
@@ -3872,7 +3879,7 @@ def make_appearance_option():
         head = DropdownOption(f"{title} head", HEAD_SAME, [HEAD_SAME] + heads, display_name=f"{title} head",
                               description="The head this Digi-Jack wears, from the heads you have unlocked. "
                                           "Same as Jack follows whatever head you have on.",
-                              on_change_anytime=lambda option, value: _head_choice_changed(value))
+                              **diag.on_change(lambda option, value: _head_choice_changed(value)))
         _head_options[side] = head
         children += [opt, head]
     return NestedOption("Digi-Jack appearance", children,
@@ -8029,8 +8036,8 @@ def _tick_lifecycle() -> None:
             health = pawn.GetHealth()
             if health <= 0:
                 reason = "died"
-            elif _distance(_pc.Pawn.Location, pawn.Location) > LEASH_DISTANCE:
-                reason = "leashed"
+            elif not entry.get("extra") and _distance(_pc.Pawn.Location, pawn.Location) > LEASH_DISTANCE:
+                reason = "leashed"          # extra clones (spawn_clone_at(extra=True)) are never leashed
             else:
                 # Per-clone tick clock: the first 10% tick lands
                 # DECAY_START_SECONDS after the spawn (the summon effect's
@@ -8106,7 +8113,8 @@ def _tick_lifecycle() -> None:
     # used that live pawn as its spawn template; the archetype fallback in
     # _spawn_clone is what lifts that restriction.
     global _last_spawn_attempt_time
-    alive = len(_clones) + (1 if skill.DeathTrap is not None else 0)
+    # extra clones (spawn_clone_at(extra=True)) sit on top of the set: not counted here, not holding a side below
+    alive = sum(1 for e in _clones if not e.get("extra")) + (1 if skill.DeathTrap is not None else 0)
     # The RESPAWN_DELAY gate is for replacements after a death; the initial
     # fill should put every clone down at once, so it only applies once the
     # first spawn has happened.
@@ -8131,7 +8139,7 @@ def _tick_lifecycle() -> None:
         _last_spawn_attempt_time = now
         if initial_fill:
             _initial_spawns += 1
-        taken = {round(e["side"], 3) for e in _clones}
+        taken = {round(e["side"], 3) for e in _clones if not e.get("extra")}
         if skill.DeathTrap is not None:
             taken.add(round(NATIVE_SIDE, 3))
         side = next((s for s in CLONE_SIDES if round(s, 3) not in taken), CLONE_SIDES[-1])

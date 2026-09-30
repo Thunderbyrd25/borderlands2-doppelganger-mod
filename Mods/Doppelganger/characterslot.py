@@ -1742,6 +1742,11 @@ def _fix_unloaded_dlc_load_result(
             if note:
                 diag.info(f"[Doppelganger] customs: Jack save load: {note}")
             classmods.ensure_materials("Jack save load")   # before the stand-in that shows his class mod
+            try:
+                from . import skills                       # Money Is Power starts every load at no stacks
+                skills.mip_reset_on_load()
+            except Exception:  # noqa: BLE001
+                unrealsdk.logging.error("[Doppelganger] Money Is Power load reset: " + traceback.format_exc().splitlines()[-1])
             from . import hudslot                          # Sponsored By's large HUD slot: its package loads here, not in a tick
             unrealsdk.logging.info("[Doppelganger] hud: Jack save load: " + hudslot.on_jack_save_load())
             try:
@@ -2530,6 +2535,11 @@ def _register_on_frontend_start(obj: UObject, args: WrappedStruct, ret: None, fu
         cls = ""
     if "Frontend" in cls:
         _early_register(f"{cls}:Start")
+        try:
+            from . import skills                   # the main menu: whatever comes next starts Money Is Power at none
+            skills.mip_reset_on_load()
+        except Exception:  # noqa: BLE001
+            unrealsdk.logging.error("[Doppelganger] Money Is Power menu reset: " + traceback.format_exc().splitlines()[-1])
 
 
 ALL_HOOKS = (

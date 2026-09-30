@@ -34,7 +34,7 @@ from . import progression  # noqa: F401  TPS or BL2 skill progression rules (thr
 from . import hudslot  # noqa: F401  Sponsored By's large HUD slot (doppelhud, step 1: tray injection test)
 
 __author__ = "Isaac"
-__version__ = "0.9.9"
+__version__ = "0.9.9.1"
 
 HOOKS = (
     digijack._on_started,
@@ -62,6 +62,11 @@ HOOKS = (
     *customs.ALL_HOOKS,
 )
 diag.instrument(HOOKS)      # wraps each callback with a timer before the mod enables them
+
+try:
+    _unrealsdk.logging.info(f"[Doppelganger] {__version__} on {diag.sdk_note()}")
+except Exception:  # noqa: BLE001
+    pass
 
 _mod = build_mod(
     name="Doppelganger",

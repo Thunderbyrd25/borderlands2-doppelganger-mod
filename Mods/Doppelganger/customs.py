@@ -1247,7 +1247,7 @@ def make_option():
     _unlock_all_option = BoolOption(
         "Unlock all cosmetics", False, "On", "Off",
         description="Every one of Jack's heads and skins available without finding them. Off leaves what is unlocked as it is.",
-        on_change_anytime=changed)
+        **diag.on_change(changed))
     return _unlock_all_option
 
 
