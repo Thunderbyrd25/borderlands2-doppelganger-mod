@@ -381,6 +381,18 @@ def _stamp(entry: dict, stamps: dict) -> None:
     os.replace(tmp, STAMPS)
 
 
+# The Inspire subtitle files (0.9.9) are plain copies of the player's own Pre-Sequel localization. A Linux player on
+# the native Pre-Sequel port (its files under steamassets/) had the English three in a different version and the other
+# languages not at all, and because every launch planned those 21 files again, "new files: restart" never cleared and
+# Jack's slot stayed off for good (2026-10-01). They are optional now: a missing source leaves the file out without a
+# word or a restart, and a different version of the source is copied as it is and recorded as accepted.
+def optional_target(entry: dict) -> bool:
+    return "copy" in entry and "/Compat/Localization/" in entry["path"] and "/WillowGame." not in entry["path"]
+
+
+VARIANT = "variant:"
+
+
 def target_ok(entry: dict, stamps: dict | None = None) -> bool:
     """The file on disk is the manifest's file, or one we deliberately rewrote: by the stamp when
     size and mtime still match, else by hash.
@@ -394,8 +406,12 @@ def target_ok(entry: dict, stamps: dict | None = None) -> bool:
     p = target_path(entry)
     if not os.path.isfile(p):
         return False
-    over = _inspire_overrides().get(entry["path"])
     st = os.stat(p)
+    if optional_target(entry):
+        v = (_stamps() if stamps is None else stamps).get(entry["path"])
+        if v and len(v) >= 3 and str(v[2]).startswith(VARIANT) and v[0] == st.st_size and v[1] == st.st_mtime_ns:
+            return True                  # the player's own version of the source, copied and accepted
+    over = _inspire_overrides().get(entry["path"])
     if st.st_size != entry["size"]:
         return bool(over) and over.get("sha1") == sha1_file(p)
     stamps = _stamps() if stamps is None else stamps
@@ -452,16 +468,33 @@ def build_bytes(entry: dict, sources: Sources) -> bytes:
 
 
 def build_one(entry: dict, sources: Sources, stamps: dict) -> None:
-    data = build_bytes(entry, sources)
-    if len(data) != entry["size"] or hashlib.sha1(data).hexdigest() != entry["sha1"]:
-        raise ValueError(f"{entry['path']}: built {len(data)} B, hash mismatch (a source file differs from the one the release was made with)")
+    variant = None
+    if optional_target(entry):
+        with open(sources.resolve(entry["copy"]), "rb") as fh:
+            data = fh.read()
+        digest = hashlib.sha1(data).hexdigest()
+        if len(data) != entry["size"] or digest != entry["sha1"]:
+            variant = digest                 # the player's own version of a text file: copied as it is
+    else:
+        data = build_bytes(entry, sources)
+        if len(data) != entry["size"] or hashlib.sha1(data).hexdigest() != entry["sha1"]:
+            raise ValueError(f"{entry['path']}: built {len(data)} B, hash mismatch (a source file differs from the one the release was made with)")
     p = target_path(entry)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     tmp = p + ".doppelbuild"
     with open(tmp, "wb") as fh:
         fh.write(data)
     os.replace(tmp, p)
-    _stamp(entry, stamps)
+    if variant is None:
+        _stamp(entry, stamps)
+        return
+    st = os.stat(p)
+    stamps[entry["path"]] = [st.st_size, st.st_mtime_ns, VARIANT + variant]
+    os.makedirs(ASSETS_DIR, exist_ok=True)
+    tmp = STAMPS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(stamps, fh)
+    os.replace(tmp, STAMPS)
 
 
 def missing_sources(entries, sources: Sources):
@@ -648,6 +681,13 @@ def _write_voice_from_tps(lang: str, bank_src: str, stream_src: str, root_src: s
         quince = wb.Pck(fh.read())
     bank = wb.Bank(quince.bank(QUINCE_VOICE_BANK))
     bank.remap_u32(BUS_REMAP_VOICE, expect={k: 1 for k in BUS_REMAP_VOICE})
+    # Jack's routes as in the English pack: his voice at a BL2 character's level, his spoken lines on a callouts
+    # sub-bus so the Player Callouts setting works on him (wwise_bank_tool.JACK_VOICE_ROUTES). The other languages
+    # never had the 0.9.9 level fix: they were still 7 dB down (2026-10-01).
+    routed = bank.apply_jack_voice_routes()
+    want_routes = len(wb.JACK_VOICE_ROUTES) + len(wb.JACK_CALLOUT_CONTAINERS)
+    if len(routed) != want_routes:
+        _log(f"voice routes for {lang}: {len(routed)} of {want_routes} nodes found; the rest keep TPS's")
     bank.rename(OUR_VOICE_BANK)
     problems = bank.validate()
     if problems:
@@ -772,8 +812,7 @@ def make_inspire_option():
     _inspire_option = SpinnerOption(
         "Inspire language", INSPIRE_FOLLOW, choices,
         **diag.on_change(lambda option, value: _inspire_changed(value)),
-        description="The language Jack's Inspire lines are spoken in; the rest of the game is untouched. "
-                    "Only applies next launch: the game holds its own audio open.")
+        description="Language of Jack's Inspire lines only. Applies after a restart.")
     return _inspire_option
 
 
@@ -1226,7 +1265,13 @@ def startup() -> str:
         _startup_note = ("Borderlands: The Pre-Sequel was not found; Jack's files cannot be built. "
                          "Install TPS, or tell the mod where it is: doppelsetup path <folder>")
         return _startup_note
-    restart_needed = any(not os.path.isfile(target_path(e)) for e in todo)
+    todo = drop_unavailable_optional(todo, tps)
+    if not todo:
+        langs = ensure_voice_mirrors()
+        ensure_inspire_language()
+        _startup_note = f"all {len(ok)} game files present" + (f"; voice mirrored for {', '.join(langs)}" if langs else "")
+        return _startup_note
+    restart_needed = any(not os.path.isfile(target_path(e)) for e in todo if not optional_target(e))
     first = [e for e in todo if e["path"] in IMPORT_TIME]
     later = [e for e in todo if e["path"] not in IMPORT_TIME]
     if first:
@@ -1237,6 +1282,24 @@ def startup() -> str:
     _startup_note = (f"building {len(todo)} of {len(ok) + len(todo)} game files from {tps} ({len(first)} before the menu, {len(later)} in the background)"
                      + ("; new files: the game must be restarted once they are done" if restart_needed else ""))
     return _startup_note
+
+
+_optional_left_out = 0
+
+
+def drop_unavailable_optional(todo: list, tps_root: str) -> list:
+    """The optional files whose source is not in this Pre-Sequel install: left out (one log line per launch)."""
+    global _optional_left_out
+    sources = Sources(tps_root)
+    keep, gone = [], []
+    for e in todo:
+        (gone if optional_target(e) and sources.resolve(e["copy"]) is None else keep).append(e)
+    if gone and not _optional_left_out:
+        langs = sorted({e["path"].split("/Localization/")[1].split("/")[0] for e in gone})
+        _log(f"Inspire subtitles: {len(gone)} file(s) not in your Pre-Sequel install ({', '.join(langs)}); "
+             f"those languages show the lines without subtitles")
+    _optional_left_out = len(gone)
+    return keep
 
 
 _finished_seen = False
@@ -1315,10 +1378,12 @@ def _command(line: str, cmd_len: int) -> None:
         elif parts[0] == "build":
             clear_removal()
             ok, todo = plan()
+            tps = find_tps()
+            if todo and tps is not None:
+                todo = drop_unavailable_optional(todo, tps)
             if not todo:
                 out(f"{TAG} nothing to build ({len(ok)} files up to date)")
                 return
-            tps = find_tps()
             if tps is None:
                 out(f"{TAG} TPS not found; doppelsetup path <folder>")
                 return
@@ -1326,7 +1391,7 @@ def _command(line: str, cmd_len: int) -> None:
             if gone:
                 out(f"{TAG} {len(gone)} source file(s) missing or different: {gone[:6]}")
             global restart_needed
-            if any(not os.path.isfile(target_path(e)) for e in todo):
+            if any(not os.path.isfile(target_path(e)) for e in todo if not optional_target(e)):
                 restart_needed = True         # new files: the engine's package cache will not know them until a restart
             start_background(todo, tps)
             out(f"{TAG} building {len(todo)} file(s) in the background from {tps}")

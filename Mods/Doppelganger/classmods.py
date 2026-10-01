@@ -1229,10 +1229,74 @@ def _before_loot_spawn(obj: UObject, args: WrappedStruct, ret: None, func: Bound
 ALL_HOOKS += (_before_pool_roll, _before_loot_spawn)
 
 
+# The full check below ran its five parts in one frame, once per map and every minute after: one of the mod's worst
+# single frames (characterslot.mesh_tick worst 28.9 ms, doppelperf 2026-09-30). The parts now run one per frame on
+# consecutive frames; only the last one acts on what the others found.
+_full_stage = 0
+_full_found: dict = {}
+
+
+def _customs_ensure() -> None:
+    from . import customs
+    try:
+        from mods_base import get_pc
+        pc = get_pc()
+        customs.ensure_defaults_unlocked(pc)
+        customs.ensure_unlock_all(pc)
+        from . import characterslot
+        customs.ensure_pawn_customized(characterslot.character_pawn(pc))
+    except Exception:
+        pass
+
+
+def _full_check_step() -> None:
+    global _full_stage
+    from . import customs
+    _t = time.perf_counter()
+    stage = _full_stage
+    if stage == 1:
+        _full_found["reg"] = _registered()
+        diag.section("classmods.tick registered?", _t)
+    elif stage == 2:
+        # The materials left setup() on 2026-09-24 (they are built on demand, see ensure_materials);
+        # this tick only ever runs with Jack in play, so ask for them here too. It used to gate the
+        # customization re-registration below on _materials_applied(), which setup() no longer makes
+        # true, so after another character's preview pruned Jack's list nothing ever put it back and
+        # his cliff stand-in had no head or skin to wear (user, 2026-09-25).
+        ensure_materials("tick")
+        diag.section("classmods.tick materials", _t)
+    elif stage == 3:
+        _customs_ensure()
+        diag.section("classmods.tick customs ensure_*", _t)
+    elif stage == 4:
+        _full_found["pools"], _full_found["creg"] = _pools_bound(), customs.registered()
+        diag.section("classmods.tick pools+registered", _t)
+    else:
+        _full_stage = 0
+        _ensure_class_lists()                    # logs its own adds
+        diag.section("classmods.tick class lists", _t)
+        reg, pools, creg = _full_found.get("reg"), _full_found.get("pools"), _full_found.get("creg")
+        _full_found.clear()
+        if reg and pools and creg:
+            return
+        if reg and pools:                            # only the customization list needs re-adding
+            _log("customs: " + customs.register())
+            return
+        try:
+            _log("re-registered: " + setup(force=True))
+        except Exception:
+            _log("setup failed: " + traceback.format_exc())
+        return
+    _full_stage = stage + 1
+
+
 def tick() -> None:
     """From the Jack player tick (after rooting.tick): bind everything once the package is resident,
     retrying every few seconds until it is; afterwards make sure the SKU set is still registered."""
-    global _next_try
+    global _next_try, _full_stage
+    if _full_stage:
+        _full_check_step()                   # a full check in progress: its next part, this frame
+        return
     now = time.monotonic()
     if now < _next_try:
         return
@@ -1245,47 +1309,14 @@ def tick() -> None:
         # only the cheap work
         if now < _full_check_at:
             ensure_materials("tick")
-            from . import customs
-            try:
-                from mods_base import get_pc
-                pc = get_pc()
-                customs.ensure_defaults_unlocked(pc)
-                customs.ensure_unlock_all(pc)
-                from . import characterslot
-                customs.ensure_pawn_customized(characterslot.character_pawn(pc))
-            except Exception:
-                pass
+            _customs_ensure()
             diag.section("classmods.tick cheap", _t)
             return
         _full_check_at = now + FULL_CHECK_SECONDS
-        reg = _registered()
-        _t = diag.section("classmods.tick registered?", _t)
-        # The materials left setup() on 2026-09-24 (they are built on demand, see ensure_materials);
-        # this tick only ever runs with Jack in play, so ask for them here too. It used to gate the
-        # customization re-registration below on _materials_applied(), which setup() no longer makes
-        # true, so after another character's preview pruned Jack's list nothing ever put it back and
-        # his cliff stand-in had no head or skin to wear (user, 2026-09-25).
-        ensure_materials("tick")
-        _t = diag.section("classmods.tick materials", _t)
-        from . import customs
-        try:
-            from mods_base import get_pc
-            pc = get_pc()
-            customs.ensure_defaults_unlocked(pc)
-            customs.ensure_unlock_all(pc)
-            from . import characterslot
-            customs.ensure_pawn_customized(characterslot.character_pawn(pc))
-        except Exception:
-            pass
-        _t = diag.section("classmods.tick customs ensure_*", _t)
-        pools, creg = _pools_bound(), customs.registered()
-        diag.section("classmods.tick pools+registered", _t)
-        _ensure_class_lists()                    # logs its own adds
-        if reg and pools and creg:
-            return
-        if reg and pools:                            # only the customization list needs re-adding
-            _log("customs: " + customs.register())
-            return
+        _full_found.clear()
+        _full_stage = 1
+        _full_check_step()
+        return
     try:
         how = setup(force=_done)
         if _done:
@@ -1295,8 +1326,10 @@ def tick() -> None:
 
 
 def reset() -> None:
-    global _done
+    global _done, _full_stage
     _done = False
+    _full_stage = 0                  # a check that was half done belongs to the map that went
+    _full_found.clear()
     global _full_check_at, _managers_cache_until
     _full_check_at = 0.0             # a new map: run the full checks on the next tick
     _managers_cache_until = 0.0

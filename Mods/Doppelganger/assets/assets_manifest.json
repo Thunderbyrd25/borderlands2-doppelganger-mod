@@ -5108,7 +5108,7 @@
   {
    "path": "DLC/Doppelganger/Compat/Audio/English(US)/Audio_Banks_doppelganger.pck",
    "size": 232203,
-   "sha1": "03b3f3c07dff81ac530e838079e9f3cd7ea9230e",
+   "sha1": "917a1c33843d323a1d69f5f0c68240b421943317",
    "delta": "DLC__Doppelganger__Compat__Audio__EnglishUS__Audio_Banks_doppelganger.pck.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Audio/English(US)/Audio_Banks_quince.pck"
@@ -5117,11 +5117,43 @@
     "tps:DLC/Quince/Compat/Audio/English(US)/Audio_Banks_quince.pck": [
      [
       168,
-      214413
+      136180
+     ],
+     [
+      136352,
+      1027
+     ],
+     [
+      137383,
+      2058
+     ],
+     [
+      139445,
+      4952
+     ],
+     [
+      144401,
+      1027
+     ],
+     [
+      145432,
+      5974
+     ],
+     [
+      151410,
+      1027
+     ],
+     [
+      152441,
+      62140
      ],
      [
       214585,
-      7499
+      6321
+     ],
+     [
+      220910,
+      1027
      ],
      [
       222261,

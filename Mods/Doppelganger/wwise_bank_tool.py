@@ -45,6 +45,31 @@ HIRC_TYPES = {1: "Settings", 2: "Sound", 3: "Action", 4: "Event", 5: "RandomSequ
               14: "Attenuation", 15: "DialogueEvent", 16: "MotionBus", 17: "MotionFX", 18: "Effect", 19: "AuxBus"}
 
 
+HIRC_ACTOR_MIXER = 7
+HIRC_ROUTABLE = (5, 6, 7, 9)     # random/sequence, switch, actor-mixer, layer: NodeBaseParams first in the body
+PROP_VOLUME = 0
+
+# Where Jack's voice goes in Borderlands 2 (every language). Measured 2026-09-29: TPS hangs his voice off actor-mixer
+# 0x110ae96e (Volume -4, bus 0x1ab4bffe at -3 dB in BL2: -7 dB under Gaige), with the spoken lines in its child
+# 0x2d0c9777 on 0x17c6e01b, Axton's callouts sub-bus. 0.9.9 put both on Gaige's voice bus 0x1deae246 at 0 dB so the
+# Player Callouts setting stopped silencing him; but players who turn callouts off want him quiet like everyone else
+# (2026-10-01). Every base character sends its spoken lines to a callouts sub-bus (muted by the player_callouts state)
+# and its grunts to that sub-bus's parent; Gaige alone has none. So the spoken lines go to Maya's callouts sub-bus
+# 0x1eeeaff5 (byte-identical to Axton's but for its parent and state object, and 0 dB down its chain, so his level is
+# unchanged) and the rest stays on Gaige's bus. The Digi-Jacks' own voice routes are left as they are.
+GAIGE_VOICE_BUS = 0x1DEAE246
+CALLOUTS_VOICE_BUS = 0x1EEEAFF5
+JACK_VOICE_ROUTES = {0x110AE96E: (GAIGE_VOICE_BUS, 0.0),        # actor-mixer -> (bus, Volume or None to leave it)
+                     0x2D0C9777: (CALLOUTS_VOICE_BUS, None)}
+# His skill quotes are not under 0x2d0c9777 but straight under the voice root with his grunts, as in TPS, so the setting
+# muted every other line and not these (user, 2026-10-01): one switch container each, sent to the callouts sub-bus too.
+# Leadership, Promote the Ranks, Compound Interest, Money Is Power, Sponsored By (its graph speaks the ReverseEng line)
+# and the four action-skill reacts. The grunts (pain, death, jump, land, melee, breathing) stay on Gaige's bus, and
+# Inspire's two lines keep their own echo bus 0x738e301 (state-driven, -96.3 dB until raised).
+JACK_CALLOUT_CONTAINERS = (0x3D48510C, 0x162AD2F4, 0x27ED52A1, 0x3E81A904, 0x280021F7,     # Promote, CompoundInt, Leadership,
+                           0x0D56FA54, 0x2199ECA9, 0x1D05B622, 0x08707A4E)                 # MoneyIsPower, ReverseEng; AskillReact x4
+
+
 def fnv1_32(s: str) -> int:
     """Wwise ShortID of a name (FNV-1 32-bit over the lower-cased name)."""
     h = 2166136261
@@ -250,6 +275,43 @@ class Bank:
             for k, n in expect.items():
                 assert counts.get(k, 0) == n, f"bus {k}: expected {n} replacements, made {counts.get(k, 0)}"
         return counts
+
+    def set_mixer_route(self, oid: int, bus: int, volume: float | None = None) -> bool:
+        """Point an actor-mixer's (or container's) override bus at `bus` (and set its existing Volume property); False
+        when the bank has no such node. Raises if a volume is asked for and the node carries none."""
+        for obj in self.objects:
+            if obj[1] != oid:
+                continue
+            assert obj[0] in HIRC_ROUTABLE, f"{oid:#x} is type {obj[0]}, not an actor-mixer or container"
+            body = bytearray(obj[2])
+            p = 1
+            nfx = body[p]
+            p += 1
+            if nfx:
+                p += 1 + nfx * 7
+            struct.pack_into("<I", body, p, bus)
+            if volume is not None:
+                p += 8 + 2
+                n = body[p]
+                ids = list(body[p + 1:p + 1 + n])
+                if PROP_VOLUME not in ids:
+                    raise ValueError(f"{oid:#x} has no Volume property to set")
+                struct.pack_into("<f", body, p + 1 + n + 4 * ids.index(PROP_VOLUME), volume)
+            obj[2] = bytes(body)
+            return True
+        return False
+
+    def apply_jack_voice_routes(self) -> list[int]:
+        """JACK_VOICE_ROUTES on a Jack voice bank (TPS's Quince voice bank of any language, or ours): the actor-mixers
+        it found and set."""
+        done = []
+        for oid, (bus, volume) in JACK_VOICE_ROUTES.items():
+            if self.set_mixer_route(oid, bus, volume):
+                done.append(oid)
+        for oid in JACK_CALLOUT_CONTAINERS:
+            if self.set_mixer_route(oid, CALLOUTS_VOICE_BUS):
+                done.append(oid)
+        return done
 
     def referenced_ids(self) -> set[int]:
         """Every u32 inside the object bodies (superset of the real cross references)."""

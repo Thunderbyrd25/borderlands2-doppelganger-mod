@@ -34,7 +34,7 @@ from . import progression  # noqa: F401  TPS or BL2 skill progression rules (thr
 from . import hudslot  # noqa: F401  Sponsored By's large HUD slot (doppelhud, step 1: tray injection test)
 
 __author__ = "Isaac"
-__version__ = "0.9.9.1"
+__version__ = "0.9.10"
 
 HOOKS = (
     digijack._on_started,

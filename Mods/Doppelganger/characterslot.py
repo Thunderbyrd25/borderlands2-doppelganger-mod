@@ -1407,7 +1407,7 @@ def _block_customization_for_doppelganger(
                 f"{ONE_CUSTOMIZATION} resolves to {found}"
             )
     if blocked:
-        return Block, None
+        return Block
     return None
 
 
@@ -1758,7 +1758,8 @@ def _fix_unloaded_dlc_load_result(
         if is_ours and int(args.LoadResult) == 4:  # LGR_UnloadedDLCFailure
             args.LoadResult = 1  # LGR_Success
             args.bShouldRefreshStandIn = True
-            return Block, func(args)
+            result = func(args)
+            return Block if result is None else (Block, result)
     except Exception as e:  # noqa: BLE001
         unrealsdk.logging.error(f"[Doppelganger] _fix_unloaded_dlc_load_result failed: {e!r}")
     return None

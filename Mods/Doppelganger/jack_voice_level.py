@@ -21,11 +21,6 @@ import wwise_bank_tool as w  # noqa: E402
 
 PCK = r"D:\Steam\steamapps\common\Borderlands 2\DLC\Doppelganger\Compat\Audio\English(US)\Audio_Banks_doppelganger.pck"
 VOICE_BANK = "GD_Doppelganger_Streaming_SF_Voice"
-GAIGE_VOICE_BUS = 0x1DEAE246
-TARGETS = {0x110AE96E: {"bus": GAIGE_VOICE_BUS, "volume": 0.0},     # Jack's voice root: -4 dB, bus 0x1ab4bffe
-           0x2D0C9777: {"bus": GAIGE_VOICE_BUS}}                   # his spoken lines: the callouts sub-bus
-ACTOR_MIXER = 7
-PROP_VOLUME = 0
 
 
 def fields(body: bytes):
@@ -39,45 +34,43 @@ def fields(body: bytes):
     p += 8 + 2
     n = body[p]
     ids = list(body[p + 1:p + 1 + n])
-    vol_at = p + 1 + n + 4 * ids.index(PROP_VOLUME) if PROP_VOLUME in ids else None
+    vol_at = p + 1 + n + 4 * ids.index(w.PROP_VOLUME) if w.PROP_VOLUME in ids else None
     return bus_at, vol_at
+
+
+def show(bank) -> None:
+    for t, oid, body in bank.objects:
+        if oid in w.JACK_VOICE_ROUTES:
+            bus_at, vol_at = fields(body)
+            vol = struct.unpack_from("<f", body, vol_at)[0] if vol_at is not None else None
+            want = w.JACK_VOICE_ROUTES[oid]
+            print(f"{oid:#x}: bus {struct.unpack_from('<I', body, bus_at)[0]:#x}, volume {vol}  (wanted: bus {want[0]:#x}"
+                  + (f", volume {want[1]}" if want[1] is not None else "") + ")")
 
 
 def main(write: bool) -> None:
     pck = w.Pck(open(PCK, "rb").read())
     entry = next(e for e in pck.banks if w.Bank(e[2]).name == VOICE_BANK)
     bank = w.Bank(entry[2])
-    changed = 0
-    for k, (t, oid, body) in enumerate(bank.objects):
-        want = TARGETS.get(oid)
-        if want is None:
-            continue
-        assert t == ACTOR_MIXER, f"{oid:#x} is type {t}, not an actor-mixer"
-        bus_at, vol_at = fields(body)
-        bus = struct.unpack_from("<I", body, bus_at)[0]
-        vol = struct.unpack_from("<f", body, vol_at)[0] if vol_at is not None else None
-        print(f"{oid:#x}: bus {bus:#x}, volume {vol}")
-        new = bytearray(body)
-        struct.pack_into("<I", new, bus_at, want["bus"])
-        if "volume" in want:
-            if vol_at is None:
-                raise SystemExit(f"{oid:#x} has no Volume property to set")
-            struct.pack_into("<f", new, vol_at, want["volume"])
-        if bytes(new) != body:
-            bank.objects[k] = (t, oid, bytes(new))
-            changed += 1
-            print(f"   -> bus {want['bus']:#x}" + (f", volume {want['volume']}" if "volume" in want else ""))
+    show(bank)
+    before = bank.to_bytes()
+    done = bank.apply_jack_voice_routes()           # the same routes assets.py gives the other languages' banks
+    want = len(w.JACK_VOICE_ROUTES) + len(w.JACK_CALLOUT_CONTAINERS)
+    assert len(done) == want, f"only {len(done)} of {want} nodes found"
+    after = bank.to_bytes()
     if not write:
-        print("(dry run: --write changes the pack)")
+        print("(dry run: --write changes the pack)" if after != before else "already as wanted")
         return
-    if changed:
-        pck.set_bank(entry[0], entry[1], bank.to_bytes())
-        data = pck.to_bytes()
+    if after != before:
+        pck.set_bank(entry[0], entry[1], after)
         tmp = PCK + ".tmp"
         with open(tmp, "wb") as fh:
-            fh.write(data)
+            fh.write(pck.to_bytes())
         os.replace(tmp, PCK)
-    print(f"{changed} actor-mixer(s) changed; run delta_make.py next")
+        print("changed; run delta_make.py next")
+    else:
+        print("already as wanted")
+    show(w.Bank(w.Pck(open(PCK, "rb").read()).bank(entry[0])))
 
 
 if __name__ == "__main__":

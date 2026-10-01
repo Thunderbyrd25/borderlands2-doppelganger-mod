@@ -607,12 +607,290 @@ _early_nova = False
 
 def raise_clone_death_nova(pawn: UObject) -> None:
     global _early_nova
+    try:
+        yhms_death_specials(pawn)        # first: a Firehawk's own nova blocks the graph's (_fix_clone_death_nova)
+    except Exception:  # noqa: BLE001
+        _log_once("yhms:specials", "special shield on a Digi-Jack's death failed: " + traceback.format_exc().splitlines()[-1])
     _early_nova = True
     try:
         fire_on_clone(pawn, "OnKilledBy")
     finally:
         _early_nova = False
     fire_on_clone(pawn, "NovaProcced")
+
+
+# --- You Have My Shield: the Antagonist, the Impaler and the Flame of the Firehawk on a Digi-Jack's death ----------
+# The death nova above is the clone's shield copy's nova and nothing else, so a Digi-Jack wearing a spike shield did
+# nothing when it died (users, 2026-10-01). Two spike shields fire projectiles of their own, from their skills'
+# Behavior_SpawnProjectile when shot: the Impaler (GD_Shields.A_Item.Shield_Spike_CorrosiveLegendary) homing
+# corrosive darts, the Antagonist (Tiny Tina's Seraph, GD_Aster_Shields.A_Item.Aster_Seraph_Antagonist_Shield) slag
+# balls, both at Att_ShieldSpikeDamage_Corrosive. A Digi-Jack with a copy of either now looses a burst of them at the
+# enemies near it as it dies: a runtime copy of the shield's own spawn node, run on the clone (so the damage resolves
+# against its copy, as the shield's graph does), each projectile then pointed at an enemy and homed on it.
+# The Firehawk (Shield_Nova_Fire_Phoenix) carries the fire nova attributes (its copy logged "Fire 1976"), yet the
+# clone's death graph never set off its nova (user, 2026-10-01: no death nova line for any Firehawk death), so its own
+# Phoenix explosion is set off here, once (a depleted Firehawk repeats it every few seconds; a dying clone gets one),
+# with the copy's fire nova damage and radius and the Phoenix skill's burn (10% of the damage). Should the graph's
+# nova go off for that clone after all, _fix_clone_death_nova blocks it: one nova, never two.
+# The Deadly Bloom (Shield_Nova_Explosive_05_DeadlyBloom, skill GD_Shields.Skills.Nova_Shield_Skill_Legendary) novas
+# when it breaks after being full and once more when its wearer is hit in Fight For Your Life (DamagedByEnemy at
+# HealthCurrentValue <= 1, 1.5 s later). A Digi-Jack has no FFYL, so its death stands in for it (user, 2026-10-01):
+# a Deadly Bloom copy novas on death, and when the clone dies with shield left (decay, leash) the break comes with it,
+# so it goes off twice, the break at once and the death nova DEADLY_BLOOM_STAGGER later. Its own explosion, falloff off
+# as in its skill, with the copy's explosive nova damage and radius; the break nova from enemy fire is still the copy's
+# own skill. The graph's nova for that clone is blocked as for the Firehawk.
+YHMS_SPIKE_SHIELDS = {
+    "Shield_Spike_CorrosiveLegendary": ("Impaler", "GD_Shields.Skills.Spike_Shield_Skill_CorrosiveLegendary.BehaviorProviderDefinition_0.Behavior_SpawnProjectile_5"),
+    "Aster_Seraph_Antagonist_Shield": ("Antagonist", "GD_Aster_Shields.Skills.Antagonist_Shield_Skill.BehaviorProviderDefinition_0.Behavior_SpawnProjectile_20"),
+}
+FIREHAWK_SHIELD = "Shield_Nova_Fire_Phoenix"
+PHOENIX_EXPLOSION = "GD_Explosions.Incendiary.Explosion_IncendiaryMaster_ShieldNovaPhoenix"
+SPIKE_DAMAGE_ATTR = "GD_Shields.Misc.Att_ShieldSpikeDamage_Corrosive"
+PROJECTILE_DAMAGE_ATTR = "D_Attributes.Projectile.ProjectileDamage"
+DEATH_SPIKES = 6                 # projectiles per death, spread over the nearest enemies
+DEATH_SPIKE_RANGE = 2500.0       # units from the clone
+DIRECTION_TOWARD_TARGET = 11     # EDirectionRelativeToParent.DIRECTION_StraightTowardTarget
+FIREHAWK_NOVA_ATTRS = ("GD_Shields.Misc.Att_ShieldNovaDamage_Fire", "GD_Shields.Misc.Att_ShieldNovaSize_Fire")
+DEADLY_BLOOM_SHIELD = "Shield_Nova_Explosive_05_DeadlyBloom"
+DEADLY_BLOOM_EXPLOSION = "GD_Explosions.explosive.Explosion_ExplosiveMaster_ShieldNova"
+DEADLY_BLOOM_NOVA_ATTRS = ("GD_Shields.Misc.Att_ShieldNovaDamage_Explosive", "GD_Shields.Misc.Att_ShieldNovaSize_Explosive")
+DEADLY_BLOOM_STAGGER = 0.4       # seconds between the break nova and the death nova (the body is up for DEATH_SECONDS)
+_special_novas: dict = {}        # clone path -> when its shield's own death nova went off (the graph's is blocked)
+_bloom_pending: list = []        # [due, clone path, damage, radius]: the death nova after a break nova
+_yhms_capture: list | None = None
+_yhms_counter = 0
+_yhms_logged = 0
+
+
+@hook("WillowGame.WillowProjectile:PostBeginPlay", Type.POST, hook_identifier="doppel_yhms_projectile")
+def _on_yhms_projectile(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    """Collects the projectiles our own spawn node makes, inside its call (a scan of every projectile cost tens of ms)."""
+    if _yhms_capture is not None:
+        _yhms_capture.append(obj)
+
+
+def _shield_def_name(item) -> str:
+    try:
+        d = item.DefinitionData.ItemDefinition
+        return d.Name if d is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _holder_shield_def(holder) -> str:
+    """The shield definition's name for a shield item, or for a pawn its equipped shield's."""
+    if holder is None:
+        return ""
+    if "Shield" in str(holder.Class.Name):
+        return _shield_def_name(holder)
+    return _shield_def_name(_shield_of(holder))
+
+
+def _clone_shield_copy(pawn: UObject):
+    path = _shield_copies.get(pawn._path_name()) if pawn is not None else None
+    if not path:
+        return None
+    try:
+        return unrealsdk.find_object("WillowShield", path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _live_pawns(pc: UObject):
+    """The level's pawns from WorldInfo.PawnList (a few dozen), not a scan of every object."""
+    try:
+        p = pc.WorldInfo.PawnList
+        seen = 0
+        while p is not None and seen < 2000:
+            yield p
+            seen += 1
+            p = p.NextPawn
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _enemies_near(pc: UObject, loc, radius: float) -> list:
+    out = []
+    for p in _live_pawns(pc):
+        try:
+            if p.Name.startswith("Default__") or p.bDeleteMe or p.bHidden:
+                continue
+            l = p.Location
+            d = math.sqrt((l.X - loc.X) ** 2 + (l.Y - loc.Y) ** 2 + (l.Z - loc.Z) ** 2)
+            if d <= radius and _omm_enemy(pc, p):
+                out.append((d, p))
+        except Exception:  # noqa: BLE001
+            continue
+    out.sort(key=lambda x: x[0])
+    return [p for _, p in out]
+
+
+def _aim_projectile(proj: UObject, target, damage: float, k: int) -> None:
+    try:
+        if damage > 0.0 and (attr_value(PROJECTILE_DAMAGE_ATTR, proj) or 0.0) <= 0.0:
+            set_attr(PROJECTILE_DAMAGE_ATTR, proj, damage)          # the node's base value did not resolve on the clone
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        v, l = proj.Velocity, proj.Location
+        speed = math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z) or 1500.0
+        if target is not None:
+            t = target.Location
+            d = _norm((t.X - l.X, t.Y - l.Y, t.Z + 40.0 - l.Z))
+        else:                                                    # nobody near: a ring
+            a = 2.0 * math.pi * k / DEATH_SPIKES
+            d = _norm((math.cos(a), math.sin(a), 0.15))
+        proj.Velocity = unrealsdk.make_struct("Vector", X=d[0] * speed, Y=d[1] * speed, Z=d[2] * speed)
+    except Exception:  # noqa: BLE001
+        pass
+    if target is not None:
+        try:
+            proj.HomingActor = target
+            proj.bIsHoming = True
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _yhms_death_spikes(pc: UObject, pawn: UObject, copy, label: str, node_path: str) -> str:
+    global _yhms_capture, _yhms_counter
+    try:
+        src = unrealsdk.find_object("Behavior_SpawnProjectile", node_path)
+    except Exception:  # noqa: BLE001
+        src = None
+    if src is None or src.ProjectileDefinition is None:
+        return f"{label}: its projectile is not loaded"
+    damage = attr_value(SPIKE_DAMAGE_ATTR, copy) or attr_value(SPIKE_DAMAGE_ATTR, pawn) or 0.0
+    targets = _enemies_near(pc, pawn.Location, DEATH_SPIKE_RANGE)
+    _yhms_counter += 1
+    beh = unrealsdk.construct_object("Behavior_SpawnProjectile", pawn, f"DoppelYhmsSpikes_{_yhms_counter}", 0, None)
+    beh.ProjectileDefinition = src.ProjectileDefinition
+    beh.ChildProjectileBaseValues = src.ChildProjectileBaseValues
+    beh.NumProjectiles = 1
+    beh.SpawnDirection = DIRECTION_TOWARD_TARGET
+    spawned = []
+    _yhms_capture = spawned
+    try:
+        for k in range(DEATH_SPIKES):
+            target = targets[k % len(targets)] if targets else None
+            before = len(spawned)
+            beh.ApplyBehaviorToContext(ContextObject=pawn, KernelInfo=unrealsdk.make_struct("BehaviorKernelInfo"), SelfObject=pawn,
+                                       MyInstigatorObject=pawn, OtherEventParticipantObject=target,
+                                       EventData=unrealsdk.make_struct("BehaviorParameters"))
+            for proj in spawned[before:]:
+                _aim_projectile(proj, target, damage, k)
+    finally:
+        _yhms_capture = None
+    carried = attr_value(PROJECTILE_DAMAGE_ATTR, spawned[0]) if spawned else None
+    return (f"{label}: {len(spawned)} {src.ProjectileDefinition.Name} at {min(len(targets), DEATH_SPIKES)} enemies, "
+            f"spike damage {damage:.0f}, projectile damage {carried if carried is None else round(carried)}")
+
+
+def _yhms_firehawk_nova(pawn: UObject, copy) -> str:
+    global _yhms_counter
+    dmg = attr_value(FIREHAWK_NOVA_ATTRS[0], copy) or 0.0
+    size = attr_value(FIREHAWK_NOVA_ATTRS[1], copy) or 0.0        # the copy's own, already scaled by the radius setting
+    if dmg <= 0.0 or size <= 0.0:
+        return f"Firehawk: no nova on the copy (damage {dmg:.0f}, radius {size:.0f})"
+    definition = _obj(PHOENIX_EXPLOSION)
+    if definition is None:
+        return "Firehawk: its Phoenix explosion is not loaded"
+    _yhms_counter += 1
+    beh = unrealsdk.construct_object("Behavior_Explode", pawn, f"DoppelYhmsPhoenix_{_yhms_counter}", 0, None)
+    beh.Definition = definition
+    beh.DamageSource = unrealsdk.find_class("WillowDmgSource_ShieldNova")
+    beh.DamageFormula = _init_value(dmg)
+    beh.DamageRadiusFormula = _init_value(size)
+    beh.StatusEffectDamage = _init_value(dmg * 0.1)
+    beh.StatusEffectChance = _init_value(100.0)
+    beh.bReplicate = True
+    _special_novas[pawn._path_name()] = time.monotonic()
+    beh.ApplyBehaviorToContext(ContextObject=pawn, KernelInfo=unrealsdk.make_struct("BehaviorKernelInfo"), SelfObject=pawn,
+                               MyInstigatorObject=pawn, OtherEventParticipantObject=None,
+                               EventData=unrealsdk.make_struct("BehaviorParameters"))
+    return f"Firehawk: Phoenix nova, damage {dmg:.0f}, radius {size:.0f}"
+
+
+def _bloom_explode(pawn: UObject, dmg: float, size: float) -> bool:
+    global _yhms_counter
+    definition = _obj(DEADLY_BLOOM_EXPLOSION)
+    if definition is None:
+        return False
+    _yhms_counter += 1
+    beh = unrealsdk.construct_object("Behavior_Explode", pawn, f"DoppelYhmsBloom_{_yhms_counter}", 0, None)
+    beh.Definition = definition
+    beh.DamageSource = unrealsdk.find_class("WillowDmgSource_ShieldNova")
+    beh.DamageFormula = _init_value(dmg)
+    beh.DamageRadiusFormula = _init_value(size)
+    beh.bDisableRadiusDamageFalloff = True
+    beh.bReplicate = True
+    beh.ApplyBehaviorToContext(ContextObject=pawn, KernelInfo=unrealsdk.make_struct("BehaviorKernelInfo"), SelfObject=pawn,
+                               MyInstigatorObject=pawn, OtherEventParticipantObject=None,
+                               EventData=unrealsdk.make_struct("BehaviorParameters"))
+    return True
+
+
+def _yhms_deadly_bloom(pawn: UObject, copy) -> str:
+    dmg = attr_value(DEADLY_BLOOM_NOVA_ATTRS[0], copy) or 0.0
+    size = attr_value(DEADLY_BLOOM_NOVA_ATTRS[1], copy) or 0.0     # the copy's own, already scaled by the radius setting
+    if dmg <= 0.0 or size <= 0.0:
+        return f"Deadly Bloom: no nova on the copy (damage {dmg:.0f}, radius {size:.0f})"
+    try:
+        shield_left = float(pawn.GetShieldStrength())
+    except Exception:  # noqa: BLE001
+        shield_left = 0.0
+    path = pawn._path_name()
+    _special_novas[path] = time.monotonic()
+    if not _bloom_explode(pawn, dmg, size):
+        return "Deadly Bloom: its nova explosion is not loaded"
+    if shield_left > 0.0:
+        _bloom_pending.append([time.monotonic() + DEADLY_BLOOM_STAGGER, path, dmg, size])
+        return f"Deadly Bloom: died with {shield_left:.0f} shield, break nova now and the death nova next, damage {dmg:.0f}, radius {size:.0f}"
+    return f"Deadly Bloom: death nova, damage {dmg:.0f}, radius {size:.0f}"
+
+
+def deadly_bloom_tick() -> None:
+    """The Deadly Bloom's death nova that follows its break nova (a clone that died with shield left)."""
+    if not _bloom_pending:
+        return
+    now = time.monotonic()
+    from . import digijack
+    for item in [x for x in _bloom_pending if now >= x[0]]:
+        _bloom_pending.remove(item)
+        pawn = digijack._resolve_pawn(item[1])
+        if pawn is None:
+            continue                     # the body went first: nothing to go off from
+        try:
+            _special_novas[item[1]] = now
+            _bloom_explode(pawn, item[2], item[3])
+        except Exception:  # noqa: BLE001
+            _log_once("yhms:bloom", "Deadly Bloom death nova failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def yhms_special(pc: UObject, pawn: UObject, copy) -> str | None:
+    """What this clone's shield copy does as it dies, beyond the plain nova; None for an ordinary shield."""
+    name = _shield_def_name(copy)
+    if name == FIREHAWK_SHIELD:
+        return _yhms_firehawk_nova(pawn, copy)
+    if name == DEADLY_BLOOM_SHIELD:
+        return _yhms_deadly_bloom(pawn, copy)
+    kind = YHMS_SPIKE_SHIELDS.get(name)
+    return _yhms_death_spikes(pc, pawn, copy, *kind) if kind is not None else None
+
+
+def yhms_death_specials(pawn: UObject) -> None:
+    global _yhms_logged
+    copy = _clone_shield_copy(pawn)
+    if copy is None:
+        return                       # no You Have My Shield copy on this clone
+    pc = _pc()
+    if pc is None or pc.Pawn is None:
+        return
+    note = yhms_special(pc, pawn, copy)
+    if note is None:
+        return
+    if _yhms_logged < 6:
+        _yhms_logged += 1
+        unrealsdk.logging.info(f"{TAG} You Have My Shield, Digi-Jack death: {note}")
 
 
 def _early_nova_blocks(node: UObject) -> bool:
@@ -625,7 +903,7 @@ def _early_nova_blocks(node: UObject) -> bool:
 
 @hook("WillowGame.Behavior_SkillCustomEvent:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_early_nova_sce")
 def _on_early_nova_skill_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
-    return (Block, None) if _early_nova_blocks(obj) else None
+    return Block if _early_nova_blocks(obj) else None
 
 
 def clone_sequence_states(pawn: UObject) -> str:
@@ -735,6 +1013,17 @@ def reset_session() -> None:
     _merger_socket_backup.clear()
     _tracked_projectiles.clear()
     _merger_hit_dist.clear()
+    _amp_base_save(force=True)         # the measured shot, kept in memory between writes
+    global _merger_infinite, _merger_fire_pending, _merger_move_at
+    _merger_infinite = _merger_fire_pending = False
+    _merger_move_at = 0.0
+    global _merger_cancelled_at, _merger_late_destroy
+    _merger_cancelled_at, _merger_late_destroy = 0.0, False
+    _bloom_pending.clear()
+    _own_beam_psc.clear()
+    _hidden_mgr_psc.clear()
+    _own_beam_attached.clear()
+    _own_beam_push.clear()
     _amp_pending.clear()               # paths from a world that has gone; nothing to pay them out of
     _amp_base.clear()
     _amp_boosted.clear()
@@ -1953,6 +2242,18 @@ def _sponsored_damaged_enemy(pc: UObject, enemy: UObject) -> None:
     _sponsored_guard = True              # the bonus damage re-enters this path; do not stack
     _sponsored_raise_at = time.monotonic()
     t0 = time.perf_counter()
+    # A splash hit (launchers, Torgue gyrojets, anything that cannot crit) arrives inside the enemy's
+    # TakeRadiusDamage, which holds bTakingRadiusDamage up for the whole call and rolls one status effect at its
+    # end, for the explosion's own damage type. TookDamageFromEnemy skips the per-hit roll while the flag is up,
+    # so the bonus hit raised from here dealt its slag damage and never slagged (user, 2026-10-01). The flag is
+    # down for the bonus hit alone, which then rolls as it does inside a bullet's hit.
+    radius = False
+    try:
+        radius = bool(enemy.bTakingRadiusDamage)
+        if radius:
+            enemy.bTakingRadiusDamage = False
+    except Exception:  # noqa: BLE001
+        radius = False
     try:
         st["kernel"].ActivateBehaviorEventFromScript(ConsumerHandle=st["handle"], ProviderDefinition=st["bpd"],
                                                      EventName="DamagedEnemy", EventOutputToActivate=0,
@@ -1964,6 +2265,11 @@ def _sponsored_damaged_enemy(pc: UObject, enemy: UObject) -> None:
         _sponsored_cache.clear()         # a stale handle after a respec or a map change: rebuild next pellet
         _log_once("sponsored:fire", "Sponsored By raise failed: " + traceback.format_exc().splitlines()[-1])
     finally:
+        if radius:
+            try:
+                enemy.bTakingRadiusDamage = True     # the rest of the splash call (its own roll, its summary)
+            except Exception:  # noqa: BLE001
+                pass
         _sponsored_guard = False
         diag.section("sponsored: native graph", t0)
 
@@ -2086,10 +2392,9 @@ def _clone_behind(args):
             pawn = by.Pawn if by is not None else None
         if pawn is None:
             return None
-        path = pawn._path_name()
+        return pawn if pawn._get_address() in digijack._clone_addrs else None      # no path built per hit
     except Exception:  # noqa: BLE001
         return None
-    return pawn if any(e["path"] == path for e in digijack._clones) else None
 
 
 # How the bonus reaches the shot, after three routes through the damage call failed (2026-09-23):
@@ -2164,11 +2469,33 @@ def _amp_base_load() -> None:
         _amp_base_by_level = {}
 
 
+# A clone's ordinary shot differs from the last by a point or more on almost every hit (crits, resistances), and each
+# difference rewrote the file from inside the AdjustDamage hook: most of that hook's 0.54 ms a call with nine clones
+# firing (doppelperf, 2026-09-30). The value is kept in memory and written from the tick at most every
+# AMP_BASE_SAVE_SECONDS, and at a level change.
+AMP_BASE_SAVE_SECONDS = 30.0
+_amp_base_dirty = False
+_amp_base_saved_at = 0.0
+
+
 def _amp_base_remember(level: int, d: float) -> None:
+    global _amp_base_dirty
     key = str(int(level))
     if abs(_amp_base_by_level.get(key, 0.0) - d) < 1.0:
         return
     _amp_base_by_level[key] = d
+    _amp_base_dirty = True
+
+
+def _amp_base_save(force: bool = False) -> None:
+    global _amp_base_dirty, _amp_base_saved_at
+    if not _amp_base_dirty:
+        return
+    now = time.monotonic()
+    if not force and now - _amp_base_saved_at < AMP_BASE_SAVE_SECONDS:
+        return
+    _amp_base_saved_at = now
+    _amp_base_dirty = False
     try:
         with open(_AMP_BASE_FILE, "w", encoding="utf-8") as f:
             json.dump(_amp_base_by_level, f, indent=2, sort_keys=True)
@@ -2314,7 +2641,8 @@ def _on_clone_amp_damage(obj: UObject, args: WrappedStruct, ret, func: BoundFunc
         _amp_reinvokes += 1
         diag.hcrumb("amp: reinvoke in")
         try:
-            return Block, func(args)
+            func(args)             # TakeDamage returns nothing: plain Block (a (Block, None) made the SDK warn per shot)
+            return Block
         finally:
             diag.hcrumb("amp: reinvoke out")
     except Exception:  # noqa: BLE001
@@ -2390,16 +2718,25 @@ def _on_clone_amp_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
 
 
 _amp_logged_attr = 0
+AMP_TICK_SECONDS = 0.1
+_amp_tick_next = 0.0
 
 
 def amp_tick() -> None:
     """Put the amp on (or take it off) each live clone's damage multiplier, and pay any drain."""
-    global _amp_logged_attr, _amp_seen, _amp_reinvokes
+    global _amp_logged_attr, _amp_seen, _amp_reinvokes, _amp_tick_next
     from . import digijack
     _amp_reinvokes = 0
     if not AMP_ENABLED:
         return
     _amp_watch_tick()
+    # every live clone's shield and multiplier each frame grew with the crowd (12.5 ms a second with nine out,
+    # 2026-09-30); ten times a second keeps the amp within a tenth of a second of the shield
+    now = time.monotonic()
+    if now < _amp_tick_next:
+        return
+    _amp_tick_next = now + AMP_TICK_SECONDS
+    _amp_base_save()
     live = set()
     for entry in list(digijack._clones):
         path = entry.get("path")
@@ -2801,6 +3138,34 @@ def on_clone_died(pawn: UObject, badass: bool) -> None:
                                    f"{[k_ for k_ in KILL_SKILLS if grade(k_, pc) > 0]}; listeners graded {[k_ for k_ in LEADERSHIP_KILL_LISTENERS if grade(k_, pc) > 0]}")
 
 
+# A recall sends the Digi-Jacks away without killing them, so nothing ran the death path and Leadership never heard of
+# them (players, 2026-10-01). For Leadership each recalled Digi-Jack now counts as a Digi-Jack death, the way the
+# death path's fallback raises it (CloneDied on Leadership, CE_LeadershipActivate on its kill listeners, the kill skills
+# once); the rest of the death (nova, Optimism's explosion, the other CloneDied listeners) stays with real deaths.
+def on_clones_recalled(pawns: list) -> None:
+    pc = _pc()
+    if pc is None or not pawns or grade("Leadership", pc) <= 0:
+        return
+    for pawn in pawns:
+        fire("Leadership", "CloneDied", other=pawn)
+        for leaf in LEADERSHIP_KILL_LISTENERS:
+            fire(leaf, "CE_LeadershipActivate", other=pawn)
+    try:
+        if grade("Winning", pc) > 0:
+            queue_winning_refresh(pc, "recall (Leadership)")
+    except Exception:  # noqa: BLE001
+        _log_once("leadership:recallwinning", "Leadership recall Winning restore failed: " + traceback.format_exc().splitlines()[-1])
+    how = "none"
+    try:
+        how = _trigger_kill_skills(pc)
+    except Exception:  # noqa: BLE001
+        _log_once("leadership:recallkill", "Leadership recall kill-skill start failed: " + traceback.format_exc().splitlines()[-1])
+    n = _fired.get("leadership:recall", 0) + 1
+    _fired["leadership:recall"] = n
+    if n <= 3:
+        unrealsdk.logging.info(f"{TAG} Leadership: {len(pawns)} recalled Digi-Jack(s) counted (kill skills {how})")
+
+
 def on_clone_killed(victim: UObject, clone: UObject) -> None:
     """A Digi-Jack killed an enemy: Jack's kill skills, Best Foot Forward, Jack's Cache and Take
     Their Freedom all count it in TPS. SkillEffectManager.NotifySkillEvent(SEVT_KilledEnemy) with
@@ -2886,7 +3251,7 @@ def _ci_gate(obj: UObject, args: WrappedStruct):
             return None                       # not the player's damage, or not this call: leave the graph alone
         if rec[1]:
             return None
-        return Block, None
+        return Block
     except Exception:  # noqa: BLE001
         return None
 
@@ -2909,7 +3274,7 @@ def _sponsored_gate(obj: UObject):
             src, causer, target = _last_pc_damage
             diag.info(f"{TAG} Sponsored By: blocked a DamagedEnemy that was not ours (the player's last hit: "
                       f"{src or '-'} by {causer} on {target})")
-        return Block, None
+        return Block
     except Exception:  # noqa: BLE001
         return None
 
@@ -3535,7 +3900,13 @@ def _on_merger_beam(obj: UObject, args: WrappedStruct, ret, func: BoundFunction)
     try:
         if obj.Outer._path_name().replace(":", ".") != MERGER_BEAM_BPD:
             return
-        _merger_live_until = time.monotonic() + 0.5          # the tick keeps it up while a wrist beam is enabled
+        global _merger_move_beams, _merger_late_destroy
+        _merger_move_beams = True
+        if (not _merger_infinite and not _merger_move_at and _merger_cancelled_at
+                and time.monotonic() - _merger_cancelled_at < 1.5):
+            _merger_late_destroy = True      # fired after the key stopped its move: nothing would destroy them
+        if not _merger_infinite:
+            _merger_live_until = time.monotonic() + 0.5      # the tick keeps it up while a wrist beam is enabled
         _merger_beams_until = time.monotonic() + 5.0
         _merger_beam_sockets.clear()
         global _merger_motion_lines, _merger_draw_lines
@@ -3548,6 +3919,234 @@ def _on_merger_beam(obj: UObject, args: WrappedStruct, ret, func: BoundFunction)
         _fired["merger:fire"] = _fired.get("merger:fire", 0) + 1
     except Exception:
         _log_once("merger:hook", "Merger beam hook failed: " + traceback.format_exc().splitlines()[-1])
+
+
+# --- Infinite Merger: TPS's bug, as a setting (off by default; 2026-10-01) ------------------------------------------
+# In the Pre-Sequel, activating the action skill just as Merger's arms finish rising, before the lasers appear, left
+# the lasers firing for good, through gunfire, grenades, menus and vehicles, until Merger was used again (Borderlands
+# wiki, Lootlemon). Merger's move (SpecialMove_DualLaser) fires the two beams at its 0.60 s timed event and destroys
+# them (Behavior_DestroyBeams_4, every beam of the pawn) at its 4.60 s event and when the move stops (OnStop); the cast
+# stopped the move just before 0.60 and the beam start still went through after the stop had run. BL2 refuses the
+# action-skill key while a special move plays, so the key during Merger's move does what TPS's did: the move is
+# stopped and the skill cast (user, 2026-10-01: ours armed the lasers and cast nothing). That cancel is TPS's own
+# behaviour, so it runs with the setting off too (user, same day); only the endless lasers need it on. Pressed
+# inside MERGER_GLITCH_WINDOW (the arms finishing their rise, before the lasers), that move's destroy is held back and
+# its beams fired anyway, so the lasers stay until the next Merger, whose own destroy ends them, or a map change
+# (TPS lost them at a zone transition; BL2 keeps the pawn through fast travel, so they are destroyed there). While
+# they run the beam hits count as gun hits, as the bugged lasers did in TPS (they froze on crits with an Excalibastard).
+MERGER_MOVE_START = "Quince_Doppel_FreeEnterprise.SpecialMoves.SpecialMove_DualLaser.Behavior_ChangeWeaponVisibility_3"
+MERGER_DESTROY = "Quince_Doppel_FreeEnterprise.SpecialMoves.SpecialMove_DualLaser.BehaviorProviderDefinition_1.Behavior_DestroyBeams_4"
+MERGER_FIRE_NODES = tuple(f"{MERGER_BEAM_BPD}.Behavior_FireBeam_{n}" for n in (8, 9))
+MERGER_GLITCH_WINDOW = [0.3, 0.6]      # seconds after Merger starts (its lasers appear at 0.6); `doppelskill mergerwindow a b`
+MERGER_MOVE_SECONDS = 4.6              # the move's own end (its 4.60 destroy)
+_merger_infinite_option = None
+_merger_move_at = 0.0                  # when the latest Merger move started (monotonic)
+_merger_move_beams = False             # whether that move's beams went out
+_merger_infinite = False
+_merger_fire_pending = False
+_merger_infinite_pawn = ""
+_merger_cancelled_at = 0.0             # when the key stopped a Merger without the endless lasers
+_merger_late_destroy = False           # that move's beams went out after the stop: destroy them on the next tick
+
+
+def _merger_infinite_on() -> bool:
+    try:
+        return bool(_merger_infinite_option.value)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@hook("WillowGame.Behavior_ChangeWeaponVisibility:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_merger_start")
+def _on_merger_move_start(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
+    global _merger_move_at, _merger_move_beams, _merger_infinite
+    try:
+        if obj._path_name().replace(":", ".") != MERGER_MOVE_START:
+            return
+    except Exception:  # noqa: BLE001
+        return
+    _merger_move_at = time.monotonic()
+    _merger_move_beams = False
+    if _merger_infinite:
+        _merger_infinite = False         # a new Merger: its own destroy takes the endless lasers with it, as in TPS
+        unrealsdk.logging.info(f"{TAG} Merger: used again, the endless lasers end with this one")
+
+
+def merger_key_during_move(pc: UObject) -> bool:
+    """The action-skill key while Merger's move plays: stop the move and cast, as TPS did; with the setting on and
+    inside the window the lasers stay. True when it acted (the key then does nothing else)."""
+    global _merger_infinite, _merger_infinite_pawn, _merger_move_at, _merger_cancelled_at
+    if not _merger_move_at or _merger_infinite:
+        return False
+    since = time.monotonic() - _merger_move_at
+    if since > MERGER_MOVE_SECONDS:
+        return False                     # the move is over: the key is the key
+    from . import digijack
+    pawn = pc.Pawn
+    if pawn is None or digijack._active:
+        return False                     # the Digi-Jacks are out: the key is On My Mark / the recall
+    try:
+        if pc.IsActionSkillOnCooldown():
+            return False                 # nothing to cast, so nothing cancels Merger (as in TPS)
+    except Exception:  # noqa: BLE001
+        pass
+    glitch = _merger_infinite_on() and MERGER_GLITCH_WINDOW[0] <= since <= MERGER_GLITCH_WINDOW[1]
+    if glitch:
+        _merger_infinite = True          # before the stop: its destroy is held back and the beams go out anyway
+        _merger_infinite_pawn = pawn._path_name()
+    else:
+        _merger_cancelled_at = time.monotonic()
+    _merger_move_at = 0.0
+    try:
+        pawn.ServerSpecialMove_StopAny()
+    except Exception:  # noqa: BLE001
+        _log_once("merger:stop", "Merger: stopping the move failed: " + traceback.format_exc().splitlines()[-1])
+    # Cast from the next frames, not now: in the same frame the skill still saw the move playing and nothing deployed
+    # (user, 2026-10-01: the log said cast, no Digi-Jacks came)
+    global _merger_cast_from, _merger_cast_until, _merger_cast_tries
+    _merger_cast_from = time.monotonic() + 0.03
+    _merger_cast_until = _merger_cast_from + MERGER_CAST_RETRY_SECONDS
+    _merger_cast_tries = 0
+    unrealsdk.logging.info(f"{TAG} Merger: action skill {since:.2f}s into Merger: move stopped, casting"
+                           + ("; the lasers keep firing until Merger is used again" if glitch else ""))
+    return True
+
+
+MERGER_CAST_RETRY_SECONDS = 0.5
+# Why nothing deployed: the action skill's first constraint, WeaponActionAvailableExpressionEvaluator, is checked on
+# activation, and during Merger (and while the gun comes back up after it) Jack's weapon actions are unavailable, so
+# every cast was refused (41 tries in half a second, 2026-10-01). TPS let this cast through; for our own cast only, that
+# constraint's on-activation check is off for the length of the call.
+ACTION_SKILL_DEF = "GD_Doppelganger_Skills.Action.Skill_DeathTrap"
+_constraint_note_logged = False
+
+
+def _weapon_constraint_on_activation(on: bool) -> bool:
+    """Set the weapon-action constraint's on-activation check; True when it is set as asked."""
+    global _constraint_note_logged
+    skill = _obj(ACTION_SKILL_DEF)
+    if skill is None:
+        return False
+    try:
+        cons = skill.SkillConstraints
+        for k in range(len(cons)):
+            ev = cons[k].Evaluator
+            if ev is None or "WeaponActionAvailable" not in ev.Class.Name:
+                continue
+            cons[k].bApplyConstraintOnActivatation = on
+            if bool(skill.SkillConstraints[k].bApplyConstraintOnActivatation) != on:      # not written through: the whole array
+                items = list(skill.SkillConstraints)
+                items[k].bApplyConstraintOnActivatation = on
+                skill.SkillConstraints = items
+            ok = bool(skill.SkillConstraints[k].bApplyConstraintOnActivatation) == on
+            if not ok and not _constraint_note_logged:
+                _constraint_note_logged = True
+                unrealsdk.logging.info(f"{TAG} Merger: the weapon-action constraint could not be set to {on}")
+            return ok
+    except Exception:  # noqa: BLE001
+        _log_once("merger:constraint", "Merger: the weapon-action constraint: " + traceback.format_exc().splitlines()[-1])
+    return False
+_merger_cast_from = 0.0
+_merger_cast_until = 0.0
+_merger_cast_tries = 0
+
+
+def merger_cast_tick(pc: UObject) -> None:
+    """The cast after Merger's move was stopped: tried each frame until the Digi-Jacks are out or the time is up."""
+    global _merger_cast_from, _merger_cast_until, _merger_cast_tries, _merger_late_destroy
+    if _merger_late_destroy:
+        _merger_late_destroy = False
+        if not _merger_infinite and pc.Pawn is not None and _merger_destroy_beams_now(pc.Pawn):
+            unrealsdk.logging.info(f"{TAG} Merger: its lasers started after the cancel; destroyed")
+    if not _merger_cast_from:
+        return
+    now = time.monotonic()
+    if now < _merger_cast_from:
+        return
+    from . import digijack
+    if digijack._active or now > _merger_cast_until or pc.Pawn is None:
+        unrealsdk.logging.info(f"{TAG} Merger: the cast after the stop " + ("deployed" if digijack._active else "did not deploy")
+                               + f" ({_merger_cast_tries} tr{'y' if _merger_cast_tries == 1 else 'ies'})")
+        _merger_cast_from = 0.0
+        return
+    _merger_cast_tries += 1
+    relaxed = _weapon_constraint_on_activation(False)
+    try:
+        pc.StartActionSkill()
+    except Exception:  # noqa: BLE001
+        _merger_cast_from = 0.0
+        _log_once("merger:cast", "Merger: the cast after the stop failed: " + traceback.format_exc().splitlines()[-1])
+    finally:
+        if relaxed:
+            _weapon_constraint_on_activation(True)
+
+
+def _merger_destroy_beams_now(pawn: UObject) -> bool:
+    """Merger's own destroy node (every beam of the pawn), run by hand."""
+    try:
+        node = unrealsdk.find_object("Behavior_DestroyBeams", MERGER_DESTROY)
+        node.ApplyBehaviorToContext(ContextObject=pawn, KernelInfo=unrealsdk.make_struct("BehaviorKernelInfo"), SelfObject=pawn,
+                                    MyInstigatorObject=pawn, OtherEventParticipantObject=None,
+                                    EventData=unrealsdk.make_struct("BehaviorParameters"))
+        return True
+    except Exception:  # noqa: BLE001
+        _log_once("merger:end", "Merger: destroying the lasers failed: " + traceback.format_exc().splitlines()[-1])
+        return False
+
+
+def merger_end_infinite(why: str) -> None:
+    """The endless lasers go: their flag first (so the destroy is not held back), then every beam of the pawn."""
+    global _merger_infinite, _merger_fire_pending
+    if not _merger_infinite:
+        return
+    _merger_infinite = _merger_fire_pending = False
+    pc = _pc()
+    pawn = pc.Pawn if pc is not None else None
+    if pawn is None:
+        return
+    if _merger_destroy_beams_now(pawn):
+        unrealsdk.logging.info(f"{TAG} Merger: the endless lasers end ({why})")
+
+
+@hook("WillowGame.Behavior_DestroyBeams:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_merger_destroy")
+def _on_merger_destroy_beams(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    global _merger_fire_pending, _merger_move_at
+    try:
+        if obj._path_name().replace(":", ".") != MERGER_DESTROY:
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    if not _merger_infinite:
+        _merger_move_at = 0.0            # the move is over (its 4.60 event, or stopped): the key is the key again
+        return None
+    if not _merger_move_beams:
+        _merger_fire_pending = True      # the cast stopped the move before its beams: they go out anyway
+    return Block
+
+
+def merger_infinite_tick(pc: UObject) -> None:
+    global _merger_infinite, _merger_fire_pending, _merger_beams_until
+    if not _merger_infinite:
+        return
+    pawn = pc.Pawn
+    if pawn is None or pawn._path_name() != _merger_infinite_pawn:
+        _merger_infinite = False         # a new pawn (death, a level): its beams went with the old one
+        _merger_fire_pending = False
+        return
+    _merger_beams_until = max(_merger_beams_until, time.monotonic() + 1.0)      # keep steering them
+    if not _merger_fire_pending:
+        return
+    _merger_fire_pending = False
+    fired = 0
+    for path in MERGER_FIRE_NODES:
+        try:
+            node = unrealsdk.find_object("Behavior_FireBeam", path)
+            node.ApplyBehaviorToContext(ContextObject=pawn, KernelInfo=unrealsdk.make_struct("BehaviorKernelInfo"), SelfObject=pawn,
+                                        MyInstigatorObject=pawn, OtherEventParticipantObject=None,
+                                        EventData=unrealsdk.make_struct("BehaviorParameters"))
+            fired += 1
+        except Exception:  # noqa: BLE001
+            _log_once("merger:glitchfire", "Merger: firing the endless lasers failed: " + traceback.format_exc().splitlines()[-1])
+    unrealsdk.logging.info(f"{TAG} Merger: the cast stopped the move before its lasers; {fired} fired anyway")
 
 
 _merger_manager_path: str | None = None
@@ -3771,6 +4370,295 @@ def _merger_restore_sockets() -> None:
             so.RelativeLocation = unrealsdk.make_struct("Vector", X=loc[0], Y=loc[1], Z=loc[2])
             so.RelativeRotation = unrealsdk.make_struct("Rotator", Pitch=rot[0], Yaw=rot[1], Roll=rot[2])
     _merger_socket_backup.clear()
+    _release_own_beams()
+
+
+# --- Merger's beams drawn by us (user, 2026-10-01) ------------------------------------------------------------------
+# TPS's lasers are snappy: they always come from the wrists and always end on the crosshair. Ours twisted on curved
+# surfaces and left from all sorts of places in fast turns. The manager draws its beams from its own start (the
+# borrowed body sockets, read on its own schedule) to its own trace end (each beam on its own line, and the reach fed
+# back from those ends), and nothing in its per-frame update can be hooked. So the beams are drawn here: one copy of
+# the beam particle per wrist, from the emitter pool, whose start and end this tick writes every frame (a particle
+# reads its parameters after the controller's tick, so they land in the same frame): the start where the gauntlet is
+# drawn (_beam_origin), the end where the crosshair lands, shared by both beams. That point comes from the manager's
+# own beams, which go on dealing the damage, hidden: they run straight down the crosshair ray from just ahead of the
+# camera, so their trace end is the crosshair's impact, enemies and curved surfaces included (a FastTrace search
+# came back blocked a few units out and the beams met right in front of Jack, user 2026-10-01).
+MERGER_OWN_BEAMS = True                  # `doppelskill beamown on|off`
+_own_beam_psc: dict = {}                 # wrist socket -> path of our beam ParticleSystemComponent
+_hidden_mgr_psc: set = set()             # paths of the manager's beam components hidden for ours
+_own_beam_emitters: dict = {}            # wrist socket -> indices of the template's beam emitters
+MERGER_RAY_FORWARD = 60.0                # the damage beams start this far down the crosshair ray (clear of Jack's own cylinder)
+_beam_probe_frames = 0                   # `doppelskill beamprobe [frames]`: what the damage beams do, frame by frame
+_beam_probe_dumped = False
+
+
+def _beam_probe_dump(mgr, b0) -> None:
+    """Once per probe: every field of one damage beam's state and the manager's reflection/trace settings."""
+    def fields(obj, keys=None):
+        out_ = []
+        for n in sorted(dir(obj)):
+            if n.startswith("_") or (keys and not any(k in n.lower() for k in keys)):
+                continue
+            try:
+                v = getattr(obj, n)
+            except Exception:  # noqa: BLE001
+                continue
+            if callable(v) and not hasattr(v, "X"):
+                continue
+            out_.append(f"{n}={v}")
+        return out_
+    try:
+        unrealsdk.logging.info(f"{TAG} beamprobe beam fields: " + "; ".join(fields(b0)))
+        unrealsdk.logging.info(f"{TAG} beamprobe core fields: " + "; ".join(fields(b0.CoreBeamState)))
+        unrealsdk.logging.info(f"{TAG} beamprobe manager: " + "; ".join(fields(mgr, ("reflect", "trace", "range", "length", "bounce", "ricochet", "impact"))))
+    except Exception as e_:  # noqa: BLE001
+        unrealsdk.logging.info(f"{TAG} beamprobe dump failed: {e_!r}")
+
+
+# Attached (user, 2026-10-01: the start strayed from the wrists looking up and down, strafing and jumping): computing
+# the start in the controller's tick means estimating the camera the arms will be drawn with (eye height, bob, the
+# pawn's move later in the frame), and the FOV push-out multiplies the error by 3.45. The engine places the arms
+# natively (CalcCamera, GetPlayerViewPoint: nothing to hook), so the beam particle is attached to the first-person arms
+# at the wrist socket instead: the engine carries it with the arms in the same transform update. All that is set from
+# here is its offset from the socket (the push-out, (k-1) x the socket's side/up offset from the camera, written in the
+# socket's own frame), which depends on the arms' pose against the camera, not on how the camera moves.
+MERGER_ATTACH_BEAMS = True               # `doppelskill beamattach on|off`
+_own_beam_attached: dict = {}            # wrist socket -> path of the arms component our beam hangs on
+# The push-out was re-measured raw every frame against last tick's camera, which the pawn's move during the frame put
+# ~7 units off when strafing; x2.45 and different every frame, the beam shook on top of the arms' smooth motion (user,
+# 2026-10-01: "super jittery"). The camera is now where the arms were placed (last tick's eye + the move since), and the
+# offset, which only changes with the arms' pose, is smoothed in the socket's frame.
+MERGER_PUSH_TAU = 0.25                   # s; `doppelskill beampush x`
+_own_beam_push: dict = {}                # wrist socket -> (smoothed local offset, time)
+_own_beam_counter = 0
+
+
+def _rot_axes(rot):
+    """UE3 FRotationMatrix rows: forward, right, up of a rotator (with roll)."""
+    p, y, r = (float(rot.Pitch) * math.pi / 32768.0, float(rot.Yaw) * math.pi / 32768.0, float(rot.Roll) * math.pi / 32768.0)
+    sp, cp, sy, cy, sr, cr = math.sin(p), math.cos(p), math.sin(y), math.cos(y), math.sin(r), math.cos(r)
+    return ((cp * cy, cp * sy, sp),
+            (sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp),
+            (-(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp))
+
+
+def _drive_attached_beam(pc: UObject, socket: str, b, end) -> bool:
+    global _own_beam_counter
+    pawn = pc.Pawn
+    from .characterslot import _find_hands_component
+    hands = _find_hands_component(pawn) if pawn is not None else None
+    if hands is None:
+        return False
+    psc = None
+    path = _own_beam_psc.get(socket)
+    if path:
+        try:
+            psc = unrealsdk.find_object("ParticleSystemComponent", path)
+        except Exception:  # noqa: BLE001
+            psc = None
+    src_psc = b.PartRef
+    if psc is None:
+        if src_psc is None or src_psc.Template is None:
+            return False
+        try:
+            _own_beam_counter += 1
+            psc = unrealsdk.construct_object("ParticleSystemComponent", hands, f"DoppelMergerBeam_{_own_beam_counter}", 0, None)
+            psc.Template = src_psc.Template
+            hands.AttachComponentToSocket(psc, socket)
+        except Exception:  # noqa: BLE001
+            _log_once("merger:attach", "Merger: attaching our beam to the arms failed, drawing it free: " + traceback.format_exc().splitlines()[-1])
+            return False
+        try:
+            psc.SetScale(NewScale=MERGER_BEAM_SCALE)
+            for ip in src_psc.InstanceParameters:
+                if int(ip.ParamType) == 1:
+                    psc.SetFloatParameter(ParameterName=ip.Name, Param=float(ip.Scalar))
+                elif int(ip.ParamType) == 3:
+                    psc.SetVectorParameter(ParameterName=ip.Name, Param=ip.Vector)
+        except Exception:  # noqa: BLE001
+            pass
+        psc.ActivateSystem()
+        _own_beam_psc[socket] = psc._path_name()
+        _own_beam_attached[socket] = hands._path_name()
+        idx = []
+        try:
+            for k, em in enumerate(psc.Template.Emitters):
+                td = em.LODLevels[0].TypeDataModule if em is not None and len(em.LODLevels) else None
+                if td is not None and "Beam" in td.Class.Name:
+                    idx.append(k)
+        except Exception:  # noqa: BLE001
+            pass
+        _own_beam_emitters[socket] = idx
+        if _fired.get("merger:attached", 0) < 2:
+            _fired["merger:attached"] = _fired.get("merger:attached", 0) + 1
+            unrealsdk.logging.info(f"{TAG} Merger: the {socket} beam hangs on the first-person arms ({psc.Template.Name}, beam emitters {idx})")
+    try:                                                     # the manager's own beam: hidden while ours shows
+        sp = src_psc._path_name() if src_psc is not None else None
+        if sp and not src_psc.HiddenGame:
+            src_psc.SetHidden(True)
+            _hidden_mgr_psc.add(sp)
+    except Exception:  # noqa: BLE001
+        pass
+    # the push-out from the socket, in the socket's frame; the arms' camera is last tick's (they still sit where it put them)
+    zero = unrealsdk.make_struct("Vector", X=0, Y=0, Z=0)
+    rot0 = unrealsdk.make_struct("Rotator", Pitch=0, Yaw=0, Roll=0)
+    r = hands.GetSocketWorldLocationAndRotation(InSocketName=socket, OutLocation=zero, OutRotation=rot0)
+    sloc = next((v for v in (r if isinstance(r, tuple) else (r,)) if hasattr(v, "X")), None)
+    srot = next((v for v in (r if isinstance(r, tuple) else (r,)) if hasattr(v, "Pitch")), None)
+    if sloc is not None and srot is not None:
+        prev = _merger_prev_cam
+        if prev is not None:
+            try:                                         # the pawn moved after that tick: the arms' camera moved with it
+                v = pawn.Velocity
+                c = (prev[0][0] + v.X * _last_dt, prev[0][1] + v.Y * _last_dt, prev[0][2] + v.Z * _last_dt)
+            except Exception:  # noqa: BLE001
+                c = prev[0]
+            cam_rot = unrealsdk.make_struct("Rotator", Pitch=prev[1], Yaw=prev[2], Roll=0)
+        else:
+            e = pawn.GetPawnViewLocation()
+            c = (e.X, e.Y, e.Z)
+            cam_rot = pc.Rotation
+        _, Rc, Uc = _rot_axes(cam_rot)
+        d = (sloc.X - c[0], sloc.Y - c[1], sloc.Z - c[2])
+        k1 = merger_fp_scale(pc) - 1.0
+        rr, uu = _dot(d, Rc), _dot(d, Uc)
+        dw = tuple(k1 * (rr * Rc[i] + uu * Uc[i]) for i in range(3))
+        X, Y, Z = _rot_axes(srot)
+        try:
+            sc = float(hands.Scale) * (float(hands.Scale3D.X) + float(hands.Scale3D.Y) + float(hands.Scale3D.Z)) / 3.0
+        except Exception:  # noqa: BLE001
+            sc = 1.0
+        sc = sc if abs(sc) > 1e-3 else 1.0
+        local = (_dot(dw, X) / sc, _dot(dw, Y) / sc, _dot(dw, Z) / sc)
+        now = time.monotonic()
+        old = _own_beam_push.get(socket)
+        if old is not None and MERGER_PUSH_TAU > 0.0 and now - old[1] < 0.5:
+            a = min(1.0, (now - old[1]) / MERGER_PUSH_TAU)
+            local = tuple(o + (n - o) * a for o, n in zip(old[0], local))
+        _own_beam_push[socket] = (local, now)
+        last_set = _own_beam_push.get(socket + ":set")
+        if last_set is None or max(abs(a_ - b_) for a_, b_ in zip(last_set, local)) > 0.05:
+            psc.SetTranslation(NewTranslation=unrealsdk.make_struct("Vector", X=local[0], Y=local[1], Z=local[2]))
+            _own_beam_push[socket + ":set"] = local
+        start = (sloc.X + dw[0], sloc.Y + dw[1], sloc.Z + dw[2])
+    else:
+        start = (pawn.Location.X, pawn.Location.Y, pawn.Location.Z)
+    dn = _norm((end.X - start[0], end.Y - start[1], end.Z - start[2]))
+    dv = unrealsdk.make_struct("Vector", X=dn[0], Y=dn[1], Z=dn[2])
+    for k in _own_beam_emitters.get(socket, ()):
+        try:
+            psc.SetBeamTargetPoint(EmitterIndex=k, NewTargetPoint=end, TargetIndex=0)
+            psc.SetBeamEndPoint(EmitterIndex=k, NewEndPoint=end)
+        except Exception:  # noqa: BLE001
+            _log_once("merger:beampoints", "Merger: setting our beam's end failed: " + traceback.format_exc().splitlines()[-1])
+    psc.SetVectorParameter(ParameterName="TargetLocation", Param=end)
+    psc.SetVectorParameter(ParameterName="SourceTangent", Param=dv)
+    psc.SetVectorParameter(ParameterName="TargetTangent", Param=dv)
+    psc.SetVectorParameter(ParameterName="Direction", Param=dv)
+    return True
+
+
+def _drive_own_beam(pc: UObject, socket: str, b, start, end) -> None:
+    if MERGER_ATTACH_BEAMS and (socket in _own_beam_attached or socket not in _own_beam_psc):
+        if _drive_attached_beam(pc, socket, b, end):
+            return
+    psc = None
+    path = _own_beam_psc.get(socket)
+    if path:
+        try:
+            psc = unrealsdk.find_object("ParticleSystemComponent", path)
+        except Exception:  # noqa: BLE001
+            psc = None
+    src_psc = b.PartRef
+    if psc is None:
+        if src_psc is None or src_psc.Template is None:
+            return
+        try:
+            psc = pc.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=src_psc.Template, SpawnLocation=start,
+                                                          SpawnRotation=unrealsdk.make_struct("Rotator", Pitch=0, Yaw=0, Roll=0))
+        except Exception:  # noqa: BLE001
+            psc = None
+        if psc is None:
+            _log_once("merger:ownspawn", "Merger: our beam particle did not spawn; the manager's stays")
+            return
+        try:
+            psc.SetScale(NewScale=MERGER_BEAM_SCALE)
+            for ip in src_psc.InstanceParameters:            # its colour, damage glow and the rest, as the manager set them
+                if int(ip.ParamType) == 1:
+                    psc.SetFloatParameter(ParameterName=ip.Name, Param=float(ip.Scalar))
+                elif int(ip.ParamType) == 3:
+                    psc.SetVectorParameter(ParameterName=ip.Name, Param=ip.Vector)
+        except Exception:  # noqa: BLE001
+            pass
+        _own_beam_psc[socket] = psc._path_name()
+        idx = []
+        try:
+            for k, em in enumerate(psc.Template.Emitters):
+                td = em.LODLevels[0].TypeDataModule if em is not None and len(em.LODLevels) else None
+                if td is not None and "Beam" in td.Class.Name:
+                    idx.append(k)
+        except Exception:  # noqa: BLE001
+            pass
+        _own_beam_emitters[socket] = idx
+        if _fired.get("merger:ownbeam", 0) < 2:
+            _fired["merger:ownbeam"] = _fired.get("merger:ownbeam", 0) + 1
+            unrealsdk.logging.info(f"{TAG} Merger: drawing the {socket} beam ourselves ({psc.Template.Name}, beam emitters {idx})")
+    try:                                                     # the manager's own beam: hidden while ours shows
+        sp = src_psc._path_name() if src_psc is not None else None
+        if sp and not src_psc.HiddenGame:
+            src_psc.SetHidden(True)
+            _hidden_mgr_psc.add(sp)
+    except Exception:  # noqa: BLE001
+        pass
+    d = _norm((end.X - start.X, end.Y - start.Y, end.Z - start.Z))
+    dv = unrealsdk.make_struct("Vector", X=d[0], Y=d[1], Z=d[2])
+    # The template has no beam-source module: the beam starts at the component itself, which the manager moves by hand
+    # every tick and ours stayed where it spawned; its end was fixed too (user, 2026-10-01: the beam stuck where it was
+    # first aimed). So the component is moved to the wrist and each beam emitter's points are set as well as the
+    # parameters.
+    psc.SetTranslation(NewTranslation=start)
+    for k in _own_beam_emitters.get(socket, ()):
+        try:
+            psc.SetBeamSourcePoint(EmitterIndex=k, NewSourcePoint=start, SourceIndex=0)
+            psc.SetBeamTargetPoint(EmitterIndex=k, NewTargetPoint=end, TargetIndex=0)
+            psc.SetBeamEndPoint(EmitterIndex=k, NewEndPoint=end)
+        except Exception:  # noqa: BLE001
+            _log_once("merger:beampoints", "Merger: setting our beam's points failed: " + traceback.format_exc().splitlines()[-1])
+    psc.SetVectorParameter(ParameterName="SourceLocation", Param=start)
+    psc.SetVectorParameter(ParameterName="TargetLocation", Param=end)
+    psc.SetVectorParameter(ParameterName="SourceTangent", Param=dv)
+    psc.SetVectorParameter(ParameterName="TargetTangent", Param=dv)
+    psc.SetVectorParameter(ParameterName="Direction", Param=dv)
+
+
+def _release_own_beams(sockets=None) -> None:
+    for socket in list(_own_beam_psc):
+        if sockets is not None and socket not in sockets:
+            continue
+        path = _own_beam_psc.pop(socket)
+        _own_beam_emitters.pop(socket, None)
+        hands_path = _own_beam_attached.pop(socket, None)
+        _own_beam_push.pop(socket, None)
+        _own_beam_push.pop(socket + ":set", None)
+        try:
+            psc = unrealsdk.find_object("ParticleSystemComponent", path)
+            psc.DeactivateSystem()
+            if hands_path:
+                hands = unrealsdk.find_object("SkeletalMeshComponent", hands_path)
+                if hands is not None:
+                    hands.DetachComponent(psc)
+        except Exception:  # noqa: BLE001
+            pass
+    if sockets is None:
+        for path in list(_hidden_mgr_psc):
+            try:
+                comp = unrealsdk.find_object("ParticleSystemComponent", path)
+                if comp is not None:
+                    comp.SetHidden(False)        # a pooled component goes back as it came
+            except Exception:  # noqa: BLE001
+                pass
+        _hidden_mgr_psc.clear()
 
 
 MERGER_ORIGIN = [60.0, 22.0, -12.0]      # beam start in camera space: forward, side (mirrored per wrist), up; `doppelskill beamorigin f s u`
@@ -3781,7 +4669,37 @@ MERGER_BEAM_SCALE = 1.0                  # beam particle component scale (TPS ru
 # and LOW (L (113,-28,-24), R (115,+47,-23)), behind and below the drawn gauntlets, whose
 # foreground FOV hides the first stretch; the beam then appears to leave the gauntlet tip. Both
 # beams end on the crosshair ray (5000 units out when nothing is hit), so they converge.
-MERGER_FP_SCALE = 3.45                   # `doppelskill beamk x`
+MERGER_FP_SCALE = 0.0                    # 0 = from the FOVs (merger_fp_scale); `doppelskill beamk x` fixes it
+# beamtrack, 2026-10-01 (TPS and BL2 at the same 110 FOV): TPS starts each beam where the gauntlet shows on screen, the
+# first-person socket's side/up offsets times tan(world hFOV/2) / tan(ForegroundFOV/2): 2.47 there (arms at 60), 3.45
+# here (the pistol type's arms at 45), so the old constant was right only for 110 FOV, 16:9 and a 45-degree weapon type.
+# And TPS's start does not ride the arms' sway: looking up or down the socket swings ~9 units and the start barely
+# moves, where ours moved with it x3.45 (-24 -> -51 looking up, -> +12 looking down). The socket's camera-space offset
+# is smoothed over MERGER_SWAY_TAU before it is scaled: the sway is left out, the arm animation still followed.
+_merger_prev_cam = None                  # (eye location, pitch, yaw, time) at the last Merger tick: the arms' camera
+MERGER_SWAY_TAU = 0.0                    # s; `doppelskill beamsway x` (0 = follow the socket every frame, as before)
+_merger_sway: dict = {}                  # socket -> (smoothed f, r, u, last time)
+
+
+def merger_fp_scale(pc: UObject) -> float:
+    """tan(horizontal world FOV / 2) / tan(foreground FOV / 2): FOVAngle is BL2's vertical FOV, so the aspect ratio
+    turns it horizontal (77.55 vertical at 16:9 is the 110 setting)."""
+    if MERGER_FP_SCALE > 0.0:
+        return MERGER_FP_SCALE
+    try:
+        v, fg = float(pc.FOVAngle), float(pc.ForegroundFOV)
+        aspect = 16.0 / 9.0
+        try:
+            hud = pc.myHUD
+            if hud is not None and float(hud.SizeY) > 1.0:
+                aspect = float(hud.SizeX) / float(hud.SizeY)
+        except Exception:  # noqa: BLE001
+            pass
+        if v > 1.0 and fg > 1.0:
+            return math.tan(math.radians(v) / 2) * aspect / math.tan(math.radians(fg) / 2)
+    except Exception:  # noqa: BLE001
+        pass
+    return 3.45
 MERGER_CONVERGE_DEFAULT = 5000.0         # TPS's BeamMaxLockOnDistance: aim point when the beam hits nothing
 _merger_hit_dist: dict = {}              # beam index -> distance from the camera to its end point; "shared" -> the eased aim distance both beams use
 MERGER_CONVERGE_RATE = 12.0              # 1/s: easing rate of the shared aim distance
@@ -3822,10 +4740,33 @@ def _beam_origin(pc: UObject, pawn: UObject, socket: str):
         fp = _fp_socket(pawn, socket)
         if fp is None:
             return None
-        d = (fp.X - cam0.X, fp.Y - cam0.Y, fp.Z - cam0.Z)     # the socket against the un-led camera: its own frame
-        x = _dot(d, F) + MERGER_SHIFT[0]
-        y = _dot(d, R) * MERGER_FP_SCALE + MERGER_SHIFT[1]
-        z = _dot(d, U) * MERGER_FP_SCALE + MERGER_SHIFT[2]
+        # The first-person arms are still where last frame's camera put them when this runs (the engine places them
+        # after the controller's tick), so the socket is measured against that camera: against this frame's, a fast
+        # turn read as the arms swinging by a frame's worth of rotation (~9 units at 300 deg/s), x3.45 at the start,
+        # and the beams left from all sorts of places (user, 2026-10-01; beamtrack showed the one-frame swing).
+        now = time.monotonic()
+        pc_prev = _merger_prev_cam
+        if pc_prev is not None and now - pc_prev[3] < 0.1:
+            c, pp, py = pc_prev[0], pc_prev[1] * math.pi / 32768.0, pc_prev[2] * math.pi / 32768.0
+            Fp = (math.cos(pp) * math.cos(py), math.cos(pp) * math.sin(py), math.sin(pp))
+            Rp = (-math.sin(py), math.cos(py), 0.0)
+            Up = (-math.sin(pp) * math.cos(py), -math.sin(pp) * math.sin(py), math.cos(pp))
+            d = (fp.X - c[0], fp.Y - c[1], fp.Z - c[2])
+            raw = (_dot(d, Fp), _dot(d, Rp), _dot(d, Up))
+        else:
+            d = (fp.X - cam0.X, fp.Y - cam0.Y, fp.Z - cam0.Z)     # the socket against the un-led camera: its own frame
+            raw = (_dot(d, F), _dot(d, R), _dot(d, U))
+        prev = _merger_sway.get(socket)
+        if MERGER_SWAY_TAU <= 0.0 or prev is None or now - prev[3] > 0.5:
+            sm = raw                                          # first frame of these beams (or after a gap): start where it is
+        else:
+            a = min(1.0, (now - prev[3]) / MERGER_SWAY_TAU)
+            sm = tuple(p + (r - p) * a for p, r in zip(prev[:3], raw))
+        _merger_sway[socket] = (*sm, now)
+        k = merger_fp_scale(pc)
+        x = sm[0] + MERGER_SHIFT[0]
+        y = sm[1] * k + MERGER_SHIFT[1]
+        z = sm[2] * k + MERGER_SHIFT[2]
         return unrealsdk.make_struct("Vector", X=cam.X + x * F[0] + y * R[0] + z * U[0], Y=cam.Y + x * F[1] + y * R[1] + z * U[1], Z=cam.Z + x * F[2] + y * R[2] + z * U[2])
     x, y, z = MERGER_ORIGIN
     y = -y if socket.startswith("L_") else y
@@ -3873,20 +4814,30 @@ def _merger_tick(now: float) -> None:
     wrist position and their relative rotation to the view pitch."""
     global _merger_probe_lines, _merger_bone_failed, _merger_tick_cost
     if now > _merger_beams_until:
+        if _own_beam_psc or _hidden_mgr_psc:
+            _release_own_beams()
         if _merger_socket_backup:
             _merger_restore_sockets()
             if _merger_tick_cost:
                 diag.info(f"{TAG} Merger tick cost: max {max(_merger_tick_cost) * 1000:.1f} ms, mean {sum(_merger_tick_cost) / len(_merger_tick_cost) * 1000:.1f} ms over {len(_merger_tick_cost)} ticks")
                 _merger_tick_cost = []
         return
+    if not diag.enabled:
+        _merger_tick_body(now)
+        return
     t0 = time.perf_counter()
     try:
         _merger_tick_body(now)
     finally:
-        _merger_tick_cost.append(time.perf_counter() - t0)
+        if len(_merger_tick_cost) < 3600:      # endless Merger never reaches the summary above
+            _merger_tick_cost.append(time.perf_counter() - t0)
 
 
 _merger_tick_cost: list[float] = []
+
+
+class _ProbeOff(Exception):
+    """Skips the Merger motion probe when diagnostic logging is off."""
 
 
 def _merger_tick_body(now: float) -> None:
@@ -3910,6 +4861,68 @@ def _merger_tick_body(now: float) -> None:
         cy, sy = math.cos(yaw), math.sin(yaw)
         pitch = int(pc.Rotation.Pitch)
         view_yaw = int(pc.Rotation.Yaw)
+        own = MERGER_OWN_BEAMS and MERGER_ORIGIN_MODE == "tps"
+        end_pt = None
+        dmg_from = None
+        if own:
+            cam0 = pawn.GetPawnViewLocation()
+            vp, vy = pc.Rotation.Pitch * math.pi / 32768.0, pc.Rotation.Yaw * math.pi / 32768.0
+            Fv = (math.cos(vp) * math.cos(vy), math.cos(vp) * math.sin(vy), math.sin(vp))
+            lead = MERGER_LEAD * _last_dt
+            try:
+                vel = pawn.Velocity
+                cl = (cam0.X + vel.X * lead, cam0.Y + vel.Y * lead, cam0.Z + vel.Z * lead)
+            except Exception:  # noqa: BLE001
+                cl = (cam0.X, cam0.Y, cam0.Z)
+            # the damage beams run down the crosshair ray (placed just ahead of the camera, below), so where they end
+            # is where the crosshair lands: the engine's own trace, enemies and curved surfaces included. The nearest
+            # of them, put on this tick's crosshair ray, is where both drawn beams meet.
+            dmg_from = unrealsdk.make_struct("Vector", X=cl[0] + Fv[0] * MERGER_RAY_FORWARD, Y=cl[1] + Fv[1] * MERGER_RAY_FORWARD,
+                                             Z=cl[2] + Fv[2] * MERGER_RAY_FORWARD)
+            reach = None
+            ours_sockets = set(MERGER_AIM_SOCKETS.values())
+            for b0 in mgr.MyBeams:
+                try:
+                    c0 = b0.CoreBeamState
+                    if not c0.bEnabled or str(c0.SourceData.Socket) not in ours_sockets:
+                        continue
+                    ep = b0.CurrentEndPoint
+                    t = (ep.X - cl[0]) * Fv[0] + (ep.Y - cl[1]) * Fv[1] + (ep.Z - cl[2]) * Fv[2]
+                    if MERGER_RAY_FORWARD < t <= MERGER_CONVERGE_DEFAULT + 100.0 and (reach is None or t < reach):
+                        reach = t
+                except Exception:  # noqa: BLE001
+                    continue
+            if reach is None:
+                reach = MERGER_CONVERGE_DEFAULT
+            end_pt = unrealsdk.make_struct("Vector", X=cl[0] + Fv[0] * reach, Y=cl[1] + Fv[1] * reach, Z=cl[2] + Fv[2] * reach)
+            global _beam_probe_frames, _beam_probe_dumped
+            if _beam_probe_frames > 0:
+                _beam_probe_frames -= 1
+                if not _beam_probe_dumped:
+                    _beam_probe_dumped = True
+                    for b0 in mgr.MyBeams:
+                        if b0.CoreBeamState.bEnabled and str(b0.CoreBeamState.SourceData.Socket) in ours_sockets:
+                            _beam_probe_dump(mgr, b0)
+                            break
+                Rv = (-math.sin(vy), math.cos(vy), 0.0)
+                Uv = (-math.sin(vp) * math.cos(vy), -math.sin(vp) * math.sin(vy), math.cos(vp))
+                parts_ = [f"view pitch {vp * 180 / math.pi:.1f}", f"reach {reach:.0f}"]
+                for b0 in mgr.MyBeams:
+                    try:
+                        c0 = b0.CoreBeamState
+                        if not c0.bEnabled:
+                            continue
+                        st0, ep0, dr0 = b0.CurrentStartPoint, b0.CurrentEndPoint, b0.CurrentDirection
+                        dst = (st0.X - cl[0], st0.Y - cl[1], st0.Z - cl[2])
+                        dep = (ep0.X - cl[0], ep0.Y - cl[1], ep0.Z - cl[2])
+                        dp_ = ((int(dr0.Pitch) - int(pc.Rotation.Pitch) + 32768) % 65536 - 32768) * 360 / 65536
+                        dy_ = ((int(dr0.Yaw) - int(pc.Rotation.Yaw) + 32768) % 65536 - 32768) * 360 / 65536
+                        parts_.append(f"{c0.SourceData.Socket}: start ({_dot(dst, Fv):.0f},{_dot(dst, Rv):.0f},{_dot(dst, Uv):.0f}) "
+                                      f"dir off view ({dp_:.1f},{dy_:.1f}) deg, end ({_dot(dep, Fv):.0f},{_dot(dep, Rv):.0f},{_dot(dep, Uv):.0f})")
+                    except Exception as e_:  # noqa: BLE001
+                        parts_.append(f"beam unreadable: {e_!r}")
+                unrealsdk.logging.info(f"{TAG} beamprobe: " + " | ".join(parts_))
+        drawn = set()
         for i, b in enumerate(mgr.MyBeams):
             core = b.CoreBeamState
             if not core.bEnabled:
@@ -3920,7 +4933,8 @@ def _merger_tick_body(now: float) -> None:
             socket = _merger_beam_sockets.get(i)
             if socket is None:
                 continue
-            _merger_live_until = time.monotonic() + MERGER_LIVE_GRACE
+            if not _merger_infinite:                 # the endless lasers' hits count as gun hits, as in TPS
+                _merger_live_until = time.monotonic() + MERGER_LIVE_GRACE
             aim_name = MERGER_AIM_SOCKETS[socket]
             so = _body_socket(aim_name)
             if so is None:
@@ -3932,7 +4946,10 @@ def _merger_tick_body(now: float) -> None:
             fp = _beam_origin(pc, pawn, socket)
             placed = False
             aim_pitch, aim_yaw = pitch, view_yaw
-            if fp is not None and MERGER_ORIGIN_MODE == "tps":
+            place_at = fp
+            if own and dmg_from is not None:
+                place_at = dmg_from              # the manager's beam (the damage, hidden) runs down the crosshair ray
+            elif fp is not None and MERGER_ORIGIN_MODE == "tps":
                 # a BL2 free beam runs straight along its socket's rotation, so point each beam at
                 # a spot on the crosshair ray: as far as this beam's last impact (5000 out when it
                 # hit nothing); the two beams then meet where the crosshair lands, as in TPS
@@ -3961,16 +4978,18 @@ def _merger_tick_body(now: float) -> None:
                     aim_pitch = int(round(math.atan2(tz, math.sqrt(tx * tx + ty * ty)) * 32768.0 / math.pi))
                 except Exception:
                     _log_once("merger:aim", "Merger aim failed: " + traceback.format_exc().splitlines()[-1])
-            if fp is not None and not _merger_bone_failed:
+            if place_at is not None and not _merger_bone_failed:
                 try:
-                    placed = _place_socket_world(pawn.Mesh, so, fp, aim_pitch, aim_yaw)
+                    placed = _place_socket_world(pawn.Mesh, so, place_at, aim_pitch, aim_yaw)
                 except Exception:
                     _merger_bone_failed = True
                     _log_once("merger:bone", "Merger: bone-frame socket placement unavailable, pawn-frame fallback: " + traceback.format_exc().splitlines()[-1])
+            if _beam_probe_frames > 0 and not placed:
+                unrealsdk.logging.info(f"{TAG} beamprobe: {aim_name} placed in the pawn frame (bone-frame placement failed)")
             if not placed:
                 pitch = aim_pitch
-                if fp is not None:
-                    dx, dy, dz = fp.X - root[0], fp.Y - root[1], fp.Z - root[2]
+                if place_at is not None:
+                    dx, dy, dz = place_at.X - root[0], place_at.Y - root[1], place_at.Z - root[2]
                     so.RelativeLocation = unrealsdk.make_struct("Vector", X=dx * cy + dy * sy, Y=-dx * sy + dy * cy, Z=dz)   # Root frame
                 # the beam's last direction tells how far the Root frame's yaw is from the view's
                 trim = _merger_yaw_trim.get(aim_name, 0)
@@ -3983,6 +5002,12 @@ def _merger_tick_body(now: float) -> None:
                 except Exception:
                     pass
                 so.RelativeRotation = unrealsdk.make_struct("Rotator", Pitch=pitch, Yaw=trim, Roll=0)
+            if own and fp is not None and end_pt is not None:
+                try:
+                    _drive_own_beam(pc, socket, b, fp, end_pt)
+                    drawn.add(socket)
+                except Exception:
+                    _log_once("merger:own", "Merger: drawing our beam failed: " + traceback.format_exc().splitlines()[-1])
             try:
                 part = b.PartRef                                   # the beam's ParticleSystemComponent
                 if part is not None and abs(float(part.Scale) - MERGER_BEAM_SCALE) > 0.01:
@@ -4009,7 +5034,7 @@ def _merger_tick_body(now: float) -> None:
                         core.ImpactDefinition = imp
                 except Exception:
                     _log_once("merger:impact", "Merger impact setup failed: " + traceback.format_exc().splitlines()[-1])
-            if _merger_probe_lines < 12:
+            if _merger_probe_lines < 12 and diag.enabled:
                 diag.info(f"{TAG} Merger beam[{i}] {socket}->{aim_name} ({'bone' if placed else 'pawn'} frame): origin {_v(fp)} view {_v(pc.Rotation)} | engine start {_v(b.CurrentStartPoint)} dir {_v(b.CurrentDirection)}")
                 _merger_probe_lines += 1
                 try:                                     # how the manager positions the beam particle: attached to a socket, or moved by hand?
@@ -4033,6 +5058,8 @@ def _merger_tick_body(now: float) -> None:
             # we asked for last tick and this tick, along the velocity (in frames) and across it
             global _merger_motion_lines, _merger_draw_lines
             try:
+                if not diag.enabled:
+                    raise _ProbeOff
                 vel = pawn.Velocity
                 speed = math.sqrt(vel.X * vel.X + vel.Y * vel.Y + vel.Z * vel.Z)
                 if fp is not None and speed > 150.0 and _merger_motion_lines < 60:
@@ -4090,8 +5117,20 @@ def _merger_tick_body(now: float) -> None:
                     _merger_draw_sample[socket] = ((_dot(dv, Fv), _dot(dv, Rv), _dot(dv, Uv)), (sp.X, sp.Y, sp.Z), (vel.X / speed, vel.Y / speed, vel.Z / speed), speed, _last_dt)
                 elif speed <= 150.0:
                     _merger_draw_sample.pop(socket, None)
+            except _ProbeOff:
+                pass
             except Exception:
                 _log_once("merger:lagprobe", "Merger lag probe failed: " + traceback.format_exc().splitlines()[-1])
+        if own and _own_beam_psc:
+            gone = [k for k in _own_beam_psc if k not in drawn]
+            if gone:
+                _release_own_beams(gone)         # the manager's beam ended (its destroy): ours goes with it
+        global _merger_prev_cam
+        try:
+            e = pawn.GetPawnViewLocation()
+            _merger_prev_cam = ((e.X, e.Y, e.Z), int(pc.Rotation.Pitch), int(pc.Rotation.Yaw), time.monotonic())
+        except Exception:  # noqa: BLE001
+            _merger_prev_cam = None
     except Exception:
         _log_once("merger:tick", "Merger steer failed: " + traceback.format_exc().splitlines()[-1])
 
@@ -4481,6 +5520,8 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         _nova_tick()
         _quote_tick()
     _vehicle_anim_tick(ours)
+    if ours:
+        _dialog_addr_tick(obj)
     if not ours:
         # the level gate lives in three Startup objects every class shares; this return used to come
         # before progression's tick, so after a Jack session everyone else kept his first-point level
@@ -4561,6 +5602,9 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         mip_spend_tick(obj)                  # and a cash drop that stayed down: Money Is Power's spend
         mip_load_reset_tick(obj)             # and the stacks a save load must not carry over
         orphan_self_tick(obj)                # and the Orphan Maker case's Sponsored By raise, after its hit landed
+        deadly_bloom_tick()                  # and a Deadly Bloom clone's death nova after its break nova
+        merger_infinite_tick(obj)            # and the endless Merger lasers, when the setting armed them
+        merger_cast_tick(obj)                # and the cast that cancels Merger, a frame after the move stopped
         shield_watch_tick(obj)               # `doppelskill shieldwatch`, while it runs
         diag.section("skills.tick amp+winning", t)
     except Exception:
@@ -4662,6 +5706,39 @@ def mip_spend_tick(pc: UObject) -> None:
                          f"not a spend ({_mip_context(pc)})")
 
 
+# --- Marginal Benefit: the weapon in hand only (setting, off by default; 2026-10-01) -------------------------------
+# Its graph refills every equipped weapon on a grenade throw: Behavior_RefillWeapon calls RefillClip() on the weapon
+# it is handed, once per weapon the engine's grenade-override event gives it. With the setting on, every weapon but the
+# one in Jack's hands is let go.
+MARGINAL_BENEFIT_BPD = "Quince_Doppel_FreeEnterprise.Skills.MarginalBenefit."
+_mb_active_option = None
+
+
+def _mb_active_only() -> bool:
+    try:
+        return bool(_mb_active_option.value)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@hook("WillowGame.Behavior_RefillWeapon:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_marginal_benefit")
+def _on_refill_weapon(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    diag.hcrumb("skills._on_refill_weapon")
+    if not _mb_active_only():
+        return None
+    try:
+        if not obj._path_name().replace(":", ".").startswith(MARGINAL_BENEFIT_BPD):
+            return None
+        weapon = args.ContextObject
+        pc = _pc()
+        held = pc.Pawn.Weapon if pc is not None and pc.Pawn is not None else None
+        if weapon is None or held is None or weapon._path_name() == held._path_name():
+            return None
+        return Block                     # a holstered weapon: left as it is
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # --- Money Is Power: what wipes the stacks (diagnostic, 2026-09-27) --------------------------------
 # The skill's own graph zeroes Att_MoneyIsPower_Stacks on OnDeactivated (Behavior_SimpleMath_1381 writes
 # a constant 0.0 into it; read from the Pre-Sequel package with upk_bpd_tail_set.py --list), and spending
@@ -4731,6 +5808,8 @@ def _mip_skill_note(skill: UObject, what: str) -> None:
     try:
         if what == "switching off":
             _mip_saved.update(when=time.monotonic(), pc=attr_value(MIP_STACKS, pc), body=attr_value(MIP_STACKS, body))
+            if _mip_keep():
+                _mip_store(pc, max(_mip_saved.get("pc") or 0.0, _mip_saved.get("body") or 0.0))
         elif what == "switched on" and _mip_saved and time.monotonic() - _mip_saved["when"] <= MIP_RESTORE_SECONDS:
             restored = []
             for key, ctx in (("pc", pc), ("body", body)):
@@ -4755,6 +5834,57 @@ MIP_LOAD_RESET_DELAY = 1.0
 _mip_load_reset: dict = {}     # {'armed': monotonic time} while a reset is due
 
 
+# Setting, off by default (2026-10-01): the stacks survive a save-quit. They are written per character (its save's
+# SaveGameId) to sdk_mods/settings when the skill switches off, which a save-quit does first thing, and put back by
+# the load check above instead of zeroed.
+MIP_KEEP_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "settings", "Doppelganger_mip_stacks.json")
+_mip_keep_option = None
+
+
+def _mip_keep() -> bool:
+    try:
+        return bool(_mip_keep_option.value)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _mip_save_key(pc: UObject) -> str | None:
+    try:
+        save = pc.GetCachedSaveGame()
+        return str(int(save.SaveGameId)) if save is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _mip_load_all() -> dict:
+    try:
+        with open(MIP_KEEP_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def _mip_store(pc: UObject, value: float) -> None:
+    key = _mip_save_key(pc)
+    if key is None:
+        return
+    data = _mip_load_all()
+    data[key] = float(value or 0.0)
+    try:
+        os.makedirs(os.path.dirname(MIP_KEEP_FILE), exist_ok=True)
+        tmp = MIP_KEEP_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, MIP_KEEP_FILE)
+    except OSError:
+        _log_once("mip:keepwrite", "Money Is Power: the kept stacks could not be written: " + traceback.format_exc().splitlines()[-1])
+
+
+def _mip_stored(pc: UObject) -> float:
+    key = _mip_save_key(pc)
+    return float(_mip_load_all().get(key, 0.0) or 0.0) if key is not None else 0.0
+
+
 def mip_reset_on_load() -> None:
     """From Jack's save load: zero Money Is Power's stacks once his pawn is in play."""
     _mip_load_reset["armed"] = time.monotonic()
@@ -4775,6 +5905,12 @@ def mip_load_reset_tick(pc: UObject) -> None:
     _mip_load_reset.clear()
     from . import characterslot
     body = characterslot.character_pawn(pc)
+    if _mip_keep():
+        kept = _mip_stored(pc)
+        if kept:
+            put = [label for label, ctx in (("controller", pc), ("body", body)) if ctx is not None and set_attr(MIP_STACKS, ctx, kept)]
+            unrealsdk.logging.info(f"{TAG} Money Is Power: {kept:.0f} stacks kept from the last session (on the {', '.join(put) or 'nothing'})")
+            return
     zeroed = []
     for label, ctx in (("controller", pc), ("body", body)):
         value = attr_value(MIP_STACKS, ctx) if ctx is not None else None
@@ -5043,6 +6179,7 @@ OPTIMISM_EXPLODE_NODE = "Behavior_Explode_2"
 INIT_ENEMY_NONWEAPON = "GD_Balance_HealthAndDamage.HealthAndDamage.Init_EnemyNonWeaponDamage"
 DEATH_NOVA_ELEMENTS = (("Shock", "Shock"), ("Incendiary", "Fire"), ("Corrosive", "Corrosive"), ("Explosive", "Explosive"))
 _death_nova_status: dict = {}      # node path -> the StatusEffectDamage scale the package gives it
+_death_nova_definition: dict = {}  # node path -> the path of the explosion the package gives it (the Firehawk swaps it per death)
 _death_nova_logged = 0
 
 
@@ -5088,6 +6225,16 @@ def _fix_clone_death_nova(node: UObject, me: UObject) -> None:
         if not scaled:
             size *= nova_factor()
         path = node._path_name()
+        # the Firehawk's copy: its own Phoenix explosion instead of the plain fire nova, once (see YHMS_SPIKE_SHIELDS);
+        # the node is shared by every clone, so its own explosion goes back on for any other shield
+        firehawk = element == "Fire" and _holder_shield_def(holder) == FIREHAWK_SHIELD
+        if pawn is not None and time.monotonic() - _special_novas.get(pawn._path_name(), 0.0) < 5.0:
+            return True                              # its shield's own nova went off at the death (yhms_special)
+        if path not in _death_nova_definition:
+            _death_nova_definition[path] = node.Definition._path_name() if node.Definition is not None else None
+        want = (_obj(PHOENIX_EXPLOSION) if firehawk else None) or _obj(_death_nova_definition[path] or "")
+        if want is not None and (node.Definition is None or node.Definition._path_name() != want._path_name()):
+            node.Definition = want
         if path not in _death_nova_status:
             sd = node.StatusEffectDamage
             _death_nova_status[path] = float(sd.BaseValueScaleConstant) if sd.BaseValueAttribute is not None else None
@@ -5096,7 +6243,8 @@ def _fix_clone_death_nova(node: UObject, me: UObject) -> None:
         status_scale = _death_nova_status[path]
         if status_scale is not None:
             node.StatusEffectDamage = _init_value(dmg * status_scale)
-        note = f"death nova ({element}): damage {dmg:.0f}, radius {size:.0f} from the {'shield copy' if scaled else 'player shield'}"
+        note = (f"death nova ({element}{', Firehawk Phoenix explosion' if firehawk else ''}): damage {dmg:.0f}, radius {size:.0f} "
+                f"from the {'shield copy' if scaled else 'player shield'}")
     if _death_nova_logged < 4:
         _death_nova_logged += 1
         unrealsdk.logging.info(f"{TAG} Digi-Jack {note}")
@@ -5109,7 +6257,8 @@ def _on_explode(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     explosion definitions the Digi-Jack graphs actually run."""
     global _explode_logged
     try:
-        _fix_clone_death_nova(obj, args.SelfObject)
+        if _fix_clone_death_nova(obj, args.SelfObject) is True:
+            return Block
     except Exception:  # noqa: BLE001
         _log_once("deathnova", "Digi-Jack death nova fix failed: " + traceback.format_exc().splitlines()[-1], always=True)
     if _explode_logged >= 12:
@@ -5368,35 +6517,40 @@ def make_options() -> list:
     from . import digijack
     _integrity_fx_option = BoolOption(
         "Integrity explosions", True, "On", "Off",
-        description="The burst Integrity sets off on an enemy when its bonus damage lands. Off if "
-                    "you would rather see what you are shooting at.",
+        description="The burst on an enemy when Integrity's bonus damage lands.",
         **diag.on_change(lambda option, value: _integrity_changed(value)))
     _ci_cash_option = BoolOption(
         "Compound Interest drops cash", False, "On", "Off",
-        description="When Compound Interest pays out, the enemy also drops one money pile at its level for "
-                    "every 100% on the counter, rounded down: 210% drops 2, 1400% drops 14.")
+        description="A payout also drops a money pile per 100% on the counter (210% drops 2).")
     global _lean_option, _nova_option
     from mods_base import SpinnerOption
     _lean_option = BoolOption(
         "Lean On Me slag shot", False, "On", "Off",
-        description="Lean On Me's bonus Digi-Jack shot deals slag instead of corrosive. The skill's "
-                    "description changes to match.",
+        description="Lean On Me's bonus shot deals slag instead of corrosive.",
         **diag.on_change(lambda option, value: _lean_changed()))
     _nova_option = SpinnerOption(
         "Digi-Jack nova radius", NOVA_CHOICES[0], list(NOVA_CHOICES),
-        description="With You Have My Shield and a nova shield, how far the Digi-Jacks' novas reach "
-                    "compared with yours. Takes effect with the next clone summoned.")
+        description="How far Digi-Jack novas reach next to yours (You Have My Shield).")
     global _orphan_self_option
     _orphan_self_option = BoolOption(
         "Sponsored By on the Orphan Maker", False, "On", "Off",
-        description="The Orphan Maker's hit on you counts for Sponsored By like a hit on an enemy: the element "
-                    "your gun's manufacturer grants can land on you, at the same chance it has on enemies.")
+        description="The Orphan Maker's hit on you can proc Sponsored By, as hits on enemies do.")
     global _omm_direct_option
     _omm_direct_option = BoolOption(
         "More accurate On My Mark", False, "On", "Off",
-        description="The Digi-Jacks throw their On My Mark grenades straight at the marked enemy on a fast, "
-                    "flat path, leading it if it moves, instead of lobbing them over.")
+        description="On My Mark grenades fly fast and straight at the target instead of lobbing.")
+    global _mb_active_option, _mip_keep_option, _merger_infinite_option
+    _mb_active_option = BoolOption(
+        "Marginal Benefit: weapon in hand only", False, "On", "Off", display_name="Marginal Benefit: in hand only",
+        description="Marginal Benefit refills only the weapon in your hands.")
+    _mip_keep_option = BoolOption(
+        "Money Is Power keeps its stacks", False, "On", "Off",
+        description="Money Is Power's stacks survive a save and quit.")
+    _merger_infinite_option = BoolOption(
+        "Infinite Merger (Pre-Sequel bug)", False, "On", "Off",
+        description="Cast your action skill just before Merger's lasers appear to keep them firing.")
     return [_integrity_fx_option, _ci_cash_option, _lean_option, _omm_direct_option, _orphan_self_option,
+            _mb_active_option, _mip_keep_option, _merger_infinite_option,
             digijack.make_op_option(), _nova_option, digijack.make_chatter_option()]
 
 
@@ -5688,7 +6842,7 @@ def _on_integrity_conditional(obj: UObject, args: WrappedStruct, ret, func: Boun
     kernel when the enemy is low; the script is blocked either way."""
     global _integrity_logged
     if _early_nova and _early_nova_blocks(obj):
-        return Block, None
+        return Block
     try:
         if obj.Name not in INTEGRITY_CONDITIONAL_NAMES:      # every AI graph's conditionals land here: the cheap test first
             return None
@@ -7546,11 +8700,33 @@ def _chatter_holds(name: str) -> bool:
     return True
 
 
+# Every talking AI's component comes through the hook below, 40 calls a second in a fight (doppelperf, 2026-09-30),
+# and each paid for the controller, the pawn and the component before it could say "not Jack's". The local Jack's
+# component address is kept here, refreshed once a second from the tick, and anything else leaves at once.
+_jack_dialog_addr = 0
+_jack_dialog_next = 0.0
+
+
+def _dialog_addr_tick(pc: UObject) -> None:
+    global _jack_dialog_addr, _jack_dialog_next
+    now = time.monotonic()
+    if now < _jack_dialog_next:
+        return
+    _jack_dialog_next = now + 1.0
+    try:
+        comp = pc.Pawn.DialogComponent if pc.Pawn is not None else None
+        _jack_dialog_addr = comp._get_address() if comp is not None else 0
+    except Exception:  # noqa: BLE001
+        _jack_dialog_addr = 0
+
+
 @hook("GearboxFramework.GearboxDialogComponent:TriggerEvent", Type.PRE, hook_identifier="doppel_chatter")
 def _on_dialog_chatter(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
     diag.hcrumb("skills._on_dialog_chatter")
     """The lines the mod triggers itself, which come through the pawn's own component."""
     try:
+        if not _jack_dialog_addr or obj._get_address() != _jack_dialog_addr:
+            return None
         pc = _pc()
         # the local player's own component, and only while that player is Jack: with the chatter setting below
         # "Every time", other characters' lines were thinned out too (found 2026-09-29)
@@ -7560,7 +8736,7 @@ def _on_dialog_chatter(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
         name = str(tag.Name) if tag is not None else ""
     except Exception:  # noqa: BLE001
         return None
-    return (Block, None) if _chatter_holds(name) else None
+    return Block if _chatter_holds(name) else None
 
 
 @hook("GearboxFramework.Behavior_TriggerDialogEvent:ApplyBehaviorToContext", Type.PRE,
@@ -7580,7 +8756,7 @@ def _on_graph_chatter(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
         name = str(tag.Name) if tag is not None else ""
     except Exception:  # noqa: BLE001
         return None
-    return (Block, None) if _chatter_holds(name) else None
+    return Block if _chatter_holds(name) else None
 
 
 INSPIRE_TAGS = {"VOBD_Gen_Start_Inspiration": "inspired", "VOBD_Gen_React_Disappointment": "disillusioned"}
@@ -7745,6 +8921,8 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
                     _on_my_mark(pc)
             return
         if not pc.Pawn.bIsInjured:
+            if merger_key_during_move(pc):
+                return
             if digijack._active:
                 _skill_key_down_since, _skill_key_hold_done = time.monotonic(), False
             return
@@ -7759,7 +8937,8 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
 
 
 ALL_HOOKS = (_on_inspire_talk, _on_early_nova_skill_event, _on_menu_closed, _on_challenge_complete, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter, _on_clone_amp_pre, _on_clone_amp_damage, _on_clone_amp_projectile, _on_ci_projectile, _on_ci_compare_object, _on_ci_compare_float, _on_winning_kill, _on_attempt_status, _on_remote_event,
-             _on_mip_reset_node, _on_skill_deactivate, _on_skill_activate)
+             _on_mip_reset_node, _on_skill_deactivate, _on_skill_activate, _on_yhms_projectile, _on_refill_weapon,
+             _on_merger_move_start, _on_merger_destroy_beams)
 # probes only: registered while diagnostic logging is on (diag.set_enabled)
 diag.DIAG_HOOKS += [_on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act]
 
@@ -7850,6 +9029,21 @@ def _command(line: str, cmd_len: int) -> None:
             out(f"{TAG} Sponsored By on the Orphan Maker: element DoT base = {SPONSORED_SELF_DOT:g} x the self-hit")
         elif parts[0] == "relics":
             out(drop_test_relics(pc))
+        elif parts[0] == "mergerwindow":
+            if len(parts) > 2:
+                MERGER_GLITCH_WINDOW[:] = [float(parts[1]), float(parts[2])]
+            out(f"{TAG} Infinite Merger window: {MERGER_GLITCH_WINDOW[0]:.2f}-{MERGER_GLITCH_WINDOW[1]:.2f} s after Merger starts "
+                f"(its lasers appear at 0.6)")
+        elif parts[0] == "spikes":
+            # what a Digi-Jack's death does with an Antagonist or Impaler copy, from every live clone, without the death
+            from . import digijack
+            notes = []
+            for entry in list(digijack._clones):
+                clone = digijack._resolve_pawn(entry["path"])
+                copy = _clone_shield_copy(clone) if clone is not None else None
+                note = yhms_special(pc, clone, copy) if clone is not None and copy is not None else None
+                notes.append(note or f"{entry['path'].split('.')[-1]}: shield {_shield_def_name(copy) or 'none'}")
+            out(f"{TAG} spikes: " + ("; ".join(notes) or "no Digi-Jacks out"))
         elif parts[0] == "shieldwatch":
             out(f"{TAG} " + shield_watch_start(pc, float(parts[1]) if len(parts) > 1 else 30.0))
         elif parts[0] == "beamwidth" and len(parts) > 1:
@@ -8069,7 +9263,36 @@ def _command(line: str, cmd_len: int) -> None:
         elif parts[0] == "beamk":
             if len(parts) >= 2:
                 MERGER_FP_SCALE = float(parts[1])
-            out(f"{TAG} Merger first-person socket lateral scale {MERGER_FP_SCALE} (TPS measured 3.45)")
+            out(f"{TAG} Merger first-person socket lateral scale {'from the FOVs' if MERGER_FP_SCALE <= 0 else MERGER_FP_SCALE} "
+                f"(now {merger_fp_scale(pc):.2f}; 0 = from the FOVs)")
+        elif parts[0] == "beamprobe":
+            global _beam_probe_frames, _beam_probe_dumped
+            _beam_probe_frames = int(parts[1]) if len(parts) > 1 else 40
+            _beam_probe_dumped = False
+            out(f"{TAG} beamprobe: the next {_beam_probe_frames} Merger frames go to the log (camera space: forward, right, up)")
+        elif parts[0] == "beampush":
+            global MERGER_PUSH_TAU
+            if len(parts) > 1:
+                MERGER_PUSH_TAU = float(parts[1])
+            out(f"{TAG} Merger beam push-out smoothing {MERGER_PUSH_TAU:.2f} s (0 = re-measured raw every frame)")
+        elif parts[0] == "beamattach":
+            global MERGER_ATTACH_BEAMS
+            if len(parts) > 1:
+                MERGER_ATTACH_BEAMS = parts[1].lower() in ("on", "1", "true")
+                _release_own_beams()
+            out(f"{TAG} Merger beams hang on the first-person arms: {'on' if MERGER_ATTACH_BEAMS else 'off (drawn free from the tick)'}")
+        elif parts[0] == "beamown":
+            global MERGER_OWN_BEAMS
+            if len(parts) > 1:
+                MERGER_OWN_BEAMS = parts[1].lower() in ("on", "1", "true")
+                if not MERGER_OWN_BEAMS:
+                    _release_own_beams()
+            out(f"{TAG} Merger beams drawn by the mod: {'on' if MERGER_OWN_BEAMS else 'off (the manager draws them)'}")
+        elif parts[0] == "beamsway":
+            global MERGER_SWAY_TAU
+            if len(parts) >= 2:
+                MERGER_SWAY_TAU = float(parts[1])
+            out(f"{TAG} Merger beam start sway smoothing {MERGER_SWAY_TAU:.2f} s (0 = the start follows the arms' sway)")
         elif parts[0] == "beamshift":
             if len(parts) >= 4:
                 MERGER_SHIFT[:] = [float(parts[1]), float(parts[2]), float(parts[3])]

@@ -1847,27 +1847,34 @@ def _ground_watchdog(now: float) -> None:
     if now < _ground_watch_next:
         return
     _ground_watch_next = now + 0.25
-    _heal_heads()
+    # each clone is looked up once per pass and shared with the head heal: three lookups per clone, four times a
+    # second, were a real share of the tick with a crowd of Digi-Jacks out (doppelperf, 9 clones, 2026-09-30)
+    pawns = []
     for e in list(_clones):
-        if e.get("landed_noted"):
-            continue
         try:
             pawn = unrealsdk.find_object("WillowAIPawn", e["path"])
-            if int(pawn.Physics) == PHYS_FALLING:
+        except Exception:  # noqa: BLE001
+            pawn = None
+        if pawn is not None:
+            pawns.append((e, pawn))
+    _heal_heads(pawns)
+    for e, pawn in pawns:
+        try:
+            phys = int(pawn.Physics)
+        except Exception:  # noqa: BLE001
+            continue
+        if not e.get("landed_noted"):
+            if phys == PHYS_FALLING:
                 continue
-            loc = pawn.Location
-            e["landed_noted"] = True
-            _landed_spots.append((float(loc.X), float(loc.Y), float(loc.Z)))
-            del _landed_spots[:-6]
-        except Exception:  # noqa: BLE001
-            continue
-    for e in list(_clones):
+            try:
+                loc = pawn.Location
+                e["landed_noted"] = True
+                _landed_spots.append((float(loc.X), float(loc.Y), float(loc.Z)))
+                del _landed_spots[:-6]
+            except Exception:  # noqa: BLE001
+                continue
         try:
-            pawn = unrealsdk.find_object("WillowAIPawn", e["path"])
-        except Exception:  # noqa: BLE001
-            continue
-        try:
-            if int(pawn.Physics) != PHYS_WALKING:
+            if phys != PHYS_WALKING:
                 continue
             pawn.Velocity = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=0.0)
             pawn.Acceleration = unrealsdk.make_struct("Vector", X=0.0, Y=0.0, Z=0.0)
@@ -1892,10 +1899,16 @@ _last_clone_activity = 0.0
 _low_spawn_health_logged = 0
 
 
+_arrival_poll_next = 0.0
+
+
 def _arrival_watch(now: float, pc) -> None:
-    global _last_clone_activity
+    global _last_clone_activity, _arrival_poll_next
     if _clones or _active:
         _last_clone_activity = now
+    if now < _arrival_poll_next:
+        return
+    _arrival_poll_next = now + 0.25      # its samples are 4 Hz anyway; the class and path reads were every frame
     try:
         pawn = pc.Pawn
         if pawn is None or pawn.Class.Name != "WillowPlayerPawn":
@@ -2185,6 +2198,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
             _retire_paths.clear()
             _loop_pending.clear()
             _clone_addrs.clear()
+            _clone_addr_by_path.clear()
             _cached_mesh_component = None
             _cached_max_health = None
             _cached_pool_manager = None
@@ -2600,10 +2614,14 @@ def _is_custom_head_type(t) -> bool:
         return False
 
 
+_slot_poll_next = 0.0
+
+
 def _sync_head_slot(now: float) -> None:
-    global _slot_def, _slot_check_next
-    if not HEAD_SLOT_FOLLOWS_PLAYER:
+    global _slot_def, _slot_check_next, _slot_poll_next
+    if not HEAD_SLOT_FOLLOWS_PLAYER or now < _slot_poll_next:
         return
+    _slot_poll_next = now + 0.5         # the head is read twice a second, not every frame (a head changes at a station)
     try:
         data = _live_pc.Pawn.HeadCustomizationData
         definition = data.MyDefinition if data is not None else None
@@ -2668,17 +2686,21 @@ def _head_is_right(pawn: UObject) -> bool:
         return True
 
 
-def _heal_heads() -> None:
+HEAD_HEAL_WINDOW = 8.0      # game seconds after a clone's spawn that the heal keeps checking it
+
+
+def _heal_heads(pawns: list) -> None:
     """From the ground watchdog's 4 Hz pass: re-dress a clone whose head missed. The first clone
     after a head change twice came out wrong (no head; then Jack's plain textured head on a
-    badass clone, user 2026-09-25) while every clone after it was right - a race this cannot lose."""
+    badass clone, user 2026-09-25) while every clone after it was right - a race this cannot lose.
+    The race is at the spawn, so a clone is checked for its first HEAD_HEAL_WINDOW seconds only (every clone,
+    every pass, for its whole life was a cost that grew with the crowd; perf pass 2026-09-30)."""
     global _head_heals
-    if not CLONE_WEARS_PLAYER_HEAD or _live_pc is None or _live_pc.Pawn is None:
+    if not pawns or not CLONE_WEARS_PLAYER_HEAD or _live_pc is None or _live_pc.Pawn is None:
         return
-    for e in list(_clones):
-        try:
-            pawn = unrealsdk.find_object("WillowAIPawn", e["path"])
-        except Exception:  # noqa: BLE001
+    gnow = _game_now()
+    for e, pawn in pawns:
+        if gnow - e.get("spawned", gnow) > HEAD_HEAL_WINDOW:
             continue
         chosen = _clone_heads.get(e["path"])
         if chosen is not None:
@@ -3162,8 +3184,7 @@ def make_chatter_option():
     from mods_base import SpinnerOption
     _chatter_option = SpinnerOption(
         "Jack's chatter", CHATTER_CHOICES[0], list(CHATTER_CHOICES),
-        description="How often Jack says any of his own lines: clones, action skill, Sponsored By, "
-                    "Leadership and the rest. Inspire is never held back.",
+        description="How often Jack speaks his own lines. Inspire is never held back.",
         **diag.on_change(lambda option, value: _chatter_changed(value)))
     return _chatter_option
 
@@ -3497,6 +3518,8 @@ def _drive_derez(now: float) -> None:
     real = time.monotonic()
     jobs += [(d, d["start"], real, DEREZ_RAMP_SECONDS) for d in _ending_derez]
     for entry, start, clock, ramp in jobs:
+        if ramp == DEATH_DISSOLVE_SECONDS and entry.get("hidden"):
+            continue                # dissolved and hidden: nothing on screen to write to until the entry goes
         pawn = _resolve_pawn(entry["path"])
         if pawn is None:
             continue
@@ -3871,19 +3894,17 @@ def make_appearance_option():
         # the identifier stays the clone's title, which is what the color was saved under before the
         # head setting existed; display_name gives it the longer label
         opt = SpinnerOption(title, "Default", list(COLOURS), display_name=f"{title} color",
-                            description="The hologram color of this Digi-Jack. Default keeps the Pre-Sequel's cyan "
-                                        "(orange for a Promote the Ranks badass).")
+                            description="This Digi-Jack's hologram color. Default: cyan (orange as a badass).")
         _appearance[side] = opt
         # every head at first, so a saved choice survives the settings load; trimmed to the saved
         # choice by trim_head_choices() right after, and to the unlocked heads by refresh_head_choices()
         head = DropdownOption(f"{title} head", HEAD_SAME, [HEAD_SAME] + heads, display_name=f"{title} head",
-                              description="The head this Digi-Jack wears, from the heads you have unlocked. "
-                                          "Same as Jack follows whatever head you have on.",
+                              description="The head this Digi-Jack wears. Same as Jack follows yours.",
                               **diag.on_change(lambda option, value: _head_choice_changed(value)))
         _head_options[side] = head
         children += [opt, head]
     return NestedOption("Digi-Jack appearance", children,
-                        description="Each Digi-Jack's color and head. Takes effect with the next clone summoned.")
+                        description="Each Digi-Jack's color and head, from the next summon on.")
 
 
 # --- Digi-Jack heads (the user's request, 2026-09-25) -----------------------------------------------
@@ -6302,8 +6323,7 @@ def make_op_option():
     from mods_base import BoolOption
     _op_option = BoolOption(
         "Digi-Jacks scale with OP level", True, "On", "Off",
-        description="On Overpower levels, Digi-Jacks come out at your level plus the OP level, like the "
-                    "enemies. Off keeps them at your level.")
+        description="On OP levels, Digi-Jacks spawn at your level plus the OP level, like enemies.")
     return _op_option
 
 
@@ -7045,6 +7065,10 @@ def _on_pre_client_travel(obj: UObject, args: WrappedStruct, ret, func: BoundFun
 def _on_pre_commit_map_change(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     diag.hcrumb("digijack._on_pre_commit_map_change")
     try:
+        skills.merger_end_infinite("map change")         # TPS lost them at a zone transition; BL2 keeps the pawn
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.error("[Doppelganger] Merger at map change: " + traceback.format_exc().splitlines()[-1])
+    try:
         skills.release_all_shield_copies("map change")
     except Exception:  # noqa: BLE001
         unrealsdk.logging.error("[Doppelganger] shield copies at map change: " + traceback.format_exc().splitlines()[-1])
@@ -7473,12 +7497,32 @@ def _on_loop_cb_stop(obj: UObject, args: WrappedStruct, ret, func: BoundFunction
     _loop_callback_fired(obj)
 
 
+_clone_addr_by_path: dict[str, int] = {}
+_clone_addrs_checked = 0.0
+
+
 def _refresh_clone_addrs() -> None:
-    live = set()
-    for entry in _clones:
-        a = _addr(_resolve_pawn(entry["path"]))
-        if a is not None:
-            live.add(a)
+    """Every frame: a new clone's address is known from its first frame (its attack loop must be tracked before a
+    recall can starve it); the whole set is re-read four times a second, not every frame (one lookup per clone per
+    frame, perf pass 2026-09-30)."""
+    global _clone_addrs_checked
+    now = time.monotonic()
+    paths = {entry["path"] for entry in _clones}
+    full = now - _clone_addrs_checked >= 0.25
+    if not full and paths == _clone_addr_by_path.keys():
+        return
+    if full:
+        _clone_addrs_checked = now
+        _clone_addr_by_path.clear()
+    for path in list(_clone_addr_by_path):
+        if path not in paths:
+            del _clone_addr_by_path[path]
+    for path in paths:
+        if path not in _clone_addr_by_path:
+            a = _addr(_resolve_pawn(path))
+            if a is not None:
+                _clone_addr_by_path[path] = a
+    live = set(_clone_addr_by_path.values())
     _clone_addrs.clear()
     _clone_addrs.update(live)
     for a in list(_loop_pending):
@@ -7652,7 +7696,13 @@ def end_action_skill_early(reason: str) -> bool:
         _bar_finish(_action_skill)
     except Exception:
         unrealsdk.logging.error("[Doppelganger] early end: bar finish failed: " + traceback.format_exc())
+    recalled = [p for p in (_resolve_pawn(e["path"]) for e in _clones if e.get("death_start") is None and e.get("derez_until") is None)
+                if p is not None]
     _begin_end(_pc)
+    try:
+        skills.on_clones_recalled(recalled)      # Leadership hears a recall as Digi-Jack deaths
+    except Exception:
+        unrealsdk.logging.error("[Doppelganger] recall Leadership failed: " + traceback.format_exc().splitlines()[-1])
     _queue_cleanup_all("skill ended early")
     _end_deadline = time.monotonic() + DEREZ_SECONDS + 2.0
     return True
@@ -8009,6 +8059,10 @@ def _tick_lifecycle() -> None:
     # per-clone leash asked for: walking away from one no longer has any
     # bearing on the other, and neither one leaving ends the skill.
     _phase("clone upkeep")
+    try:
+        player_loc = _pc.Pawn.Location        # once per tick, not once per clone
+    except Exception:  # noqa: BLE001
+        player_loc = None
     for entry in list(_clones):
         pawn = _resolve_pawn(entry["path"])
         if pawn is None:
@@ -8036,7 +8090,7 @@ def _tick_lifecycle() -> None:
             health = pawn.GetHealth()
             if health <= 0:
                 reason = "died"
-            elif not entry.get("extra") and _distance(_pc.Pawn.Location, pawn.Location) > LEASH_DISTANCE:
+            elif not entry.get("extra") and player_loc is not None and _distance(player_loc, pawn.Location) > LEASH_DISTANCE:
                 reason = "leashed"          # extra clones (spawn_clone_at(extra=True)) are never leashed
             else:
                 # Per-clone tick clock: the first 10% tick lands

@@ -109,8 +109,7 @@ def make_option():
     global _option
     from mods_base import BoolOption
     _option = BoolOption("Diagnostic logging", False,
-                         description="Write the mod's detailed log to the SDK log. Turn it on, reproduce the bug, "
-                                     "then send Binaries\\Win32\\Plugins\\unrealsdk.log.",
+                         description="Detailed log for bug reports, in Win32\\Plugins\\unrealsdk.log.",
                          **on_change(lambda option, value: set_enabled(value)))
     return _option
 
