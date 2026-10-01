@@ -5,7 +5,7 @@ Update: drop the new sdk_mods folder in over the old one and start the game. On 
 ## New
 
 - **Merger's lasers work like the Pre-Sequel's.** They come out of Jack's wrist gauntlets and meet where your crosshair lands, on walls, enemies and curved surfaces alike. They stay locked to the wrists through fast turns, strafing and jumps. Their damage lands where you aim.
-- **Activating your action skill during Merger** cancels Merger and casts it, as in the Pre-Sequel. BL2 used to ignore the button until Merger finished.
+- **Activating your action skill during Merger** cancels Merger and sends out the Digi-Jacks, as in the Pre-Sequel. BL2 used to ignore the button until Merger finished.
 - **You Have My Shield, special shields on a Digi-Jack's death:**
   - **Impaler and Antagonist:** the Digi-Jack fires a burst of the shield's spikes (the Impaler's homing corrosive darts, the Antagonist's slag balls) at nearby enemies as it dies.
   - **Flame of the Firehawk:** one Phoenix nova when the Digi-Jack dies.
