@@ -890,6 +890,24 @@ def main(argv):
         build_defaults()
     else:
         raise SystemExit("heads | skins | defs | defaults | check")
+    coop_finish()
+
+
+def coop_finish() -> None:
+    """What a joining client needs after any rebuild here (co-op test on one PC, 2026-10-06). The cloned definitions
+    come out with NetIndex -1 and new inner packages with no GUID. Then the host's skin choice reached the client as
+    nothing (default skin there), and an unknown package name dropped the join. So: stamp the GUIDs, rebuild the
+    GuidCache, and give every object of ours one NetIndex across all files."""
+    import subprocess
+    import build_guidcache as gc
+    for args in (["upk_stamp_package_guids.py"] + gc.OURS, ["build_guidcache.py"], ["upk_netindex_sync.py"]):
+        r = subprocess.run([sys.executable, os.path.join(HERE, args[0])] + args[1:], capture_output=True, text=True)
+        lines = (r.stdout + r.stderr).strip().splitlines()
+        print(f"co-op: {args[0]}: {lines[-1] if lines else '(no output)'}")
+        if r.returncode:
+            raise SystemExit(f"co-op step {args[0]} failed")
+    print("co-op: a package with no budget entry is reported above; give it one with "
+          "upk_fix_net_indices.py --only=<package> <file>. Then delta_make.py.")
 
 
 if __name__ == "__main__":

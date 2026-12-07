@@ -19,10 +19,15 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAME = r"D:\Steam\steamapps\common\Borderlands 2"
-RUNTIME = ("__init__.py", "assets.py", "characterslot.py", "classmods.py", "customs.py", "diag.py", "digijack.py", "dlcbundle.py",
-           "hudslot.py", "playertick.py", "progression.py", "remotejack.py", "rooting.py", "skills.py", "upkinflate.py", "wwise_bank_tool.py",
+RUNTIME = ("__init__.py", "assets.py", "characterslot.py", "classmods.py", "coopnet.py", "customs.py", "diag.py", "digijack.py", "dlcbundle.py",
+           "hudslot.py", "playertick.py", "progression.py", "remotejack.py", "rooting.py", "skills.py", "sublibs.py", "upkinflate.py",
+           "wwise_bank_tool.py",
            "customs_table.json", "customs_unlocks.json")
+# Deployed to the dev install, never released (imported under `except ImportError`): the story lines are work in
+# progress (user, 2026-10-02: "for our next version I want the dialogue to not be packaged with the release yet").
+DEV_ONLY = ("storylines.py", "netdiag.py", "joindiag.py", "freshprobe.py")
 ASSETS = os.path.join(HERE, "assets")
+STORY_PROBE = "play_dlc_quince_vo_ep1_pt01_0520_doppelganger"      # one of the story events story_audio.py merges
 
 README = """The Doppelganger (Handsome Jack) for Borderlands 2, version {version}
 
@@ -115,6 +120,87 @@ def sha1(path):
     return h.hexdigest()
 
 
+def story_in_assets(manifest: dict) -> list:
+    """What of the story lines the assets would ship: their subtitle files, and their events in the English voice bank."""
+    found = sorted({t["path"].rsplit("/", 1)[-1] for t in manifest["targets"] if "/Ake_Quince_VO_Episode_" in t["path"]})
+    pck = os.path.join(GAME, "DLC", "Doppelganger", "Compat", "Audio", "English(US)", "Audio_Banks_doppelganger.pck")
+    try:
+        sys.path.insert(0, HERE)
+        from wwise_bank_tool import Bank, Pck, fnv1_32
+        with open(pck, "rb") as fh:
+            bank = Bank(Pck(fh.read()).bank(fnv1_32("GD_Doppelganger_Streaming_SF_Voice")))
+        if any(t == 4 and oid == fnv1_32(STORY_PROBE) for t, oid, _ in bank.objects):
+            found.append("story events in the English voice bank")
+    except OSError:
+        pass
+    return found
+
+
+def missing_modules() -> list:
+    """Modules the shipped code imports (from . import x / from .x import y) that are in neither RUNTIME nor DEV_ONLY.
+    A runtime module left out of the zip stops the whole mod loading for every player (coopnet.py, new on 2026-10-06,
+    was nearly shipped that way)."""
+    import re
+    shipped = {f[:-3] for f in RUNTIME + DEV_ONLY if f.endswith(".py")}
+    missing = set()
+    for f in RUNTIME:
+        if not f.endswith(".py"):
+            continue
+        text = open(os.path.join(HERE, f), encoding="utf-8").read()
+        for name in re.findall(r"^\s*from \.(?: import |)(\w+)", text, re.M):
+            if name not in shipped and os.path.isfile(os.path.join(HERE, name + ".py")):
+                missing.add(f"{name}.py (imported by {f})")
+    return sorted(missing)
+
+
+def shadowed_functions() -> list:
+    """A module that defines the same function twice keeps only the last one, silently. skills.py had two _rot_axes
+    with different signatures, and every caller of the first failed (2026-10-06: the remote Merger beam steer). Uses
+    pyflakes when it is installed."""
+    import subprocess
+    files = [os.path.join(HERE, f) for f in RUNTIME if f.endswith(".py")]
+    try:
+        r = subprocess.run([sys.executable, "-m", "pyflakes", *files], capture_output=True, text=True)
+    except OSError:
+        return []
+    if "No module named pyflakes" in r.stderr:
+        print("(pyflakes not installed: the duplicate-function check is skipped)")
+        return []
+    return [l.split(HERE + os.sep)[-1] for l in r.stdout.splitlines() if "redefinition of unused" in l]
+
+
+def coop_package_check() -> list:
+    """Problems that break co-op joins: an inner package with an unstamped GUID, or a name missing from our GuidCache.
+
+    A joining client checks every host package name against the GuidCaches; a name in none of them is looked up as a
+    file and the join drops ("Downloading package 'Ake_TulipCopy_Mechromancer' failed"). The 2026-09-29 TulipCopy
+    renames and later customs packages shipped in 0.9.10 without either step (found 2026-10-06, two copies on one PC)."""
+    import subprocess
+    import build_guidcache as gc
+    problems = []
+    r = subprocess.run([sys.executable, os.path.join(HERE, "upk_stamp_package_guids.py"), "--dry"] + gc.OURS,
+                       capture_output=True, text=True)
+    last = (r.stdout + r.stderr).strip().splitlines()[-1:] or ["(no output)"]
+    if " 0 GUID(s) to stamp" not in last[0]:
+        problems.append(f"package GUIDs not stamped ({last[0]}): python upk_stamp_package_guids.py <files>")
+    stock = set()
+    for c in gc.STOCK_CACHES:
+        if os.path.isfile(c):
+            stock |= set(gc.cache_entries(c))
+    ours = set(gc.cache_entries(os.path.join(gc.TULIP, gc.OUT_NAME + ".upk")))
+    stock |= set(gc.stock_files())                   # stock files are found by file, as the cache builder skips them
+    missing = sorted({n for f in gc.OURS for n in gc.package_guids(f)} - stock - ours)
+    if missing:
+        problems.append(f"{len(missing)} package name(s) missing from {gc.OUT_NAME} ({', '.join(missing[:5])}): "
+                        f"python build_guidcache.py")
+    # one NetIndex per object across our files (a skin's definition is in its CD file and in Doppelganger_Customs)
+    r = subprocess.run([sys.executable, os.path.join(HERE, "upk_netindex_sync.py"), "--dry"], capture_output=True, text=True)
+    last = (r.stdout + r.stderr).strip().splitlines()[-1:] or ["(no output)"]
+    if " 0 NetIndex value(s) to fix" not in last[0] or "no generation entry" in r.stdout:
+        problems.append(f"NetIndex values out of step ({last[0][:120]}): python upk_netindex_sync.py")
+    return problems
+
+
 def main(version):
     out = os.path.join(os.path.dirname(HERE), "release", f"Doppelganger_{version}")
     if os.path.exists(out):
@@ -131,6 +217,20 @@ def main(version):
             stale.append(t["path"])
     if stale:
         raise SystemExit(f"assets are stale for {len(stale)} live file(s) (run delta_make.py): {stale[:5]}")
+    story = story_in_assets(m)
+    if story and "--with-story" not in sys.argv:
+        raise SystemExit("the assets carry the story lines (" + "; ".join(story) + "), which are not released yet. With the game "
+                         "closed: python story_audio.py --remove, python delta_make.py, python deploy_dev.py, then build again. "
+                         "Afterwards python story_audio.py --deploy + delta_make.py + deploy_dev.py bring them back for development.")
+    shadowed = shadowed_functions()
+    if shadowed:
+        raise SystemExit("a module defines the same name twice (the first is silently lost): " + "; ".join(shadowed))
+    unlisted = missing_modules()
+    if unlisted:
+        raise SystemExit("modules imported by the mod but not shipped (add them to RUNTIME): " + ", ".join(unlisted))
+    coop = coop_package_check()
+    if coop and "--skip-coop-check" not in sys.argv:
+        raise SystemExit("co-op joins would fail: " + "; ".join(coop) + " (then delta_make.py, deploy_dev.py)")
     files = []      # (relative path, source)
     for f in RUNTIME:
         files.append((f"sdk_mods/Doppelganger/{f}", os.path.join(HERE, f)))

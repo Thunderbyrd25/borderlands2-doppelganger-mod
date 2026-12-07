@@ -120,8 +120,12 @@ def make_option():
 # `doppeldiag crumbs on`, reproduce the freeze, then read the last line of that file.
 _crumbs = False          # the per-frame tick phases
 _crumbs_hooks = False    # every one of our hooks, as it is entered
+# A second copy of the game on the same PC (co-op testing; bl2-mod-profiles `coop` sets BL2_INSTANCE=2) gets its own
+# file names: the first copy holds these files open, and the fault log's rotation would fail and switch it off.
+_INSTANCE = os.environ.get("BL2_INSTANCE", "").strip()
+_SUFFIX = f".{_INSTANCE}" if _INSTANCE and _INSTANCE != "1" else ""
 CRUMB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                          "..", "..", "Binaries", "Win32", "Plugins", "doppel_crumbs.log")
+                          "..", "..", "Binaries", "Win32", "Plugins", f"doppel_crumbs{_SUFFIX}.log")
 
 
 def set_crumbs(mode) -> None:
@@ -155,7 +159,7 @@ _crumb_file = None
 # which of our reads it was. faulthandler writes the Python stack (file, function, line) to
 # Plugins/doppel_fault.log before the game's own handler runs, and costs nothing until then. The
 # last session's file is kept as .old, so a crash survives one restart before it is sent.
-FAULT_PATH = os.path.join(os.path.dirname(CRUMB_PATH), "doppel_fault.log")
+FAULT_PATH = os.path.join(os.path.dirname(CRUMB_PATH), f"doppel_fault{_SUFFIX}.log")
 _fault_file = None
 
 

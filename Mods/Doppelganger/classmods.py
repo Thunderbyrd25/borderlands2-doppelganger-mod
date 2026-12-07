@@ -212,6 +212,167 @@ def _presentations() -> str:
     return f"{added} presentations added to BL2's lists"
 
 
+def _presentations_missing() -> bool:
+    """Our first class-mod presentation is gone from BL2's list. The list is a plain array that text mods replace
+    whole: UCP 5's patch sets ClassModOverridePresentationList's Attributes outright, and run at the main menu after
+    our setup it took every Jack stat line off the item cards (compat review, 2026-10-06)."""
+    src = _find("AttributePresentationListDefinition", f"{PRESENTATION_LISTS}.ClassModOverridePresentationList")
+    dst = _find("AttributePresentationListDefinition", f"{MAIN_LISTS}.ClassModOverridePresentationList")
+    if src is None or dst is None or not len(src.Attributes):
+        return False
+    first = src.Attributes[0]
+    return first is not None and not any(x is not None and x == first for x in dst.Attributes)
+
+
+# Our class-mod presentations follow the icon of their nearest BL2 presentation. UCP 5 and Reborn give 46 of BL2's
+# presentations an Icon; a card with any icon line switches to the table layout, where every line also gets a number
+# column, so an icon-less line of ours read "+26% Hyperion Accuracy ... +26%" (user, 2026-10-06). Without such a
+# mod the BL2 ones have no icon and ours keep none either. Ours -> the BL2 presentation whose icon it takes.
+_ICON_TEMPLATE_PREFIX = "GD_AttributePresentation.ClassMods_Only."
+ICON_TEMPLATES = {
+    "GD_Quince_AttributePres.ClassMods_Only.AttrPresent_MaxHealth": "AttrPresent_HealthMaxValue_Player",
+    "GD_Quince_AttributePres.ClassMods_Only.AttrPresent_DigiJackHealth": "AttrPresent_HealthMaxValue_Player",
+    "GD_Quince_AttributePres.ClassMods_Only.AttrPresent_HealthPassiveRegenerationRate": "AttrPresent_HealthOnIdleRegenerationRate",
+    "GD_Quince_AttributePres.ClassMods_Only.AttrPresent_WeaponSpread": "AttrPresent_AccuracyMinValue",
+    "GD_Quince_AttributePres.ClassMods_Only.AttrPresent_AccuracyMaxValue": "AttrPresent_AccuracyMinValue",
+    "Transient.AttrPresent_ClassMod_AccuracyMaxValue_Doppel": "AttrPresent_AccuracyMinValue",
+    "GD_Quince_AttributePres.ClassMods_Only.AttrPresent_WeaponSwapTimeMultiplier": "AttrPresent_WeaponReloadSpeed",
+    "GD_Quince_AttributePres.ClassMods_Only.AttrPresent_InstigatedAllTypesStatusDamage": "AttrPresent_WeaponDamage",
+}
+
+
+_number_orig: dict = {}       # our presentation path -> (bUseCustomNumberPlacement, bDontDisplayNumber) as shipped
+
+
+def _sync_icons() -> str:
+    """The icon, and with an icon BL2's number placement: TPS's presentations carry bUseCustomNumberPlacement, which
+    writes the number into the label; on a table-layout card that was the second number even once the icon matched
+    (CEO's "-34% Team Accuracy ... -34%", user 2026-10-06). Without an icon they go back to TPS's own placement."""
+    changed = []
+    for ours_path, leaf in ICON_TEMPLATES.items():
+        ours = _find("AttributePresentationDefinition", ours_path)
+        tmpl = _find("AttributePresentationDefinition", _ICON_TEMPLATE_PREFIX + leaf)
+        if ours is None or tmpl is None:
+            continue
+        try:
+            orig = _number_orig.setdefault(ours_path, (bool(ours.bUseCustomNumberPlacement), bool(ours.bDontDisplayNumber)))
+            want = str(tmpl.Icon)
+            iconed = want not in ("", "None")
+            placement = (False, bool(tmpl.bDontDisplayNumber)) if iconed else orig
+            if str(ours.Icon) != want:
+                ours.Icon = want
+                changed.append(f"{ours_path.split('.')[-1]} -> {want}")
+            if (bool(ours.bUseCustomNumberPlacement), bool(ours.bDontDisplayNumber)) != placement:
+                ours.bUseCustomNumberPlacement, ours.bDontDisplayNumber = placement
+                changed.append(f"{ours_path.split('.')[-1]} number " + ("BL2's" if iconed else "TPS's"))
+        except Exception:  # noqa: BLE001
+            continue
+    return ("card icons: " + ", ".join(changed)) if changed else ""
+
+
+def pres_report(attrs: list) -> list:
+    """Every presentation in BL2's two global lists for these attribute names, in list order (the card takes the
+    first that matches), with the fields that decide how a line is drawn."""
+    out = []
+    want = {a.lower() for a in attrs}
+    # what the game itself answers (natives: GlobalsDefinition.GetAttributePresentationForAttribute and the class
+    # mod's own GetAttributePresentationOverride), and which list objects the globals name
+    try:
+        from mods_base import get_pc
+        pc = get_pc()
+        g = unrealsdk.find_object("GlobalsDefinition", "GD_Globals.General.Globals")
+        cm_list, def_list = g.ClassModAttributePresentationOverride, g.DefaultAttributePresentation
+        out.append(f"globals: class-mod list {cm_list._path_name() if cm_list else None}, "
+                   f"default {def_list._path_name() if def_list else None}")
+        com = None
+        try:
+            for x in unrealsdk.find_all("WillowClassMod", exact=False):
+                if not x.Name.startswith("Default__") and x.DefinitionData.ItemDefinition is not None and                         x.DefinitionData.ItemDefinition._path_name().startswith(COM_GROUP) and x.Owner is not None:
+                    com = x
+                    break
+        except Exception:  # noqa: BLE001
+            com = None
+        for name in attrs:
+            attr = None
+            for cand in unrealsdk.find_all("AttributeDefinition", exact=False):
+                if cand.Name.lower() == name.lower():
+                    attr = cand
+                    break
+            if attr is None:
+                out.append(f"  lookup {name}: no such attribute")
+                continue
+            r1 = g.GetAttributePresentationForAttribute(Attribute=attr, OverrideList=cm_list)
+            r2 = g.GetAttributePresentationForAttribute(Attribute=attr, OverrideList=None)
+            r3 = com.GetAttributePresentationOverride(Attribute=attr) if com is not None else "no Jack COM held"
+            fmt = lambda r: r._path_name() if hasattr(r, "_path_name") else r  # noqa: E731
+            out.append(f"  lookup {attr._path_name()}: with class-mod list -> {fmt(r1)}; no override -> {fmt(r2)}; "
+                       f"COM {com.Name if com is not None else '-'} override -> {fmt(r3)}")
+    except Exception:  # noqa: BLE001
+        out.append("lookup failed: " + traceback.format_exc().splitlines()[-1][:160])
+    for leaf in ("ClassModOverridePresentationList", "DefaultPresentationList"):
+        lst = _find("AttributePresentationListDefinition", f"{MAIN_LISTS}.{leaf}")
+        if lst is None:
+            out.append(f"{leaf}: missing")
+            continue
+        items = list(lst.Attributes)
+        out.append(f"{leaf}: {len(items)} entries")
+        for i, x in enumerate(items):
+            try:
+                a = x.Attribute.Name if x is not None and x.Attribute is not None else None
+            except Exception:  # noqa: BLE001
+                a = None
+            if a is None or str(a).lower() not in want:
+                continue
+            bits = []
+            for f in ("Icon", "Description", "NoConstraintText", "bDontDisplayNumber", "bUseCustomNumberPlacement",
+                      "SignStyle", "RoundingMode", "bDisplayPercentAsFloat", "Prefix", "Suffix"):
+                try:
+                    bits.append(f"{f}={getattr(x, f)!r}")
+                except Exception:  # noqa: BLE001
+                    pass
+            out.append(f"  [{i}] {a}: {x._path_name()} " + " ".join(bits))
+    return out
+
+
+# A console `set` of the whole list (to make the engine take notice) was tried and is gone: a 370-entry array
+# came out of the console as 259 - it cut DefaultPresentationList short (2026-10-06). It was also not the cause:
+# an item works its stat lines out ONCE, when it is created (WillowItem.UIStatModifierData keeps the presentation),
+# so a class mod loaded while UCP's list lacked ours kept BL2's weapon presentation (number in the label) for the
+# whole session. The repair therefore has to run before the save's inventory exists: characterslot's
+# LaunchSaveGame hook calls presentations_before_launch (text mods have run by then: Text Mod Loader execs at
+# FrontendGFxMovie:Start).
+def presentations_before_launch() -> str:
+    if not _done:
+        return "class mods not set up"
+    notes = [_sync_icons()]
+    if _presentations_missing():
+        notes.append("presentations were replaced by another mod; " + _presentations() + "; " + _card_fixes()
+                     + "; " + _chronicler_presentations())
+    _sync_icons()
+    return "; ".join(n for n in notes if n) or "presentations in place"
+
+
+def _presentations_ensure() -> None:
+    """From the full check (once per map and every minute): put the presentations and the card fixes back, and keep
+    our card icons in step with BL2's (see ICON_TEMPLATES). Items created from now on get them; the ones loaded with
+    the save were fixed by presentations_before_launch."""
+    try:
+        note = _sync_icons()
+        if note:
+            unrealsdk.logging.info(f"{TAG} class mods: {note}")
+    except Exception:  # noqa: BLE001
+        _log("card icon sync failed: " + traceback.format_exc().splitlines()[-1][:160])
+    try:
+        if not _done or not _presentations_missing():
+            return
+        note = ("presentations were replaced by another mod; " + _presentations() + "; " + _card_fixes()
+                + "; " + _chronicler_presentations())
+        unrealsdk.logging.info(f"{TAG} class mods: {note}")
+    except Exception:  # noqa: BLE001
+        _log("presentations re-add failed: " + traceback.format_exc().splitlines()[-1][:160])
+
+
+
 _materials_done = False
 _full_check_at = 0.0          # see tick(): the next time the expensive checks run
 FULL_CHECK_SECONDS = 60.0
@@ -244,6 +405,61 @@ def ensure_materials(why: str = "") -> str:
     _materials_done = not note.startswith("materials failed")
     _log(f"runtime materials ({why or 'on demand'}): {note}")
     return note
+
+
+# Another character's game holding one of Jack's COMs (a drop, a backpack, a co-op trade) never ran the pass above,
+# so the COM kept TPS's material, which BL2 cannot draw: untextured (Enforcer session, 2026-11-01). The pickup hook
+# flags one on screen, and any_character_tick looks through the backpack and equipped items every 10 s. Both run in
+# game only, never at the main menu or the DLC refresh (the black Gaige cliff above).
+ANY_CHARACTER_SECONDS = 10.0
+_com_seen = False
+_any_next = 0.0
+
+
+def _is_our_com(item) -> bool:
+    try:
+        if item is None or item.Class.Name != "WillowClassMod":
+            return False
+        d = item.DefinitionData.ItemDefinition
+        return d is not None and d._path_name().startswith(COM_GROUP + ".")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _holds_our_com(pc) -> bool:
+    try:
+        mgr = pc.GetPawnInventoryManager()
+    except Exception:  # noqa: BLE001
+        mgr = None
+    if mgr is None:
+        return False
+    try:
+        if any(_is_our_com(it) for it in mgr.Backpack):
+            return True
+        item = mgr.ItemChain
+        while item is not None:
+            if _is_our_com(item):
+                return True
+            item = item.Inventory
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def any_character_tick(pc) -> None:
+    """From every player tick, any character, in game."""
+    global _any_next
+    if _materials_done:
+        return
+    if _com_seen:
+        ensure_materials("Jack's class mod on screen")
+        return
+    now = time.monotonic()
+    if now < _any_next:
+        return
+    _any_next = now + ANY_CHARACTER_SECONDS
+    if pc is not None and _holds_our_com(pc):
+        ensure_materials("Jack's class mod in the inventory")
 
 
 def _runtime_materials(defs: list) -> str:
@@ -308,12 +524,28 @@ def _join_main_game_libraries(defs: list, parts: list, balances: list) -> str:
     """Append our three sublibraries to the base game's libraries in every live manager (a new one is
     made per map; the library objects themselves are the cooked GD_AssetLibraries ones, so an append
     usually survives, and the tick re-checks)."""
-    return join_sublibraries(_our_sublibraries(defs, parts, balances))
+    return join_sublibraries(_our_sublibraries(defs, parts, balances),
+                             {"ItemTypes": 1, "ItemParts": 0, "Balance": 1})
 
 
-def join_sublibraries(subs: dict) -> str:
-    """{type leaf -> PackageAssetSublibrary} appended to the base game's library of that type in every
-    live manager (customs.py joins the customization items the same way)."""
+def join_sublibraries(subs: dict, ordinals: dict = None) -> str:
+    """{type leaf -> PackageAssetSublibrary} at the Doppelganger's fixed index in the base game's library of that
+    type (sublibs.py; customs.py joins the customization items the same way). ordinals: {type leaf -> our n-th
+    sublibrary of that type}: customs are 0 (ItemTypes 103, Balance 141), class mods 1 (104, 142) and their
+    parts 0 (ItemParts 6), the indices a save made with the Doppelganger alone has always used. Appending
+    instead put another mod's sublibrary between ours (Lawbringer's at 104, 2026-10-08), moving our saved
+    class mods."""
+    if ordinals is None:
+        # a caller written before the registry (the Extra Skill Trees mod up to 2026-10-08 called this with subs
+        # only): the old append, so it keeps working; it gets no fixed index
+        return _append_sublibraries(subs)
+    from . import sublibs
+    notes = sublibs.claim_all("Doppelganger", [(leaf, ordinals[leaf], sub) for leaf, sub in subs.items()])
+    return ", ".join(notes)
+
+
+def _append_sublibraries(subs: dict) -> str:
+    """The pre-registry join: each sublibrary appended to the base game's library of its type in every live manager."""
     notes = []
     managers = _live("AssetLibraryManager")
     for mgr in managers:
@@ -443,7 +675,7 @@ _pickup_rotations_logged = 0
 @hook("WillowGame.WillowItem:AttachMeshToPickup", Type.POST)
 def _on_attach_mesh_to_pickup(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     diag.hcrumb("classmods._on_attach_mesh_to_pickup")
-    global _pickup_rotations_logged
+    global _pickup_rotations_logged, _com_seen
     try:
         if obj.Class.Name != "WillowClassMod":
             return
@@ -452,6 +684,7 @@ def _on_attach_mesh_to_pickup(obj: UObject, args: WrappedStruct, ret: None, func
             return
     except Exception:
         return
+    _com_seen = True                 # any character's game: any_character_tick builds the materials next tick
     comp = None
     try:
         comp = args.NewMesh
@@ -751,6 +984,9 @@ def build_chronicler() -> dict | None:
     new = [stat_slot("PrimaryStatBonus", A_SLAG_CHANCE, A_IS_SLAG, stat, _init_data(1, I_STAT), _init_data(0.01, None)),
            stat_slot("PrimaryStatBonus02", A_SLAG_DAMAGE, None, stat, _init_data(1, I_STAT), _init_data(0.01, None)),
            stat_slot("StatPenalty", A_SHIELD, A_SHIELD_ON, skill, _init_data(0, I_SHIELD, 0.18), _init_data(0.01, I_SHIELD, 0.01))]
+    # the shield slot came out with bIncludeInFunStats on, which put a stray "Shield Capacity" bullet under the
+    # card's own lines (Enforcer session, 2026-11-01); its UIStatList line below is the one to show
+    new[-1].bIncludeInFunStats = False
     shown = stat_slot("PrimaryStatBonus_Offhand", A_SLAG_CHANCE, None, stat, _init_data(1, I_STAT), _init_data(0.01, None))
     shown.AttributeToModify = card_attr
     new.append(shown)
@@ -1270,7 +1506,8 @@ def _full_check_step() -> None:
         diag.section("classmods.tick customs ensure_*", _t)
     elif stage == 4:
         _full_found["pools"], _full_found["creg"] = _pools_bound(), customs.registered()
-        diag.section("classmods.tick pools+registered", _t)
+        _presentations_ensure()
+        diag.section("classmods.tick pools+registered+presentations", _t)
     else:
         _full_stage = 0
         _ensure_class_lists()                    # logs its own adds
@@ -2222,6 +2459,10 @@ def _command(line: str, cmd_len: int) -> None:
         elif parts[0] == "cardlab":
             for l_ in card_lab(pc):
                 out(f"{TAG} cardlab: {l_}")
+        elif parts[0] == "pres":
+            # doppelcom pres [attribute ...]: what the item card reads for these attributes (compat, UCP double numbers)
+            for l_ in pres_report(parts[1:] or ["AccuracyMaxValue", "WeaponSpread", "PlayerCriticalHitBonus", "AccuracyMinValue"]):
+                out(f"{TAG} pres: {l_}")
         elif parts[0] == "give":
             level = int(parts[2]) if len(parts) > 2 else int(pc.PlayerReplicationInfo.ExpLevel)
             out(f"{TAG} class mods: {give(pc, parts[1] if len(parts) > 1 else 'veryrare', level)}")

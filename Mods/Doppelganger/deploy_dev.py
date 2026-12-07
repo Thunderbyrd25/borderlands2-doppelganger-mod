@@ -18,7 +18,11 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from build_release import GAME, RUNTIME  # noqa: E402
+from build_release import DEV_ONLY, RUNTIME  # noqa: E402
+import sys as _sys
+_sys.path.insert(0, r"C:\Users\Isaac\Documents\bl2-mo2")
+import bl2_layout  # noqa: E402  our mods install through Mod Organizer 2 (2026-10-08)
+GAME = bl2_layout.mod_root("Doppelganger")   # the install: the mod's MO2 folder, laid out like the game root
 
 LIVE_MOD = os.path.join(GAME, "sdk_mods", "Doppelganger")
 # the mod profile tool (Documents/bl2-mod-profiles) parks a mod a profile turns off as sdk_mods/.Doppelganger,
@@ -94,7 +98,7 @@ def main(check=False):
     if problems:
         raise SystemExit("not deployed:" + chr(10) + "  " + (chr(10) + "  ").join(problems))
     copied = []
-    for name in RUNTIME:
+    for name in RUNTIME + DEV_ONLY:         # dev-only modules too: a release leaves them out (build_release.DEV_ONLY)
         src, dst = os.path.join(HERE, name), os.path.join(LIVE_MOD, name)
         if os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False):
             continue

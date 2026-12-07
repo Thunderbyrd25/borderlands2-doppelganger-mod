@@ -1,0 +1,60 @@
+M2 | vo_ep2_pt1_01_echo_angel | Dlc_Quince_VO_EP1_PT01_0520_Doppelganger | _Episode_01 | Huh? Who's Angel? | Ep 2 Blindsided: Angel's first contact
+M3 | vo_ep2_pt1_23_echox_claptrap | Dlc_Quince_VO_EP5_PT01_1757_Doppelganger | _Episode_05 | Oh my god, put a sock in it already! | Ep 2: Claptrap 'Onward, seeing-eye minion!'
+M5 | vo_ep2_pt1_51n_echox_claptrap | Dlc_Quince_VO_EP7_PT01_0600_Doppelganger | _Episode_07 | I'm so sick of you. | Ep 2: Claptrap insults you once his eye is back
+M7 | vo_ep2_pt3_21_echo_jack | Dlc_Quince_VO_EP8_PT01_0400_Doppelganger | _Episode_08 | Uh... okay. Sir. | Ep 2: Jack's first ECHO ('Hey, kiddo. Jack here.')
+M9 | vo_ep2_pt4_11a_echo_jack | Dlc_Quince_VO_EP6_PT01_0770_Doppelganger | _Episode_06 | Ohhhhh, cooool. | Ep 2: 'Butt Stallion says hello.'
+M11 | vo_ep3_pt4_11_echo_jack | Dlc_Quince_VOSQ_IceScreams_0040_Doppelganger | SQ_Sidequests | Great! Fun conversation. | Ep 3: Jack 'Hey, y'like my speech? I was lying...'
+M14 | vo_ep6_pt4_07_echo_jack | Dlc_Quince_VO_EP2_PT01_0553_Doppelganger | _Episode_02 | Really? Cause you've already, like, killed a  | Ep 6: Jack 'clean up this planet... kill bandits'
+M16 | vo_ep7_pt3_03a_echox_tinytina | Dlc_Quince_VO_EP5_PT01_0415_Doppelganger | _Episode_05 | Hey, what's up, kid? | Ep 7: Tiny Tina 'Oh haiiii!'
+M20 | vo_ep8_pt4_11b_echo_jack | Dlc_Quince_VO_EP3_PT01_0760_Doppelganger | _Episode_03 | Seriously? You're kidding me. | Ep 8: Jack 'Angel's working for me.'
+M23 | vo_ep9_pt2_44_echo_jack | Dlc_Quince_VO_EP4_PT01_0872_Doppelganger | _Episode_04 | Man, this guy just doesn't give up! | Ep 9: Jack 'Send in the constructors!'
+M26 | vo_ep10_pt3_17a_echo_roland | Dlc_Quince_VO_EP7_PT03_0320_Doppelganger | _Episode_07 | Oh, no. | Ep 10: Roland 'I'm sorry about Bloodwing, soldier'
+M27 | vo_ep11_pt1_22_echox_brick | Dlc_Quince_VO_EP6_PT01_0200_Doppelganger | _Episode_06 | Yep, we're carving a path using the tried and | Ep 11 Thousand Cuts: Brick 'did you see that guy's face melt
+M28 | vo_ep12_pt2_01_echo_angel | Dlc_Quince_VO_EP2_PT01_0710_Doppelganger | _Episode_02 | He's got big dreams. And I've got student loa | Ep 12: Angel 'one of the body doubles Jack uses'
+M30 | vo_ep12_pt2_07_echo_angel | Dlc_Quince_VOSQ_JackDoubleEcho_0490_Doppelganger | SQ_Sidequests | STILL haven't gotten paid... uh, should proba | Ep 12: Angel 'you've got Jack's bio-data'
+M32 | vo_ep12_pt3_11_echox_jack | Dlc_Quince_VO_EP8_PT01_0360_Doppelganger | _Episode_08 | Why did I sign up to impersonate this guy? | Ep 12: Opportunity kiosk 'littering is punishable by death'
+M33 | vo_ep12_pt3_20_echo_angel | Dlc_Quince_VO_EP1_PT01_0022_Doppelganger | CT_Contextuals | My -- eughhh, guhh... my contract'll be up by | Ep 12: Angel 'you will speak in Jack's voice' (voice modulat
+M35 | vo_ep13_pt2_14_echo_jack | Dlc_Quince_VO_EP7_PT04_0110_Doppelganger | _Episode_07 | What Jack did to the scientists -- man, that  | Ep 13: Jack's Tannis torture story
+M41 | vo_ep17_pt7_01_live_lilith | Dlc_Quince_VO_EP8_PT01_0670_Doppelganger | _Episode_08 | I'm not you, Jack. | Ep 17: Lilith 'Either you kill Jack, or I'll kill him for yo
+M42 | vo_ep17_pt7_07_live_lilith | Dlc_Quince_VO_EP9_PT01_0110_Doppelganger | _Episode_09 | Something that'll let me go back in time and  | Ep 17: you shoot Jack (Lilith 'Heh. Nice shot.')
+M43 | vo_ep17_pt7_05_live_lilith | Dlc_Quince_VO_EP6_PT01_1191_Doppelganger | _Episode_06 | Um. I guess it's for the best. | Ep 17: Lilith shoots Jack ('This is for Roland, asshole.')
+M8 | vo_ep2_pt3_25_echox_claptrap | Dlc_Quince_VO_EP7_PT01_0210_Doppelganger | _Episode_07 | Stop talking. I just need a door opened. | Ep 2: Claptrap's locked gate
+M13 | vo_ep5_pt1_04_echox_moxxi | Dlc_Quince_VO_EP3_PT01_0380_Doppelganger | _Episode_03 | Holy shi -- hi! I'm, uh -- Jack. Obviously. A | Ep 5: Moxxi greets you in her bar
+M19 | vo_ep8_pt3_07_echo_jack | Dlc_Quince_VO_EP1_PT01_1091_Doppelganger | _Episode_01 | Uh, this might be a problem? Cause I got a th | Ep 8: Jack 'A flying city?' (Sanctuary in the sky)
+M38 | vo_ep17_pt6_49_echox_jack | Dlc_Quince_VO_EP6_PT01_1235_Doppelganger | _Episode_06 | AGH! Oh god -- okay, uh, fighting now! Fighti | Ep 17: Jack 'You don't stand a chance against my Warrior!'
+S1 | vosq_monstermp3_02_echox_zed | Dlc_Quince_VOSQ_RocketSurgery_0310_Doppelganger | SQ_Sidequests | So you're not... ACTUALLY a scientist, are yo | Medical Mystery / Zed's creature parts: 'I'm a ''doctor''.'
+S3 | vosq_oobe_02_echox_loader1340 | Dlc_Quince_VOSQ_AnOfficer_0060_Doppelganger | SQ_Sidequests | Stupid insane computer, heh-heh-ehhh... This  | Out of Body Experience: Loader 1340 '...Also, die.'
+S4 | vosq_boyclothes_01_live_mal | Dlc_Quince_VOSQ_FragtrapEcho_0270_Doppelganger | SQ_Sidequests | Thank the Almighty Robot Policeman I wasn't b | A Real Boy: Mal wants to be human
+S6 | vosq_coldshoulder_01_echox_scooter | Dlc_Quince_VOSQ_FollowHeart_0200_Doppelganger | SQ_Sidequests | That's a little more information than I neede | Cold Shoulder: Scooter's 'distantly related' girlfriend
+S7 | vosq_swallowed_02_echo_scooter | Dlc_Quince_VOSQ_FollowHeart_0220_Doppelganger | SQ_Sidequests | Brugghh, it's the worst... | Swallowed Whole: Scooter's 'brother-uncle'
+S8 | vosq_hungryscagp1_01_echo_scooter | Dlc_Quince_VOSQ_FollowHeart_0160_Doppelganger | SQ_Sidequests | Awww, he looks so friendly! | Hungry Like the Skag: the wounded skag pup
+S9 | vosq_poeticlicense_04_echo_scooter | Dlc_Quince_VOSQ_NishaEcho_0050_Doppelganger | SQ_Sidequests | Wow. That got dark. | Poetic License: a bandit hung from his tombstone
+S11 | vosq_poeticlicense_11_echo_scooter | Dlc_Quince_VOSQ_DontShootThe_0050_Doppelganger | SQ_Sidequests | Ahhh... I'm sorry, but... uhh, she's dead. | Poetic License: Scooter 'So, what'd she think?'
+S12 | vosq_namegame_02_echo_hammerlock | Dlc_Quince_VOSQ_IceScreams_0080_Doppelganger | SQ_Sidequests | That sounds like a reaaaaally crappy band nam | The Name Game: 'I shall call them primal beasts!'
+S13 | vosq_namegame_05_echo_hammerlock | Dlc_Quince_VO_EP2_PT01_0551_Doppelganger | _Episode_02 | Hee-hee! | The Name Game: 'Bonerfart.'
+S15 | vosq_oldslappy_01a_echox_hammerlock | Dlc_Quince_VO_EP7_PT02_0340_Doppelganger | _Episode_07 | Do you know HOW hands work? | Hammerlock 'Take my hand.' (Old Slappy)
+S16 | vosq_symbiosis_02_echo_hammerlock | Dlc_Quince_VOSQ_RoughLove_0300_Doppelganger | SQ_Sidequests | Sure, whatever. Diff'rent strokes and all tha | Symbiosis: a midget riding a bullymong
+S17 | vosq_thebane_03_echox_marcus | Dlc_Quince_VOSQ_LastRequests_0010_Doppelganger | SQ_Sidequests | Ehhh, sure, what's the worst that could happe | The Bane: Marcus 'it's cursed'
+S18 | vosq_rockpapergeno_02_live_marcus | Dlc_Quince_VO_EP2_PT01_0330_Doppelganger | _Episode_02 | That gonna burn me or anything? | Rock, Paper, Genocide: 'try out the fire weapon first'
+S21 | vosq_nohardfeel_02_echo_willthebandit | Dlc_Quince_VOSQ_ChalLoose_0010_Doppelganger | SQ_Sidequests | Ohhh, that was dumb, that was dumb... | No Hard Feelings: Will the Bandit 'TRAP!'
+S22 | vosq_claptrapbirthday_06_echox_claptrap | Dlc_Quince_VOSQ_ToTheMoon_0071_Doppelganger | SQ_Sidequests | Oh hey, a pizza party! | Claptrap's Birthday Bash: 'pizza and sparkling wigglers'
+S23 | vosq_claptrapbirthday_12_echox_claptrap | Dlc_Quince_VOSQ_ChalRobot_0010_Doppelganger | SQ_Sidequests | Am I -- is this dancing? Is this counting as  | Claptrap's Birthday Bash: 'you enjoying the party?'
+S25 | vosq_claptrapstash_03_echox_claptrap | Dlc_Quince_VO_EP7_PT02_0550_Doppelganger | _Episode_07 | No loot? Aw, that -- this place sucks. | Claptrap's Secret Stash: the stash 'fell apart'
+S26 | vosq_splintergroup_01a_echox_patriciatannis | Dlc_Quince_VOSQ_ToTheMoon_0071_Doppelganger | SQ_Sidequests | Oh hey, a pizza party! | Splinter Group: Tannis's pizza lure
+S28 | vosq_prettytrainrob_01_echo_tinytina | Dlc_Quince_VOSQ_WipingTheSlate_0145_Doppelganger | SQ_Sidequests | Yeah, okay -- am I insured for explosive dama | The Pretty Good Train Robbery: Tina 'high explosives'
+S30 | vosq_enkinding_01_live_incineratorclayton | Dlc_Quince_VOSQ_RoughLove_0160_Doppelganger | SQ_Sidequests | Uh, just a thought: have you considered, y'kn | Enkindling: 'Time to sacrifice HEATHENS'
+S31 | vosq_lightningmatch_01_live_incineratorclayton | Dlc_Quince_VOSQ_CleanupCrew_0090_Doppelganger | SQ_Sidequests | You're nuts! | Lighting the Match: 'demanded another sacrifice!'
+S34 | vosq_chosenone_02_echo_kai | Dlc_Quince_VOSQ_Rocketeering_0221_Doppelganger | SQ_Sidequests | Yeah, yeah, everyone's a musician. | Kai's Korner (The Chosen One)
+S35 | vosq_hypcontract873_01_echo_hyperionfemale | Dlc_Quince_VOSQ_JackDoubleEcho_0490_Doppelganger | SQ_Sidequests | STILL haven't gotten paid... uh, should proba | Hyperion Contract 873
+S36 | vosq_killyourself_01_echo_jack | Dlc_Quince_VOSQ_LastRequests_0060_Doppelganger | SQ_Sidequests | You're a dick. Sorry. | Kill Yo'Self: Jack will pay you to kill yourself
+S37 | vosq_grandmashouse_05_echo_jack | Dlc_Quince_VOSQ_CleanupCrew_0240_Doppelganger | SQ_Sidequests | Sure. Asshole. | Grandma's house: 'still gonna kill ya, though'
+S38 | vosq_uncleted_01_echo_una | Dlc_Quince_VOSQ_IllNeverJoinYou_0080_Doppelganger | SQ_Sidequests | You've got this ALL WRONG, friend! Hyperion's | Uncle Teddy: Hyperion robbed my uncle
+S43 | vosq_youdontknow_02_live_moorin | Dlc_Quince_VOSQ_LawnmowerJack_0110_Doppelganger | SQ_Sidequests | ''Do we have any family? A wife? Children?'' | You Don't Know Jack: Moorin brings up Jack's wife
+S44 | vosq_youdontknow_05_live_jack | Dlc_Quince_VOSQ_NishaEcho_0050_Doppelganger | SQ_Sidequests | Wow. That got dark. | You Don't Know Jack: Jack strangles Moorin
+S47 | vosq_stalkstalk_02_echo_taggartthehuntsman | Dlc_Quince_VOSQ_TalesFromElpis_0110_Doppelganger | SQ_Sidequests | Not -- not bad, as far as limmericks about de | Taggart's journal (Stalker of Stalkers)
+S49 | voee_seven_01_echo_jack | Dlc_Quince_VOSQ_ToTheMoon_0060_Doppelganger | SQ_Sidequests | Oh. Wonder what THIS does. | Easter egg: 'What's in the BOX?!'
+S29 | vosq_breakingthebank_01_echox_brick | Dlc_Quince_VOSQ_YouAskHowHigh_0090_Doppelganger | SQ_Sidequests | There better be a big fat pot of gold at the  | Breaking the Bank: Brick 'blow stuff up... get paid'
+S53 | vosq_stalkstalk_01_echox_sirhammerlock | Dlc_Quince_VO_EP7_PT02_0011_Doppelganger | _Episode_07 | Ugh, these things can go invisible? What?! | Stalker of Stalkers: Hammerlock on the stalkers
+[('Dlc_Quince_VO_EP1_PT01_0360_Doppelganger', 'The real Jack -- not the fake one! -- reporting for duty!')]
+[('Dlc_Quince_VO_EP1_PT01_1043_Doppelganger', "Ohhh, I'm already SO regretting this decision.")]
+[('Dlc_Quince_VOSQ_PopRacing_0081_Doppelganger', 'This kid gets old real fast!')]

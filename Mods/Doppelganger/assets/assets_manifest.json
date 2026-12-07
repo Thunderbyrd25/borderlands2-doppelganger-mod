@@ -1,5 +1,5 @@
 {
- "version": "dev",
+ "version": "0.9.12",
  "block": 64,
  "sources": {
   "bl2:DLC/Flax/Compat/Content/CD_Soldier_Head_Pumpkin_SF.upk": {
@@ -5028,8 +5028,8 @@
  "targets": [
   {
    "path": "DLC/Tulip/Compat/Content/Doppelganger_HUD.upk",
-   "size": 2176259,
-   "sha1": "7f2efe7d2170500415719f70d46eb167da99d630",
+   "size": 2176263,
+   "sha1": "a7e1029807d4725ef1487f804be0eba89ad362cf",
    "delta": "DLC__Tulip__Compat__Content__Doppelganger_HUD.upk.delta",
    "sources": [
     "tps:WillowGame/CookedPCConsole/Startup.upk"
@@ -6014,7 +6014,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Crustacean_SF.upk",
    "size": 426749,
-   "sha1": "8d3596e2ef45daf33a3202c177683ccb1a3555da",
+   "sha1": "2b2d90570806ef2abf79a2119ba18aa0cf4cf3c3",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Crustacean_SF.upk.delta",
    "sources": [
     "bl2:DLC/Nasturtium/Compat/Content/CD_Soldier_Head_SoldierE_SF.upk",
@@ -6158,7 +6158,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Default_SF.upk",
    "size": 8522255,
-   "sha1": "cedaccb5b94744be12588d1cade5e23bcece289c",
+   "sha1": "5b0838f41d660f6f9602356b9971c8232757c7e1",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Default_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_BL1_SF.upk",
@@ -6307,7 +6307,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_HeadCase_SF.upk",
    "size": 453585,
-   "sha1": "ed135343ced8e5545eb4be587ecfd2ef11180789",
+   "sha1": "510a08f5bd031555db526dee745dad29cee50c90",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_HeadCase_SF.upk.delta",
    "sources": [
     "bl2:DLC/Nasturtium/Compat/Content/CD_Soldier_Head_SoldierVday_SF.upk",
@@ -6471,7 +6471,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack001_SF.upk",
    "size": 380616,
-   "sha1": "217a8f0393a76851b06527c7d8936abb5b8d30aa",
+   "sha1": "ab5c4ed2199450a6ce2141eeafed6d3e2f7602d5",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack001_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack001_SF.upk",
@@ -6577,7 +6577,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack002_SF.upk",
    "size": 391373,
-   "sha1": "9c7aa7701bb7f32132c6bfa63e1a3eec407d7d39",
+   "sha1": "8255d92ab7cfc62da65f8031ce7b1da40ee71375",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack002_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack002_SF.upk",
@@ -6725,7 +6725,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack003_SF.upk",
    "size": 410020,
-   "sha1": "6ac1906e0c6499467a63ed157224c9772144bda3",
+   "sha1": "374813a141dbcf93835235afee54d79420eed8a7",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack003_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack003_SF.upk",
@@ -6873,7 +6873,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack004_SF.upk",
    "size": 482983,
-   "sha1": "1a25790c61479cb1300b8b5bd55a21b32440b790",
+   "sha1": "cade3af2d84dff0525b0f230d7025aedc4321f5c",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack004_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack004_SF.upk",
@@ -7021,7 +7021,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack005_SF.upk",
    "size": 358752,
-   "sha1": "f92c55913776947a6cc8a87f32f34d82e162bf9e",
+   "sha1": "be3de792a6b530d2bb110b50bd41e6083eaa79bb",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack005_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack005_SF.upk",
@@ -7169,7 +7169,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack006_SF.upk",
    "size": 384141,
-   "sha1": "165c41868ca6daa28bf53b7c5e9ea42624b27500",
+   "sha1": "9899694a1e3561b0a18970c3e16545b66bd685e1",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack006_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack006_SF.upk",
@@ -7341,7 +7341,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack007_SF.upk",
    "size": 437905,
-   "sha1": "f9a42818400ca5e231feb6d8024471c1cb1f92d1",
+   "sha1": "f3fad3d567b10e9ec1e5a02fb611038a1c714f32",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack007_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack007_SF.upk",
@@ -7489,7 +7489,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack008_SF.upk",
    "size": 374493,
-   "sha1": "d098bcacb3e9cfac473742593e982f5a42ce7290",
+   "sha1": "169efc0d7ffa70dbb15353c793a02b6a52f42eca",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack008_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack008_SF.upk",
@@ -7637,7 +7637,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack009_SF.upk",
    "size": 385581,
-   "sha1": "0bd8baf47d1aae7fe05b8f8d2426107aee2906b1",
+   "sha1": "49b73044ddd3383c096dd3aecf6c429199c2751a",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack009_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack009_SF.upk",
@@ -7785,7 +7785,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack011_SF.upk",
    "size": 1114026,
-   "sha1": "8417aca18e151ff55cc51a11540190e55aeefb42",
+   "sha1": "2138c1228fb7a9886bb231b168db87ea6277c977",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack011_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack011_SF.upk",
@@ -7952,7 +7952,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Jack012_SF.upk",
    "size": 1076442,
-   "sha1": "70bd3e97991d858917a00e6235b52ae688b7fc4d",
+   "sha1": "f87e4e879e3c9c144ca87f65984e1f1f4e1eddfb",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Jack012_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Head_Jack011_SF.upk",
@@ -8122,7 +8122,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_JackPet_SF.upk",
    "size": 8810030,
-   "sha1": "d9e77333bff4cd7a9e68384b1b8b560c6a6e3efa",
+   "sha1": "f84851cd94738e6f997d07fd99f114f5e30718f9",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_JackPet_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro001_SF.upk",
@@ -8310,7 +8310,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Ma_Jack01_SF.upk",
    "size": 8787792,
-   "sha1": "603121bedd8bf94410ad96d909a521e642018c7b",
+   "sha1": "e600e75026149ccde2aef201da8e6a757f67b751",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Ma_Jack01_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Head_Ma_Jack01_SF.upk",
@@ -8521,7 +8521,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Ma_Jack02_SF.upk",
    "size": 8785541,
-   "sha1": "e3e478302e5e2b630b023549aee4104cbb66440f",
+   "sha1": "6fcd2592ca8817db5b2d87d7df46ae2ac7590672",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Ma_Jack02_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Head_Ma_Jack02_SF.upk",
@@ -8735,7 +8735,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Ma_Jack03_SF.upk",
    "size": 8861924,
-   "sha1": "cb769e5bf390faffbc980706022db40d5e81071d",
+   "sha1": "578ceca28cc688432419b0e8514029989551493e",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Ma_Jack03_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Head_Ma_Jack03_SF.upk",
@@ -8946,7 +8946,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Ma_Jack04_SF.upk",
    "size": 17147461,
-   "sha1": "2e5290bf118a9d302e922aea462fd8e2ee0f96ff",
+   "sha1": "c16822f2d119597008464dbac9b0e37d2406db51",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Ma_Jack04_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Head_Ma_Jack04_SF.upk",
@@ -9161,7 +9161,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Ma_Jack07_SF.upk",
    "size": 5907452,
-   "sha1": "f04e08dac7cb80feb7b5f9f187596bdfd559695a",
+   "sha1": "e0e7c31fcc6409017b0bf8c6e6b6e308fa8f098b",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Ma_Jack07_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Head_Ma_Jack07_SF.upk",
@@ -9348,7 +9348,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Ma_Jack08_SF.upk",
    "size": 5970666,
-   "sha1": "1f1a11010b8e153ed9f613ef5736175edc9162aa",
+   "sha1": "f0dd4a839e5c8e439b2379e96280fb5acbc200c9",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Ma_Jack08_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Head_Ma_Jack08_SF.upk",
@@ -9542,7 +9542,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Head_Pumpkin_SF.upk",
    "size": 339649,
-   "sha1": "c3ca3112cc58053841c9bec7fd779b057b6d4b04",
+   "sha1": "396e592918a7748a93f70cbc09790a627f6bbd8b",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Head_Pumpkin_SF.upk.delta",
    "sources": [
     "bl2:DLC/Flax/Compat/Content/CD_Soldier_Head_Pumpkin_SF.upk",
@@ -9682,7 +9682,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BHarvest_SF.upk",
    "size": 286376,
-   "sha1": "7744c184ca602bf6071d70f832713f7496d88610",
+   "sha1": "d18ea39303563ee4eee087669ac2ade6d8e78a00",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BHarvest_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_HyperionA_SF.upk",
@@ -9835,7 +9835,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BL1_SF.upk",
    "size": 612475,
-   "sha1": "0cb76d2452073f32edc42f94ce853a08144c0bac",
+   "sha1": "63c4e77894ae8a2c61a5ba96056dcc9f50d3caa9",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BL1_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_BL1_SF.upk",
@@ -10497,7 +10497,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BanditA_SF.upk",
    "size": 269255,
-   "sha1": "8eb3bf3e92939a11fd2285aaf524875b9242cc15",
+   "sha1": "dc8486d3d0426cc9b4b33eb5c5f0f3fd68eb0c78",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BanditA_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk"
@@ -10562,7 +10562,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BanditB_SF.upk",
    "size": 329415,
-   "sha1": "7f6bb68211bdf8e054d64b8de60283763684df89",
+   "sha1": "97c217dd4b440f9cf352ccd0a19e435ae56e2558",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BanditB_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_BanditB_SF.upk",
@@ -10714,7 +10714,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BanditC_SF.upk",
    "size": 329426,
-   "sha1": "dd16c5b78615371027a243a3b78984ba68275f6e",
+   "sha1": "0bcf99cda1ca7d1895f3f37e214d387ab23d88c4",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BanditC_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_BanditC_SF.upk",
@@ -10867,7 +10867,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BlackA_SF.upk",
    "size": 337003,
-   "sha1": "b89037fcae516a88614502de6cb2221f7066edc1",
+   "sha1": "9ed91a74e4865d52480cbe739daec52764a41ad9",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BlackA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_YellowC_SF.upk",
@@ -11024,7 +11024,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BlueA_SF.upk",
    "size": 258705,
-   "sha1": "5c9f592668d7b061b9cbd4ab3cd309ecd2ce513d",
+   "sha1": "ba7af7c349dce4a64f6df5a0e4da5adef826a417",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BlueA_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -11167,7 +11167,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BlueB_SF.upk",
    "size": 250589,
-   "sha1": "1091bb1cc629f80b4a846c3830951efa08238205",
+   "sha1": "3f1b8bf558a435b8600a0607ca7a355020d63739",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BlueB_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -11302,7 +11302,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BlueC_SF.upk",
    "size": 319815,
-   "sha1": "c92e0eb22650045cf4ac40433e44c8cbbc1dae4d",
+   "sha1": "60c1f300fdb26d59738053d1a3d58175f1444652",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BlueC_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -11451,7 +11451,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BlueD_SF.upk",
    "size": 250704,
-   "sha1": "1d8be66a26a7ed974237fb0197b2a82846f78e8d",
+   "sha1": "c674fff45d8ecb32d534389da47d7eb37ad08644",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BlueD_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BlueB_SF.upk",
@@ -11557,7 +11557,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BlueE_SF.upk",
    "size": 250432,
-   "sha1": "6e2687a0790e2bf92cf4d1c86fd4011a8bc6d925",
+   "sha1": "560f3274036bcdad8429992469188ac4f5d26283",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BlueE_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -11718,7 +11718,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BlueF_SF.upk",
    "size": 249627,
-   "sha1": "728891ad8f6612643c2a420a90a026299a8a51b4",
+   "sha1": "90a38dcd6cc75d7d580b960cc7f246bec91f2903",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BlueF_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -11854,7 +11854,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BlueG_SF.upk",
    "size": 249626,
-   "sha1": "81dba7fed749cb82039a82068bc6cb55f42fc0b1",
+   "sha1": "51b4cce51153225276d88f68b82e0fbd8161a33e",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BlueG_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BlueF_SF.upk",
@@ -11979,7 +11979,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_BlueH_SF.upk",
    "size": 249630,
-   "sha1": "f8ec5542a828d1d37f6ea08cf2be0478af399f1b",
+   "sha1": "5f48e0897b3f050ddd4a27af8ac4643d0fe9afc2",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_BlueH_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -12119,7 +12119,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Cricket_SF.upk",
    "size": 347726,
-   "sha1": "b7692bf15404fe99eae2bedd43a950ecfda098cb",
+   "sha1": "df44855b90d16badc884383b759a2f9b01f4ff69",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Cricket_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_Cricket_SF.upk",
@@ -12290,7 +12290,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_CyanA_SF.upk",
    "size": 258974,
-   "sha1": "b5f62f202d52cf3751247adc4bfc597f5cafa945",
+   "sha1": "6cdff46ed2ce4b42db0baa76b81eaea64e5cf6c0",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_CyanA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_CyanA_SF.upk",
@@ -12440,7 +12440,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_CyanB_SF.upk",
    "size": 250573,
-   "sha1": "56211722856124214fa5941e66aade91923ae0de",
+   "sha1": "6ed77789889ea2a23eb0f487f4aa160f971f8a8d",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_CyanB_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -12592,7 +12592,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_CyanC_SF.upk",
    "size": 329133,
-   "sha1": "dd219f948829bd2bbc91238b48dbc12401a74c14",
+   "sha1": "620b43e0e9f7d17c3d9bb5b718c7f9162e356c24",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_CyanC_SF.upk.delta",
    "sources": [
     "tps:DLC/Crocus/Compat/Content/CD_Doppel_Skin_BHarvest_SF.upk",
@@ -12745,7 +12745,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_CyanD_SF.upk",
    "size": 250568,
-   "sha1": "d3b6dea95b7778c26cee31411d76efe4b02aec4c",
+   "sha1": "4d17a556cad13cc9fa9f831ef294a01b6ebb2700",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_CyanD_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BlueB_SF.upk",
@@ -12890,7 +12890,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_CyanE_SF.upk",
    "size": 250434,
-   "sha1": "c5a7c8c4f8557b51e49bab1f7b8cae1aba176004",
+   "sha1": "5eb26051d43964c98f33eeee4732efcdf5c21c61",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_CyanE_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -13039,7 +13039,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_CyanF_SF.upk",
    "size": 249637,
-   "sha1": "00e17046525f45085778dccd9ba208aaa512f871",
+   "sha1": "003302c6277992d1d76c7a3c843a02f883010982",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_CyanF_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -13169,7 +13169,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_CyanG_SF.upk",
    "size": 249637,
-   "sha1": "542fa2cc8481451532627e7caf359eca2fad1c3e",
+   "sha1": "c0b3eadf3e0723bfb38ffc90f038ef1f48a9db63",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_CyanG_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -13306,7 +13306,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_CyanH_SF.upk",
    "size": 249627,
-   "sha1": "8755a6966e9f31145cd05624523ed1c2a12b6143",
+   "sha1": "11325617fe07da3fd3e2a9f789d1cb440e0d8e92",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_CyanH_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -13439,7 +13439,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_DahlA_SF.upk",
    "size": 374309,
-   "sha1": "f37c536679fcc3fc0b8aa8f07116da8fa1e50801",
+   "sha1": "bca366c0357a6748d798f91aa6a305f137c30d23",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_DahlA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_DahlA_SF.upk",
@@ -13622,7 +13622,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_DahlB_SF.upk",
    "size": 378566,
-   "sha1": "7ab5a195a61e3847703c93b1f90e3da1ac1552fe",
+   "sha1": "c786ec5160966d36f09c013d314133b094c8514b",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_DahlB_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_DahlA_SF.upk",
@@ -13812,7 +13812,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_DahlC_SF.upk",
    "size": 378530,
-   "sha1": "a1b2582cc0bda05ddc704ef976c0dd12db6b230a",
+   "sha1": "c7f7aab8b08ede5619411efc3982ce52e933355d",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_DahlC_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_DahlA_SF.upk",
@@ -13991,7 +13991,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Default_SF.upk",
    "size": 17059313,
-   "sha1": "94fa3b30b60c858b134bb3feb556a63f682837fe",
+   "sha1": "b06ee905d1f045183b3934664e3c98656e8c3d05",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Default_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_BL1_SF.upk",
@@ -14332,7 +14332,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_DigitalEd_SF.upk",
    "size": 325608,
-   "sha1": "8794ae2390b55f488955de409a3c88f164f46c44",
+   "sha1": "501239cafc5ff09152f23dbd82113fd2237cbf80",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_DigitalEd_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_DigitalEd_SF.upk",
@@ -14485,7 +14485,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Gearbox_SF.upk",
    "size": 319111,
-   "sha1": "09bfaca995becbde7e6ba2008e626b8066558799",
+   "sha1": "e64ad61b2d0e1d481069234d4084d5867fe5d03c",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Gearbox_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_YellowC_SF.upk",
@@ -14649,7 +14649,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_GrayA_SF.upk",
    "size": 318073,
-   "sha1": "b26d88fd87ccdaaf582ec7d53db16dc7aa7e1497",
+   "sha1": "1025ff7458d86a0a515c8a192e3f0d2e9e163daa",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_GrayA_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -14795,7 +14795,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_GreenA_SF.upk",
    "size": 259025,
-   "sha1": "c21f080b9e35d241b8d4dcf2785781198c6336d9",
+   "sha1": "930fd2aad79ee03f2f0913c08e483bcbee3ada33",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_GreenA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_GreenA_SF.upk",
@@ -14942,7 +14942,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_GreenB_SF.upk",
    "size": 250731,
-   "sha1": "d46e086cb405c730191c74fa0829c1485cfe29db",
+   "sha1": "c47534479ec3a74a6f033490503c7b497ea6a718",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_GreenB_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_GreenB_SF.upk",
@@ -15074,7 +15074,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_GreenC_SF.upk",
    "size": 269302,
-   "sha1": "32b41b8865ae79a670de5c90b842983227b38f95",
+   "sha1": "2409006772537da13b716728b900bdfd20a72834",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_GreenC_SF.upk.delta",
    "sources": [
     "tps:DLC/Crocus/Compat/Content/CD_Doppel_Skin_BHarvest_SF.upk",
@@ -15242,7 +15242,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_GreenD_SF.upk",
    "size": 250723,
-   "sha1": "4dff4826b398556a79d79511d569623df9193f64",
+   "sha1": "9ef818d4ca95852ec066a60e3e00a8cb9947d5fa",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_GreenD_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -15391,7 +15391,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_GreenE_SF.upk",
    "size": 250461,
-   "sha1": "bdcd1bc24df0fc0438124189236866a021ab799d",
+   "sha1": "45d8522885008cbbbbaa3bd1b55479c327a8e70a",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_GreenE_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -15540,7 +15540,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_GreenF_SF.upk",
    "size": 249654,
-   "sha1": "11bf6d86d4ae075dfb2e464ca8fc96b10bbcc9a3",
+   "sha1": "f9a50e00bb2b606aabb0ff788910942c94e3fbdc",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_GreenF_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -15672,7 +15672,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_GreenG_SF.upk",
    "size": 249650,
-   "sha1": "e184d43bfc6071f0978025e667e56a6d77a366a9",
+   "sha1": "05b39aa18b2a9555700a2cbbe90b2df2f0077e1f",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_GreenG_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -15815,7 +15815,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_GreenH_SF.upk",
    "size": 249514,
-   "sha1": "7ec2bc0e7588d168159f049c3ce8ceb82271ec7d",
+   "sha1": "5d8756b769281720e37db70aeba7bf6df56a35ba",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_GreenH_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -15947,7 +15947,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_HyperionA_SF.upk",
    "size": 272623,
-   "sha1": "1928d998b9ada60d3d1c81d9d6d43dbeb09e4d69",
+   "sha1": "b6080d7c5509a9c975b4e731178ba6c7993937e7",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_HyperionA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_CyanA_SF.upk",
@@ -16120,7 +16120,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_HyperionB_SF.upk",
    "size": 335491,
-   "sha1": "b1a55bc8ab1622584ed303bdcc0aa7bcf808a874",
+   "sha1": "a1f3d48068d6096a741ac2483db5b594f5253e76",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_HyperionB_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_YellowC_SF.upk",
@@ -16269,7 +16269,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_HyperionC_SF.upk",
    "size": 268649,
-   "sha1": "01da5662b164ea38b2af434cd7d8649d38331f5a",
+   "sha1": "d5d2a995792a7fae04d76cb778d52c4fdc82faf4",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_HyperionC_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -16397,8 +16397,8 @@
   },
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_JackPet_SF.upk",
-   "size": 17044401,
-   "sha1": "e3efc3bc14183a35320b06e02b8aab93a65ae9f1",
+   "size": 17044409,
+   "sha1": "336f304fa8ce6aab2365cd9ce75c57370cea35e2",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_JackPet_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -16656,7 +16656,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_JakobsA_SF.upk",
    "size": 374236,
-   "sha1": "727baf77c5e74eb26e736719eb6cdf4a3d91d042",
+   "sha1": "1644e1a47d39f9faa7dc11de93808f56c17f2162",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_JakobsA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_DahlA_SF.upk",
@@ -16846,7 +16846,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_JakobsB_SF.upk",
    "size": 382107,
-   "sha1": "5bea179184c38f113e980a3dd8de41cd8fb83499",
+   "sha1": "3abb1cde9e43813f84203eb5716fa1b73a3bd1c7",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_JakobsB_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_DahlB_SF.upk",
@@ -17032,7 +17032,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_JakobsC_SF.upk",
    "size": 381592,
-   "sha1": "5c780704d84fbf12975ae9820e4688f148e5dbfc",
+   "sha1": "29253933eecbecd0d4f3e85752486738c77871e3",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_JakobsC_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_JakobsC_SF.upk",
@@ -17220,7 +17220,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack04_SF.upk",
    "size": 304575,
-   "sha1": "3b4f29b2ac73cace463cfc9cb6c913a246864e35",
+   "sha1": "ffd8e86739efd2f8286cf3968a386d7c82d71d18",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack04_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Skin_Ma_Jack04_SF.upk",
@@ -17377,7 +17377,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack05_SF.upk",
    "size": 259793,
-   "sha1": "5786637ed8303ae8713fb38032bfca29bdcfc7a4",
+   "sha1": "4c7e226fb968b91aac769d7ee9235849d58f40b9",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack05_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -17516,7 +17516,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack06_SF.upk",
    "size": 259790,
-   "sha1": "fa7a882c9e298b595ae637d67668b366fbf857f2",
+   "sha1": "fbdb44c7fdcaa1cb8efc43d93dbfc62f4cd9b6c9",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack06_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -17655,7 +17655,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack07_SF.upk",
    "size": 259786,
-   "sha1": "db9ad7ab824f930daa2ea030fbdac3c586df47af",
+   "sha1": "007d19e4983f45c67e4b3c4dc75ba2bb074187b0",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack07_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -17794,7 +17794,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack08_SF.upk",
    "size": 259790,
-   "sha1": "3ee8568a86e5c3f216f154e8ab8d18a8895fe046",
+   "sha1": "b6f6fb81edcee17a32f064a1296b43de91d3c12f",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack08_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -17933,7 +17933,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack09_SF.upk",
    "size": 304923,
-   "sha1": "b936023d3a04645e357bac8c915591d4c8183fae",
+   "sha1": "676e52f8d49e657d208e03d19b96d69100cd0eaa",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack09_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Skin_Ma_Jack09_SF.upk",
@@ -18090,7 +18090,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack10_SF.upk",
    "size": 349130,
-   "sha1": "5743dc0b2cd6948f13d223bf8e77f406801a54e4",
+   "sha1": "61817722ffcdfc688c7738a69fac8aaf7d12a80f",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack10_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Skin_Ma_Jack12_SF.upk",
@@ -18251,7 +18251,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack11_SF.upk",
    "size": 305433,
-   "sha1": "4cecd537aeeb8e3e257d6a83cbedc59179f322e4",
+   "sha1": "6307d4daf88106aac7e2f29448b742921dc17055",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack11_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Skin_Ma_Jack11_SF.upk",
@@ -18408,7 +18408,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack12_SF.upk",
    "size": 393719,
-   "sha1": "ac5119bc351b0b419ea3b906a38fa40b36092b02",
+   "sha1": "a5ff99b81d8ae7fc5b94e9b4e6372620a7cf1e2a",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack12_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Skin_Ma_Jack12_SF.upk",
@@ -18581,7 +18581,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack13_SF.upk",
    "size": 305537,
-   "sha1": "cc57a91f6a363665d3276e7135d7b33cbce80e1f",
+   "sha1": "920f970eb35bccc843880d0fa7036366e4741cc8",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack13_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Skin_Ma_Jack13_SF.upk",
@@ -18746,7 +18746,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack15_SF.upk",
    "size": 348838,
-   "sha1": "7898cf2434d6b120f11fc1e5a05bbf226ab66815",
+   "sha1": "e59d7803c338f8b7f1e356a5aa84aab6413bc8cf",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack15_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Skin_Ma_Jack15_SF.upk",
@@ -18907,7 +18907,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack16_SF.upk",
    "size": 348837,
-   "sha1": "b40b45f5898db1a9be1d6c3533ce01eb19e82751",
+   "sha1": "1a865a4071f56475cd143f06aafae6e4ec125bd7",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack16_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_YellowC_SF.upk",
@@ -19088,8 +19088,8 @@
   },
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack17_SF.upk",
-   "size": 6030323,
-   "sha1": "3d68f2d6c35f6cc1fab93876efb683a02e1de66f",
+   "size": 6030327,
+   "sha1": "3fa65a73f7496758229f5c1982439446af1ecf51",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack17_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Skin_Ma_Jack17_SF.upk",
@@ -19294,7 +19294,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack18_SF.upk",
    "size": 610647,
-   "sha1": "24e83da80d7e521bb1f221e1d4f6254a6c644c31",
+   "sha1": "8573f0b8fc51c5b3f040991f9e7bcf13e2aa9bdd",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack18_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Skin_Ma_Jack18_SF.upk",
@@ -19458,8 +19458,8 @@
   },
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack19_SF.upk",
-   "size": 6029932,
-   "sha1": "9479f9a593dd4aa6a86fbab24548d11d2836a5e6",
+   "size": 6029936,
+   "sha1": "bd5cf517a69c489b6bd3562d67375a37811a8ea4",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack19_SF.upk.delta",
    "sources": [
     "tps:DLC/Marigold/Compat/Content/CD_Doppel_Skin_Ma_Jack17_SF.upk",
@@ -19666,8 +19666,8 @@
   },
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Ma_Jack20_SF.upk",
-   "size": 11537616,
-   "sha1": "552a8672e8cf715bfcb925c2205eefc11657c3af",
+   "size": 11537620,
+   "sha1": "02c4a7d558cbd78d3bb51ce824217b9dd3a415ed",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Ma_Jack20_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_BlueA_SF.upk",
@@ -20024,7 +20024,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_MaliwanA_SF.upk",
    "size": 334389,
-   "sha1": "b5fb1ec2599f1e894dd939cabe7464ccef2b83e9",
+   "sha1": "b0d372fdce5a1a87d5f94ec7ff93ba5aaaec593a",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_MaliwanA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_MaliwanA_SF.upk",
@@ -20203,7 +20203,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_MaliwanB_SF.upk",
    "size": 372007,
-   "sha1": "31c87cc26b8644d94d058e52c4b6d89658bf8b58",
+   "sha1": "4f0c955f40a47067da3c455d4bdbf0c6456a33f1",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_MaliwanB_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_MaliwanA_SF.upk",
@@ -20389,7 +20389,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_MaliwanC_SF.upk",
    "size": 322371,
-   "sha1": "0b74df5c147021a076676a0b7cafc520476970e8",
+   "sha1": "f52ed1fe109dd9412dc287db55f9394847ccdd98",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_MaliwanC_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_MaliwanA_SF.upk",
@@ -20561,7 +20561,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_MercDay_SF.upk",
    "size": 958593,
-   "sha1": "2daf8444303c728316ce22a8e2ea2359eefac6cf",
+   "sha1": "a567317c2c16e7b2936b94117fae4b2ca640a20e",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_MercDay_SF.upk.delta",
    "sources": [
     "tps:DLC/Crocus/Compat/Content/CD_Doppel_Skin_MercDay_SF.upk",
@@ -20734,7 +20734,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_MfrUnity_SF.upk",
    "size": 347785,
-   "sha1": "93c7aaa5a3d8a46c29a6f096cb58b73964263a8c",
+   "sha1": "18e6b5df6fc15bba582887adb7e3ca49c7659fed",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_MfrUnity_SF.upk.delta",
    "sources": [
     "tps:DLC/Crocus/Compat/Content/CD_Doppel_Skin_MfrUnity_SF.upk",
@@ -20902,7 +20902,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_OrangeA_SF.upk",
    "size": 319161,
-   "sha1": "ebbc411de05839f09b6c2ed4c834fad878159d7b",
+   "sha1": "94a18d7dacd07043f953dfaef707d901cfde1fd7",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_OrangeA_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -21052,7 +21052,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_OrangeB_SF.upk",
    "size": 250752,
-   "sha1": "fbd7a3b8f59c9c6facdcca0e0973dcf21204e2e3",
+   "sha1": "b32b347205b0e34eb1544a5824c382620bd1fb90",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_OrangeB_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -21213,7 +21213,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_OrangeC_SF.upk",
    "size": 269412,
-   "sha1": "5dd25020537af2e102ee96d058b46f99d5c79373",
+   "sha1": "af1536206f0a993a8e037381d5c9dc4e4a74b4dd",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_OrangeC_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_HyperionB_SF.upk",
@@ -21297,7 +21297,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_OrangeD_SF.upk",
    "size": 250618,
-   "sha1": "3934f844003886e6035f5e3721318356db8deaab",
+   "sha1": "b86c23ae148b0857cc14715bf800f43adce1f947",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_OrangeD_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -21450,7 +21450,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_OrangeE_SF.upk",
    "size": 250473,
-   "sha1": "a287ea7faad1d1c235943999306aa0d14674be50",
+   "sha1": "70e72b1042b56b5a52c16cf67373b74d035faf52",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_OrangeE_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -21606,7 +21606,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_OrangeF_SF.upk",
    "size": 249670,
-   "sha1": "33e9513cf497cb65463f5531a54f4f09cd91906b",
+   "sha1": "c3ac224558bab84a4123c0f09a509cefe1509131",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_OrangeF_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -21739,7 +21739,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_OrangeG_SF.upk",
    "size": 249675,
-   "sha1": "b3dbf257ffb811a89a8b81441c9e1cb52e95da9e",
+   "sha1": "159cffb3b93ab927ab2e139e2d727456180a70f6",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_OrangeG_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -21876,7 +21876,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_OrangeH_SF.upk",
    "size": 249672,
-   "sha1": "1fbfeb33086814807ea95eba485f655e09ffda54",
+   "sha1": "137717bf79c00ada52ec9cd6c48b2c632b99b4a4",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_OrangeH_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -22016,7 +22016,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_Pcorn_SF.upk",
    "size": 325676,
-   "sha1": "a8008c0db48f65952e8d4b3cf27ea7a6c3d6f834",
+   "sha1": "ded07ab792d1bb7e6bb241ee6b165f70e1f53bb6",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_Pcorn_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_PinkA_SF.upk",
@@ -22169,7 +22169,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_PinkA_SF.upk",
    "size": 318815,
-   "sha1": "05887a3cd7bc8e31f13ed2fbb6bf355e888b8652",
+   "sha1": "59130290af3a03a99003a32e6297c6f0dc2b6a7c",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_PinkA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_PinkA_SF.upk",
@@ -22322,7 +22322,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_PinkB_SF.upk",
    "size": 249803,
-   "sha1": "b423cb78673ebb4decc1ec23c17124017e436334",
+   "sha1": "6b99ae6064d3db5a75fbe6aacd6e213234a4e740",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_PinkB_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -22472,7 +22472,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_PinkC_SF.upk",
    "size": 329416,
-   "sha1": "3b2f9fb9aa3a2874f4d02a9cc33a5cafdffcbda5",
+   "sha1": "84f176f79d6bae5a41d050ab7215d5641a44c7ba",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_PinkC_SF.upk.delta",
    "sources": [
     "tps:DLC/Crocus/Compat/Content/CD_Doppel_Skin_BHarvest_SF.upk",
@@ -22636,7 +22636,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_PinkD_SF.upk",
    "size": 249670,
-   "sha1": "bf9cadd5adcfe3a5e063a676c30fcdb9d057b572",
+   "sha1": "710ddcdeeb1ea3f7ae4c1e5ae7ca694c7afc4eea",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_PinkD_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -22793,7 +22793,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_PurpleA_SF.upk",
    "size": 254289,
-   "sha1": "b11f249d971c0772d78597bbdf60150d8191b86b",
+   "sha1": "d4db58eac3fe2a74086842c7dadfbb5cc6d44214",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_PurpleA_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -22932,7 +22932,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_PurpleB_SF.upk",
    "size": 250749,
-   "sha1": "1b2df918f8561058cc22675ef280a32d73230dc7",
+   "sha1": "c77f93e9d83972bf6c0e4a9ab161fca2b13f8c05",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_PurpleB_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -23085,7 +23085,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_PurpleC_SF.upk",
    "size": 268893,
-   "sha1": "5648c78d7eb58b346188ddf53589c807d054eefc",
+   "sha1": "974d6fb3194c6ec62188f1e877d9ac496e6183a0",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_PurpleC_SF.upk.delta",
    "sources": [
     "tps:DLC/Crocus/Compat/Content/CD_Doppel_Skin_BHarvest_SF.upk",
@@ -23246,7 +23246,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_PurpleD_SF.upk",
    "size": 250755,
-   "sha1": "4ed6a73c8a8d81af0cb9da8bf444106d285b8936",
+   "sha1": "6d04bb07a6c562cd2d15c112a76d8395752c201a",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_PurpleD_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -23402,7 +23402,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_RedA_SF.upk",
    "size": 318943,
-   "sha1": "4fbadd9e77240219b89d2175936ade50688dfd1e",
+   "sha1": "46e667260a3e61679d03b93b0e3158315565c959",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_RedA_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -23552,7 +23552,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_RedB_SF.upk",
    "size": 250681,
-   "sha1": "af7633d932a369d4f8009b5a708f8868684c146b",
+   "sha1": "ccbeefab07a218780fb3bfe0e720d4250c07b9cf",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_RedB_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -23705,7 +23705,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_RedC_SF.upk",
    "size": 328923,
-   "sha1": "011d4332eec7f8347c0f87b174f0d232447df1f3",
+   "sha1": "cff37e5c519de249e1ba548f6895020851d19c6c",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_RedC_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_YellowC_SF.upk",
@@ -23865,7 +23865,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_RedD_SF.upk",
    "size": 250679,
-   "sha1": "b49edef3fc668ad63c3f87e1120300a8055f0f09",
+   "sha1": "fdce0aab3d3e24bb909f32e7a6f44f0ebc524e05",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_RedD_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_HyperionB_SF.upk",
@@ -23963,7 +23963,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_RedE_SF.upk",
    "size": 250413,
-   "sha1": "102818515b6b7efff8e8591a92837641e75d9fd5",
+   "sha1": "056db88d6fc6087c8b2029265936e46a8de8e4d5",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_RedE_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -24119,7 +24119,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_RedF_SF.upk",
    "size": 249475,
-   "sha1": "17a4f2c096a8cf4a72bbb5b174a8eee993fb23d3",
+   "sha1": "67081b4e6e59fb1b37cae6ac1afb54e620f61387",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_RedF_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -24251,7 +24251,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_RedG_SF.upk",
    "size": 249616,
-   "sha1": "24fb882474db893fd840dd177e11a8468d61911a",
+   "sha1": "e9c7a102a6f1f50ca9b87c761b96ec03dfe4c90a",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_RedG_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -24394,7 +24394,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_RedH_SF.upk",
    "size": 249601,
-   "sha1": "7e058b95e7efaf9b958e40f659213ad84fdd2811",
+   "sha1": "110da93024b711b991649ef1e0f5e13e051ef15e",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_RedH_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -24537,7 +24537,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_TedioreA_SF.upk",
    "size": 433261,
-   "sha1": "687a4dbfc6523fa2f5fe1e6bb209330276b07d2a",
+   "sha1": "b88b5a4ccb1d37ca8585c1709a6045146c24863a",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_TedioreA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_TedioreB_SF.upk",
@@ -24731,7 +24731,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_TedioreB_SF.upk",
    "size": 441239,
-   "sha1": "281db907e6cf71b1137e9a5a74b8032ae3584889",
+   "sha1": "bdc0e1fb38ec2917699a6afa72dc89da70611795",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_TedioreB_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_TedioreB_SF.upk",
@@ -24911,7 +24911,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_TedioreC_SF.upk",
    "size": 441204,
-   "sha1": "f41a18eefaad89bc34f3c8a82d2205f9fe4bc39f",
+   "sha1": "b02423ac523db2fa3fb5d3002ed330a7f5439419",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_TedioreC_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_TedioreB_SF.upk",
@@ -25102,7 +25102,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_TorgueA_SF.upk",
    "size": 383864,
-   "sha1": "8bcd4cfbf777ca1daa3cc1cc11e982c7fa84e7ee",
+   "sha1": "8eea3aea46aca53830fb9d52f9ae40e764aafb4c",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_TorgueA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_TorgueA_SF.upk",
@@ -25281,7 +25281,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_TorgueB_SF.upk",
    "size": 388720,
-   "sha1": "7930a351408112f91aeacaa808b55a47b866d95f",
+   "sha1": "856af0b402cb3dbae93c53d0461248fdcb48a630",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_TorgueB_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_TorgueA_SF.upk",
@@ -25470,7 +25470,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_TorgueC_SF.upk",
    "size": 339984,
-   "sha1": "38ad3114269ca667b0b42f442279e404ceee6a6c",
+   "sha1": "336b8d4997de87768561578bdf9c7f24a76ab452",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_TorgueC_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_TorgueA_SF.upk",
@@ -25632,7 +25632,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_VladofA_SF.upk",
    "size": 370175,
-   "sha1": "c76fe6883eafd4c6d75ceb589a5d7cb3c295ee5e",
+   "sha1": "991803f87232bcbc6e4ecbd1b54ab5a423ecc9fa",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_VladofA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_VladofA_SF.upk",
@@ -25810,7 +25810,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_VladofB_SF.upk",
    "size": 373702,
-   "sha1": "c778ea5b75aaee52ad174fc48b3665546b666487",
+   "sha1": "e8a1f3e3edd27dce0bcd76805a14901a6adf3240",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_VladofB_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_VladofA_SF.upk",
@@ -25989,7 +25989,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_VladofC_SF.upk",
    "size": 371976,
-   "sha1": "1974bd332249d875304910d41e3476cd75e69358",
+   "sha1": "cadc80f7616ba31bf9d00c473a5c3c10a41b9f35",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_VladofC_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_VladofA_SF.upk",
@@ -26156,7 +26156,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_WhiteA_SF.upk",
    "size": 337002,
-   "sha1": "97ba570b6fcfaf5d126e373dc2a57ac0a33a15bb",
+   "sha1": "3a39d7666f4c9bd870294c66e3faee77e861fbe4",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_WhiteA_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -26315,7 +26315,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_YellowA_SF.upk",
    "size": 319313,
-   "sha1": "c7b505cf58227a7695db8e7f55d7184567f9e4b1",
+   "sha1": "d0bd8902ce8e5b3bdd792577973fe1268deb329a",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_YellowA_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/CD_Doppel_Skin_YellowC_SF.upk",
@@ -26472,7 +26472,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_YellowB_SF.upk",
    "size": 250760,
-   "sha1": "d6457e336b1516a3fbb9043aaf48e54943ccb3e3",
+   "sha1": "e9b2afdb1418a8e28251255b468e816f1c7fe3ad",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_YellowB_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -26618,7 +26618,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_YellowC_SF.upk",
    "size": 329536,
-   "sha1": "dcffaee36d83559d9909b952dc3badf2b3e63f06",
+   "sha1": "9552c2bfae1a711edfaedf25d13e8afdb240362b",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_YellowC_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_HyperionB_SF.upk",
@@ -26702,7 +26702,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_YellowD_SF.upk",
    "size": 250615,
-   "sha1": "c3ad1c8abcf45d059f57087bbbbca4cd5d8bf017",
+   "sha1": "4da5c0b055a128cf2bae245e1acf8ceecc1cadb1",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_YellowD_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -26855,7 +26855,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_YellowE_SF.upk",
    "size": 250479,
-   "sha1": "7637e134565fc92203303883586e92ecf23a4edb",
+   "sha1": "371f8d707f9b9e0f5f956196d45f2c724092b129",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_YellowE_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Head_Mechro005_SF.upk",
@@ -26994,7 +26994,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_YellowF_SF.upk",
    "size": 249672,
-   "sha1": "8332636d1f7179dec724b2ed0d6c9e19180371b6",
+   "sha1": "dc46265526e8d11bf0d8b770cfc95f0f74a474d6",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_YellowF_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -27127,7 +27127,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_YellowG_SF.upk",
    "size": 249532,
-   "sha1": "29db0f69ec57b17d68fb6770c4ff10cd4842823c",
+   "sha1": "07055674074d09e64fd69ea5fdb53cf8ac087481",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_YellowG_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -27267,7 +27267,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/CD_Doppelganger_Skin_YellowH_SF.upk",
    "size": 249679,
-   "sha1": "99c001c9c35b505df1f2147709cc8b61c881b334",
+   "sha1": "5f4f358f8d96df5373711996bd1eb896e0c40395",
    "delta": "DLC__Tulip__Compat__Content__CD_Doppelganger_Skin_YellowH_SF.upk.delta",
    "sources": [
     "bl2:DLC/Tulip/Compat/Content/CD_Mechro_Skin_BanditA_SF.upk",
@@ -27403,8 +27403,8 @@
   },
   {
    "path": "DLC/Tulip/Compat/Content/Doppelganger_Customs.upk",
-   "size": 568666,
-   "sha1": "7a6f4b11d3eb35436c6fcf6b402b3580b2af9ded",
+   "size": 568674,
+   "sha1": "144873968c79ab8997408a0295d29f6e767facd0",
    "delta": "DLC__Tulip__Compat__Content__Doppelganger_Customs.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/Quince_Doppel_Streaming_SF.upk",
@@ -27456,7 +27456,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/Doppelganger_Startup_SF.upk",
    "size": 1913083,
-   "sha1": "eee51b69680879672f25a98fcfb08ba341f682f3",
+   "sha1": "c50091912076d6dedb62bc22ae6fc4dc45eba014",
    "delta": "DLC__Tulip__Compat__Content__Doppelganger_Startup_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/Quince_Doppel_Streaming_SF.upk",
@@ -27496,11 +27496,15 @@
      ],
      [
       92308,
-      104886
+      104637
      ],
      [
       197454,
-      352108
+      143619
+     ],
+     [
+      341074,
+      208488
      ],
      [
       435584,
@@ -27540,7 +27544,7 @@
   {
    "path": "DLC/Tulip/Compat/Content/GD_Doppelganger_Streaming_SF.upk",
    "size": 50743035,
-   "sha1": "2734d7635b9a149462c8a7b27fc899682926a262",
+   "sha1": "706148d7a0b564da8bbc4dc0e15340c887323bb1",
    "delta": "DLC__Tulip__Compat__Content__GD_Doppelganger_Streaming_SF.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/Quince_Doppel_Streaming_SF.upk",
@@ -30304,14 +30308,14 @@
   },
   {
    "path": "DLC/Tulip/Compat/Content/GuidCache_doppelganger.upk",
-   "size": 21379,
-   "sha1": "5cadb8d5aef46505534d034d044041e63196744a",
+   "size": 21674,
+   "sha1": "4cac0610a113bfe445e4a49b7648ffe0fab3c662",
    "file": "DLC__Tulip__Compat__Content__GuidCache_doppelganger.upk"
   },
   {
    "path": "WillowGame/CookedPCConsole/GD_Doppelganger_UI.upk",
    "size": 2277110,
-   "sha1": "f1a347f01bb9100783ff7f7b11b8bfa953e7be2c",
+   "sha1": "d989f6f90473f0878482a9f3686bd242ed30fc36",
    "delta": "WillowGame__CookedPCConsole__GD_Doppelganger_UI.upk.delta",
    "sources": [
     "tps:DLC/Quince/Compat/Content/Quince_Doppel_Streaming_SF.upk",

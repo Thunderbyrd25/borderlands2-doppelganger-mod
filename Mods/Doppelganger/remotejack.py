@@ -32,6 +32,15 @@ TAG = "[Doppelganger]"
 SIGNAL_NAME = "p_MergerSkilled"
 SIGNAL_GRACE = 5.0                  # seconds after a map load before the first signal (the respawn fade owns the struct then)
 WRIST_FOR_AIM_SOCKET = {v: k for k, v in skills.MERGER_AIM_SOCKETS.items()}   # FX_Mark -> L_WristBeam_Muzzle, ...
+# On a co-op host a joined Jack's Merger beams hang on the wrist sockets THEMSELVES (his own machine's Python moved
+# them to the aim sockets; the host's never did), so the steer matched nothing and the server fired them along the
+# wrists' facing: off to one side, end points far apart (beam census, 2026-10-06). Those sockets are steered in place
+# (same position, rotation at his aim point) and put back once no remote beam uses them: they belong to the body mesh
+# every Jack shares, and the host's own Merger reads their position.
+WRIST_SOCKETS = set(skills.MERGER_AIM_SOCKETS)
+WRIST_RESTORE_AFTER = 0.5
+_wrist_backup: dict = {}            # socket name -> (RelativeLocation xyz, RelativeRotation pyr) before we steered it
+_wrist_steered_at = 0.0
 CONVERGE_MIN, CONVERGE_MAX = 150.0, 5000.0
 
 _remote: dict[str, dict] = {}       # pawn path -> {"props": [comps], "shown": bool, "mgr": path|None, "logged": int}
@@ -40,6 +49,23 @@ _signal_sent: dict[str, tuple] = {}  # pawn path -> (grade, player count)
 _map_started = 0.0
 _last_world: str | None = None
 _logged: set[str] = set()
+
+
+# co-op findings in their own file, a line at a time (the SDK log is buffered and BL2 does not flush it at exit: a
+# joined copy's lines were lost that way, 2026-10-06). Binaries/Win32/Plugins/doppel_coop.log; .2 for a second copy.
+import os as _os
+_INSTANCE = _os.environ.get("BL2_INSTANCE", "").strip()
+COOP_LOG = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "..", "Binaries", "Win32", "Plugins",
+                         f"doppel_coop{'.' + _INSTANCE if _INSTANCE and _INSTANCE != '1' else ''}.log")
+
+
+def coop_log(line: str) -> None:
+    unrealsdk.logging.info(line)
+    try:
+        with open(COOP_LOG, "a", encoding="utf-8") as fh:
+            fh.write(time.strftime("%H:%M:%S ") + line + chr(10))
+    except OSError:
+        pass
 
 
 def _log_once(key: str, msg: str) -> None:
@@ -93,17 +119,48 @@ def _remote_jacks(pc: UObject) -> list:
 
 
 # --- the wrist-laser props ----------------------------------------------------------------------------------
+def _skeleton(pawn: UObject) -> str:
+    try:
+        return str(pawn.Mesh.SkeletalMesh.Name)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _show_props(pawn: UObject, st: dict, show: bool) -> None:
+    # The props hang on bones only Jack's skeleton has (R_Laser / L_Laser). The local Jack waits for his body swap
+    # before attaching; this did not, and on a joining client the props sat at the mesh root, a black bar at the remote
+    # Jack's hip (two copies on one PC, 2026-10-06). So: only onto Jack's skeleton, and again if the skeleton changes.
+    skeleton = _skeleton(pawn)
+    if st["props"] and st.get("skeleton") != skeleton:
+        for comp in st["props"]:
+            try:
+                pawn.Mesh.DetachComponent(comp)
+            except Exception:  # noqa: BLE001
+                pass
+        st["props"], st["shown"] = [], False
     if show and not st["props"]:
+        if not skeleton.startswith(characterslot._JACK_BODY_MESH_PREFIX):
+            _log_once("props-wait:" + pawn.Name, f"remote Jack {pawn.Name}: waiting for Jack's skeleton before the wrist "
+                                                 f"lasers (has {skeleton or 'none'})")
+            return
         try:
             st["props"] = characterslot._attach_wrist_lasers_to(pawn.Mesh, f"{pawn.Name} (remote Jack)")
+            st["skeleton"] = skeleton
         except Exception:  # noqa: BLE001
             _log_once("props:" + pawn.Name, f"remote Jack props on {pawn.Name} failed: " + traceback.format_exc().splitlines()[-1])
             return
         if st["props"]:
-            _log_once("props-on:" + pawn.Name, f"remote Jack {pawn.Name}: wrist-laser props attached ({len(st['props'])})")
+            _log_once("props-on:" + pawn.Name, f"remote Jack {pawn.Name}: wrist-laser props attached ({len(st['props'])}) "
+                                               f"on {skeleton}")
     if st["props"] and st["shown"] != show:
         st["shown"] = show
+        if show:
+            # the body's light environment, lighting channels and render flags, as the local Jack's props get them
+            # before they show; without it a remote Jack's props were unlit, dark lumps (2026-10-06)
+            try:
+                characterslot._match_render_setup(pawn.Mesh, st["props"])
+            except Exception:  # noqa: BLE001
+                _log_once("render:" + pawn.Name, "remote Jack props render setup failed: " + traceback.format_exc().splitlines()[-1])
         characterslot._set_third_person_wrist_lasers_hidden(st["props"], not show)
 
 
@@ -171,14 +228,96 @@ def _manager_for(pawn: UObject, st: dict) -> UObject | None:
     if now < st.get("mgr_next", 0.0):
         return None
     st["mgr_next"] = now + 1.0                        # a pawn without a manager yet: one sweep a second, not one a frame
+    owners = []
     for mgr in unrealsdk.find_all("WillowLightProjectileManager", exact=False):
         try:
             if mgr.PawnOwner is not None and mgr.PawnOwner.Name == pawn.Name:
                 st["mgr"] = mgr._path_name()
                 return mgr
+            owners.append(f"{mgr.Name}->{mgr.PawnOwner.Name if mgr.PawnOwner is not None else None}")
         except Exception:  # noqa: BLE001
             continue
+    if not st.get("nomgr_logged"):
+        st["nomgr_logged"] = True
+        coop_log(f"{TAG} remote Merger: no beam manager owned by {pawn.Name} ({len(owners)} manager(s): {owners[:6]})")
     return None
+
+
+# A client draws a remote Jack's beams toward the end points the host replicates, which arrive in steps at the net
+# update rate while his body glides on interpolation: the far end jumped (user, 2026-10-06). Each end eases toward the
+# latest replicated point instead; a jump far beyond a smoothing step (a new target) is taken at once.
+END_SMOOTH_RATE = 18.0          # 1/s: about 55 ms to close most of a gap
+END_SNAP_DISTANCE = 1500.0      # uu: further than this, snap
+
+
+def _smooth_end(st: dict, i: int, target: tuple) -> tuple:
+    now = time.monotonic()
+    ends = st.setdefault("ends", {})
+    prev = ends.get(i)
+    if prev is None or now - prev[1] > 0.25:
+        ends[i] = (target, now)
+        return target
+    (px, py, pz), t = prev
+    dx, dy, dz = target[0] - px, target[1] - py, target[2] - pz
+    if dx * dx + dy * dy + dz * dz > END_SNAP_DISTANCE * END_SNAP_DISTANCE:
+        ends[i] = (target, now)
+        return target
+    k = min(1.0, (now - t) * END_SMOOTH_RATE)
+    out = (px + dx * k, py + dy * k, pz + dz * k)
+    ends[i] = (out, now)
+    return out
+
+
+def _backup_wrist(name: str, so: UObject) -> None:
+    global _wrist_steered_at
+    _wrist_steered_at = time.monotonic()
+    if name in _wrist_backup:
+        return
+    try:
+        loc, rot = so.RelativeLocation, so.RelativeRotation
+        _wrist_backup[name] = ((float(loc.X), float(loc.Y), float(loc.Z)), (int(rot.Pitch), int(rot.Yaw), int(rot.Roll)))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _restore_wrists(now: float) -> None:
+    """Put the wrist sockets back once no remote beam has steered them for WRIST_RESTORE_AFTER."""
+    if not _wrist_backup or now - _wrist_steered_at < WRIST_RESTORE_AFTER:
+        return
+    for name, (loc, rot) in list(_wrist_backup.items()):
+        try:
+            so = skills._body_socket(name)
+            if so is not None:
+                so.RelativeLocation = unrealsdk.make_struct("Vector", X=loc[0], Y=loc[1], Z=loc[2])
+                so.RelativeRotation = unrealsdk.make_struct("Rotator", Pitch=rot[0], Yaw=rot[1], Roll=rot[2])
+        except Exception:  # noqa: BLE001
+            pass
+    _wrist_backup.clear()
+
+
+def _beam_census(pawn: UObject, mgr: UObject, st: dict) -> None:
+    """Once per pawn while a beam is enabled: what this machine's copy of his beam manager holds. The host drew a
+    joined Jack's Merger beams off to one side and the steer code never matched a beam (co-op, 2026-10-06)."""
+    if st.get("census"):
+        return
+    try:
+        rows = []
+        for i, b in enumerate(mgr.MyBeams):
+            core = b.CoreBeamState
+            rows.append(f"[{i}] on={bool(core.bEnabled)} socket={core.SourceData.Socket} "
+                        f"start {_v(b.CurrentStartPoint)} end {_v(b.CurrentEndPoint)}")
+        if not any("on=True" in r for r in rows):
+            return
+        st["census"] = True
+        try:
+            ends = [_vec(e) for e in mgr.RepBeamEndPoints]
+        except Exception:  # noqa: BLE001
+            ends = "unreadable"
+        coop_log(f"{TAG} remote Merger census {pawn.Name}: "
+                 f"{len(rows)} beam(s): " + "; ".join(rows) + f" | rep ends {ends} | Merger aim sockets {sorted(WRIST_FOR_AIM_SOCKET)}")
+    except Exception:  # noqa: BLE001
+        st["census"] = True
+        coop_log(f"{TAG} remote Merger census failed: " + traceback.format_exc().splitlines()[-1])
 
 
 def _vec(x):
@@ -232,6 +371,7 @@ def _steer_beams(pc: UObject, pawn: UObject, st: dict) -> None:
     mgr = _manager_for(pawn, st)
     if mgr is None:
         return
+    _beam_census(pawn, mgr, st)
     mesh = pawn.Mesh
     if mesh is None:
         return
@@ -250,9 +390,14 @@ def _steer_beams(pc: UObject, pawn: UObject, st: dict) -> None:
                 continue
             aim_name = str(core.SourceData.Socket)
             wrist = WRIST_FOR_AIM_SOCKET.get(aim_name)
+            direct = False
+            if wrist is None and aim_name in WRIST_SOCKETS:
+                wrist, direct = aim_name, True            # the beam hangs on the wrist socket itself (a joined Jack)
             if wrist is None:
                 continue                                  # not one of Merger's
             so = skills._body_socket(aim_name)
+            if direct and so is not None:
+                _backup_wrist(aim_name, so)
             origin = _socket_world(mesh, wrist)
             if so is None or origin is None:
                 _log_once("nosocket:" + aim_name, f"remote Merger: socket {aim_name} / wrist {wrist} not found on {pawn.Name}")
@@ -262,6 +407,8 @@ def _steer_beams(pc: UObject, pawn: UObject, st: dict) -> None:
                 target = _vec(ends[i])
                 if target is not None and abs(target[0]) + abs(target[1]) + abs(target[2]) < 1.0:
                     target = None
+                if target is not None:
+                    target = _smooth_end(st, i, target)
             if target is None:
                 if eye is None:
                     eye, ray = _view_ray(pc, pawn)
@@ -275,8 +422,16 @@ def _steer_beams(pc: UObject, pawn: UObject, st: dict) -> None:
             skills._place_socket_world(mesh, so, origin, pitch, yaw)
             if st["logged"] < 6:
                 st["logged"] += 1
-                diag.info(f"{TAG} remote Merger {pawn.Name} beam[{i}] {aim_name}<-{wrist}: origin {_v(origin)} target ({target[0]:.0f},{target[1]:.0f},{target[2]:.0f})"
-                                       f" {'replicated end' if ends is not None else 'view ray'} | engine start {_v(b.CurrentStartPoint)} dir {_v(b.CurrentDirection)}")
+                # logged without diag for now: the host drew a joined Jack's beams off to one side (co-op, 2026-10-06)
+                try:
+                    view = f"pawn yaw {int(pawn.Rotation.Yaw) & 65535} ctrl " + (
+                        f"pitch {int(pawn.Controller.Rotation.Pitch) & 65535} yaw {int(pawn.Controller.Rotation.Yaw) & 65535}"
+                        if pawn.Controller is not None else "none") + f" rvp {int(pawn.RemoteViewPitch)}"
+                except Exception:  # noqa: BLE001
+                    view = "view unreadable"
+                coop_log(f"{TAG} remote Merger {pawn.Name} beam[{i}] {aim_name}<-{wrist}: origin {_v(origin)} target ({target[0]:.0f},{target[1]:.0f},{target[2]:.0f})"
+                         f" {'replicated end' if ends is not None else 'view ray'} | engine start {_v(b.CurrentStartPoint)} dir {_v(b.CurrentDirection)}"
+                         f" | net {_net_mode(pc)} {view}")
         except Exception:  # noqa: BLE001
             _log_once("steer:fail", "remote Merger steer failed: " + traceback.format_exc().splitlines()[-1])
 
@@ -323,6 +478,7 @@ def tick(pc: UObject) -> None:
             for pawn in _remote_jacks(pc):
                 key = pawn._path_name()
                 live.add(key)
+                characterslot.apply_eye_height(pawn)      # the host aims their shots from it
                 st = _remote.setdefault(key, {"props": [], "shown": False, "mgr": None, "logged": 0})
                 skilled = _merger_skilled_remote(pc, pawn)
                 if skilled is not None:
@@ -338,5 +494,6 @@ def tick(pc: UObject) -> None:
                 _remote.pop(key, None)
                 continue
             _steer_beams(pc, pawn, st)
+        _restore_wrists(now)
     except Exception:  # noqa: BLE001
         _log_once("tick:fail", "remote Jack tick failed: " + traceback.format_exc().splitlines()[-1])

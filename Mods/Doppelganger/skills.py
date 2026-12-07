@@ -94,6 +94,90 @@ def _pc() -> UObject | None:
     except Exception:
         return None
 
+# --- co-op: the Jack an event belongs to (phase 4, 2026-10-06) -----------------------------------------------------------
+# Skills run on the host. Hooks that took the host's local player as "the" Jack dropped a joined Jack's kills, pickups,
+# weapon swaps and allies. These find the Jack from the event itself.
+def _player_controller_of(x) -> UObject | None:
+    """A Jack player's controller from a controller or a pawn (a vehicle's driver too); None for anything else."""
+    try:
+        if x is None:
+            return None
+        if "PlayerController" in str(x.Class.Name):
+            return x if _ours(x) else None
+        ctrl = getattr(x, "Controller", None)
+        if ctrl is not None and "PlayerController" in str(ctrl.Class.Name) and _ours(ctrl):
+            return ctrl
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _on_server() -> bool:
+    pc = _pc()
+    try:
+        return pc is not None and int(pc.WorldInfo.NetMode) != 3
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _jack_controllers() -> list:
+    """Every Jack player's controller this machine can drive skills for: all of them on the host (from the player
+    list), the local one on a client."""
+    local = _pc()
+    if not _on_server():
+        return [local] if local is not None and _ours(local) else []
+    out = []
+    try:
+        for pri in local.WorldInfo.GRI.PRIArray:
+            ctrl = getattr(pri, "Owner", None) if pri is not None else None
+            if ctrl is not None and "PlayerController" in str(ctrl.Class.Name) and _ours(ctrl):
+                out.append(ctrl)
+    except Exception:  # noqa: BLE001
+        pass
+    if not out and local is not None and _ours(local):
+        out = [local]
+    return out
+
+
+_jack_addrs: set = set()
+_jack_addrs_next = 0.0
+
+
+def _is_jack_controller(x) -> bool:
+    """A Jack player's controller, by address from a set refreshed twice a second (this runs on every hit in the game;
+    the property reads of a full check per hit were the cost the clone-amp hook was reordered to avoid)."""
+    global _jack_addrs, _jack_addrs_next
+    now = time.monotonic()
+    if now >= _jack_addrs_next:
+        _jack_addrs_next = now + 0.5
+        try:
+            _jack_addrs = {c._get_address() for c in _jack_controllers()}
+        except Exception:  # noqa: BLE001
+            _jack_addrs = set()
+    try:
+        return x._get_address() in _jack_addrs
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _cast_pc() -> UObject | None:
+    """The Jack whose Digi-Jacks these are: the last caster's controller, else the local player.
+
+    In co-op a joined player's cast runs on the host (digijack records his controller), and his clones are spawned
+    there. The clone-side skill reads used the host's own controller, so a joined Jack's clones got the HOST's grades -
+    You Have My Shield shields from the host's points, the host's badass chance (co-op test, 2026-10-06). Found by
+    path at each use, never held: a player who leaves takes his controller with him. Kept after the cast ends, for the
+    clone deaths and death novas that land after it."""
+    try:
+        from . import digijack
+        path = digijack._pc_path
+        if path:
+            owner = unrealsdk.find_object("WillowPlayerController", path)
+            if owner is not None:
+                return owner
+    except Exception:  # noqa: BLE001
+        pass
+    return _pc()
 
 def _ours(pc: UObject | None) -> bool:
     try:
@@ -129,12 +213,37 @@ def skill_def(leaf: str) -> UObject | None:
         return None
 
 
+# A grade is a definition lookup, an attribute evaluation and, for an unskilled skill, a GetSkillGrade call (0.1-0.25 ms),
+# and it is asked for from dozens of places, several of them every frame or on every Digi-Jack death (doppelperf,
+# 2026-10-01). Grades change only when points are spent or gear changes, so an answer is kept for half a second.
+GRADE_CACHE_SECONDS = 0.5
+_grade_cache: dict = {}
+
+
 def grade(leaf: str, pc: UObject | None = None) -> int:
     """Effective grade of a skill: the tree's points plus class-mod points (0 when none / not our
     character). The live Skill's `Grade` attribute already carries the class-mod modifier stack;
     `GetSkillGrade` is the tree's points only, so a "+4 Bolster" class mod did nothing to the clone
     health the Python side computes (2026-09-15)."""
     pc = pc or _pc()
+    if pc is None:
+        return 0
+    try:
+        key = (leaf, pc._get_address())
+    except Exception:  # noqa: BLE001
+        return _grade_now(leaf, pc)
+    now = time.monotonic()
+    hit = _grade_cache.get(key)
+    if hit is not None and now < hit[0]:
+        return hit[1]
+    value = _grade_now(leaf, pc)
+    if len(_grade_cache) > 256:
+        _grade_cache.clear()
+    _grade_cache[key] = (now + GRADE_CACHE_SECONDS, value)
+    return value
+
+
+def _grade_now(leaf: str, pc: UObject) -> int:
     d = skill_def(leaf)
     if pc is None or d is None:
         return 0
@@ -159,15 +268,19 @@ def effective_grade(leaf: str, pc: UObject | None = None) -> int:
     has no live instance."""
     pc = pc or _pc()
     tree = SKILLS.get(leaf)
-    if pc is None or tree is None:
+    if pc is None or tree is None or leaf not in BOOSTABLE:
+        # only the class-mod skills have a SkillGradeModifiers attribute; asking for the others (Money Is Power,
+        # on the first cash change or menu close) failed two object lookups per check and logged "attribute not found"
         return 0
     v = attr_value(f"Quince_Doppel_{tree}.SkillGradeModifiers.{leaf}", pc)
     return int(round(v)) if v else 0
 
 
-# the skills a class mod can carry points for: the ones TPS gave a SkillGradeModifiers attribute
+# the skills a class mod can carry points for: the ones TPS gave a SkillGradeModifiers attribute (checked against
+# GD_Doppelganger_Streaming_SF's exports, 2026-10-06: these 25; Optimism was missing here, and the Chronicler of
+# Pandora carries it)
 BOOSTABLE = ("BestFootForward", "Bolster", "HeroPose", "JustCompensation", "LeanOnMe", "Persistence", "Resolute", "TakeTheirFreedom",
-             "Accountability", "Believe", "Collaborate", "Delegation", "Integrity", "Synergy", "Teamwork", "Winning",
+             "Accountability", "Believe", "Collaborate", "Delegation", "Integrity", "Optimism", "Synergy", "Teamwork", "Winning",
              "AbsoluteAdvantage", "CompanyMan", "CompoundInterest", "HighFrequencyTrading", "Incentives", "MarginalBenefit",
              "SupplyAndDemand", "TaxationofTradeRoutes")
 # one grade-derived attribute per skill worth printing next to the grade (the value the effect actually uses)
@@ -584,7 +697,8 @@ def fire_on_clone(pawn: UObject, event: str, provider_path: str = CLONE_BODY_DEA
         n = _fired.get(key, 0) + 1
         _fired[key] = n
         if n <= 3:
-            diag.info(f"{TAG} clone graph event {event} -> {pawn.Name} (#{n})")
+            if diag.enabled:
+                diag.info(f"{TAG} clone graph event {event} -> {pawn.Name} (#{n})")
         return True
     except Exception:
         _log_once("clonefire:" + event, f"clone graph event {event} failed: " + traceback.format_exc().splitlines()[-1])
@@ -662,11 +776,16 @@ _yhms_counter = 0
 _yhms_logged = 0
 
 
+_delegation_capture: list | None = None     # Delegation's bolts, collected inside its spawn node's call
+
+
 @hook("WillowGame.WillowProjectile:PostBeginPlay", Type.POST, hook_identifier="doppel_yhms_projectile")
 def _on_yhms_projectile(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     """Collects the projectiles our own spawn node makes, inside its call (a scan of every projectile cost tens of ms)."""
     if _yhms_capture is not None:
         _yhms_capture.append(obj)
+    if _delegation_capture is not None:
+        _delegation_capture.append(obj)
 
 
 def _shield_def_name(item) -> str:
@@ -882,7 +1001,7 @@ def yhms_death_specials(pawn: UObject) -> None:
     copy = _clone_shield_copy(pawn)
     if copy is None:
         return                       # no You Have My Shield copy on this clone
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None or pc.Pawn is None:
         return
     note = yhms_special(pc, pawn, copy)
@@ -903,7 +1022,20 @@ def _early_nova_blocks(node: UObject) -> bool:
 
 @hook("WillowGame.Behavior_SkillCustomEvent:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_early_nova_sce")
 def _on_early_nova_skill_event(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
-    return Block if _early_nova_blocks(obj) else None
+    if _early_nova_blocks(obj):
+        return Block
+    if _no_leadership_raise and _is_leadership_death_node(obj):
+        return Block                         # a Hostile Takeover Digi-Jack: its death is not Leadership's (see _death_stages)
+    return None
+
+
+def _is_leadership_death_node(node: UObject) -> bool:
+    try:
+        sd = node.SkillDef
+        return (sd is not None and sd.Name == "Leadership"
+                and node.Outer._path_name().replace(":", ".") == CLONE_BODY_DEATH_BPD)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def clone_sequence_states(pawn: UObject) -> str:
@@ -982,6 +1114,13 @@ _skill_def_cache: UObject | None = None
 def on_skill_start(pc: UObject | None) -> None:
     global _gear_dirty, _bolster_grade_at_start, _skill_def_cache, _clone_slot, _clone_deaths_this_cast
     _clone_deaths_this_cast = 0
+    global _omm_used, _leadership_used, _leadership_was_down
+    _omm_used = False                         # one On My Mark per cast, whoever's cast (co-op: each Jack's record)
+    _leadership_used = False                  # and one Leadership revive (the graph's own rule)
+    _leadership_was_down = False
+    if pc is not None:
+        _omm_new_activation(pc)               # its ready icon (the feedback skill) for whoever casts: a joined Jack's
+                                              # cast never reached the local edge check in _omm_tick (2026-10-06)
     _gear_dirty = True
     _bolster_grade_at_start = grade("Bolster", pc)
     _skill_def_cache = None
@@ -1020,10 +1159,21 @@ def reset_session() -> None:
     global _merger_cancelled_at, _merger_late_destroy
     _merger_cancelled_at, _merger_late_destroy = 0.0, False
     _bloom_pending.clear()
+    _omm_queue.clear()
+    _death_stages.clear()
+    _vehicle_table_paths.clear()
+    _grade_cache.clear()                     # controller addresses are reused after a map change
+    global _vehicle_scan_next, _player_count_cache
+    _vehicle_scan_next = 0.0                 # the new map's tables at the first tick
+    _player_count_cache = (0.0, 1)
+    global _collab_due
+    _collab_due = 0.0
     _own_beam_psc.clear()
     _hidden_mgr_psc.clear()
     _own_beam_attached.clear()
     _own_beam_push.clear()
+    global _merger_prev_cam
+    _merger_prev_cam = None
     _amp_pending.clear()               # paths from a world that has gone; nothing to pay them out of
     _amp_base.clear()
     _amp_boosted.clear()
@@ -1084,7 +1234,7 @@ def optimism_kill_count(pc: UObject | None = None) -> int:
     """Digi-Jack deaths this cast. Optimism's own graph keeps Att_Optimism_KillCount too, but its
     SimpleMath caps that at 7 (-35%) while TPS's spawn keeps going down to 11% health, so the
     count is ours (reset at cast)."""
-    pc = pc or _pc()
+    pc = pc or _cast_pc()
     if pc is None or grade("Optimism", pc) <= 0:
         return 0
     return _clone_deaths_this_cast
@@ -1132,7 +1282,7 @@ def action_skill_start_time(pc: UObject | None) -> float:
 
 def badass_roll(first: bool) -> bool:
     """Promote the Ranks: the first Digi-Jack of an activation is a badass, every later one has a chance."""
-    pc = _pc()
+    pc = _cast_pc()
     g = grade("PromotetheRanks", pc)      # read live: in TPS speccing in mid-skill makes the next spawns roll
     if g <= 0:
         return False
@@ -1167,7 +1317,7 @@ def activate_clone_side_skills(pawn: UObject) -> None:
     conditionals run then): activate Skill_DigiJack_DamageBonuses plus every clone-checked
     skill the player has points in, with the clone's mind as instigator and the player's grade.
     """
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None or pawn.Controller is None:
         _log_once("cloneskills:noctrl", "clone-side skills: no controller yet")
         return
@@ -1195,7 +1345,8 @@ def activate_clone_side_skills(pawn: UObject) -> None:
             except Exception:
                 pass
         if n != 1:
-            diag.info(f"{TAG} Skill_DigiJack_DamageBonuses instances on {pawn.Name}: {n}")
+            if diag.enabled:
+                diag.info(f"{TAG} Skill_DigiJack_DamageBonuses instances on {pawn.Name}: {n}")
     except Exception:
         _log_once("dmgbonus:fail", "ActivateSkill(Skill_DigiJack_DamageBonuses) failed: " + traceback.format_exc().splitlines()[-1])
     done = []
@@ -1234,13 +1385,16 @@ def set_flag(path: str, ctx: UObject, value: bool) -> bool:
 
 def apply_clone_flags(pawn: UObject) -> None:
     """After InitializeBehaviorProviders(): the per-skill AI flags (see CLONE_SKILL_FLAGS)."""
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None:
         return
     for leaf, path, value in CLONE_SKILL_FLAGS:
         if grade(leaf, pc) > 0:
             ok = set_flag(path, pawn, value)
             _log_once(f"cloneflag:{leaf}:{ok}", f"{leaf}: {path.split('.')[-1]}={value} on the clone (returned {ok})")
+
+
+_spawn_hook_t = 0.0
 
 
 def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None = None, side: float = 0.0) -> None:
@@ -1251,9 +1405,10 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
     You Have My Shield is skilled (BL2's own DeathtrapActionSkill.TryToShareShields, done
     for our hand-spawned pawns).
     """
-    global _clone_slot
+    global _clone_slot, _spawn_hook_t
+    _spawn_hook_t = time.perf_counter()
     diag.crumb("on_clone_spawned: in")
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None:
         return
     name = "JackClone" if side < 0 else "JackClone2"
@@ -1278,6 +1433,7 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
         except Exception:
             _log_once(f"instdata:fail:{label}", f"SetInstanceData({name}) on the {label} failed: " + traceback.format_exc().splitlines()[-1])
     diag.crumb("on_clone_spawned: instance data done")
+    t = diag.section("skills.spawn instance data", _spawn_hook_t)
     if grade("YouHaveMyShield", pc) > 0:
         diag.crumb("on_clone_spawned: share_shield in")
         if YHMS_SHARE:
@@ -1286,6 +1442,7 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
     else:
         _fill_bonus_shield(pawn)
     diag.crumb("on_clone_spawned: shield done")
+    t = diag.section("skills.spawn shield", t)
     if badass:
         arm_badass(pawn)
         try:                                     # TPS: the badass spawn branches trigger the Promote lines on Jack himself
@@ -1294,7 +1451,8 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
                 n = _fired.get("badass:line", 0) + 1
                 _fired["badass:line"] = n
                 if n <= 3:
-                    diag.info(f"{TAG} Promote the Ranks line triggered on {pc.Pawn.Name}")
+                    if diag.enabled:
+                        diag.info(f"{TAG} Promote the Ranks line triggered on {pc.Pawn.Name}")
         except Exception:
             _log_once("badass:line", "Promote the Ranks line failed: " + traceback.format_exc().splitlines()[-1])
     # Bolster's clone-side total (TPS's native skill wrote it from the skill's holder effect);
@@ -1305,8 +1463,8 @@ def on_clone_spawned(pawn: UObject, badass: bool, action_skill: UObject | None =
         set_attr(ATT_DIGIJACK_SPAWN_TIME, pawn, -1.0)      # TimeAlive = 0 - (-1) = 1: the damage total carries the time
         bolster_damage_tick(pawn, 0.0)
     diag.crumb("on_clone_spawned: bolster done")
-    if grade("Collaborate", pc) > 0:          # the same route for Collaborate's share, from the first frame
-        push_collaborate_to_clones("clone spawned", force=True)
+    diag.section("skills.spawn badass+bolster", t)
+    # Collaborate's share is on the clone already: prime_clone_collaborate ran before its skills were applied
     diag.crumb("on_clone_spawned: out")
 
 
@@ -1394,7 +1552,8 @@ def arm_badass(pawn: UObject) -> None:
     """A Promote the Ranks badass: the AI flags its missile-barrage attacks are gated on."""
     _badass_fixups()
     try:
-        _log_once("badass:fxmat", "barrage FX materials: " + _fx_apply_materials())   # the comet's runtime materials, before the first barrage
+        if not _fx_applied:                  # it walked every FX particle system for every badass spawn
+            _log_once("badass:fxmat", "barrage FX materials: " + _fx_apply_materials())   # the comet's runtime materials, before the first barrage
     except Exception:
         _log_once("badass:fxmat:fail", "barrage FX materials failed: " + traceback.format_exc().splitlines()[-1])
     ok1 = set_flag(FLAG_IS_BADASS, pawn, True)
@@ -1402,7 +1561,8 @@ def arm_badass(pawn: UObject) -> None:
     n = _fired.get("badass:armed", 0) + 1
     _fired["badass:armed"] = n
     if n <= 4:
-        diag.info(f"{TAG} badass {pawn.Name}: IsBadassDigiJack={ok1} CanFireUp={ok2} (Digi-Missile Barrage armed)")
+        if diag.enabled:
+            diag.info(f"{TAG} badass {pawn.Name}: IsBadassDigiJack={ok1} CanFireUp={ok2} (Digi-Missile Barrage armed)")
 
 
 _badass_probe = 0
@@ -1478,10 +1638,16 @@ def _fx_dump(ps_leaf: str) -> str:
 @hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_badass_blast_pre")
 def _on_badass_blast_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     diag.hcrumb("skills._on_badass_blast_pre")
+    global _delegation_capture
     try:
         outer = obj.Outer._path_name()
+        if outer.replace(":", ".") == DELEGATION_BPD:
+            _delegation_capture = []         # its bolts, as they spawn inside this call (see _on_delegation_spawn)
+            return
         if "BadassBlast" not in outer and "BadassShot" not in outer:
             return
+        if _fx_applied:
+            return                           # on the templates already, until the next map (reset_session); every shot walked them (0.44 ms)
         how = _fx_apply_materials()          # the comet's runtime materials must be on the template before the instance activates
         n = _fired.get("badass:fxpre", 0) + 1
         _fired["badass:fxpre"] = n
@@ -1650,7 +1816,7 @@ WINNING_SKILL = "Quince_Doppel_GreaterGood.Skills.Winning"
 WINNING_GRADE_ATTR = "Quince_Doppel_GreaterGood.SkillGradeModifiers.Winning"
 WINNING_PER_LEVEL = "Quince_Doppel_GreaterGood.Misc.Att_Winning_ShieldRestorePerLevel"
 SHIELD_CURRENT_ATTR = "D_Attributes.ShieldResourcePool.ShieldCurrentValue"
-_winning_pending = 0.0
+_winning_pending: dict = {}      # pawn path -> shield to restore (co-op: each Jack's own)
 _winning_logged = 0
 _winning_paid = 0
 
@@ -1662,14 +1828,9 @@ def _on_winning_kill(obj: UObject, args: WrappedStruct, ret, func: BoundFunction
     global _winning_pending, _winning_logged
     diag.hcrumb("skills._on_winning_kill")
     try:
-        pc = _pc()
-        if pc is None or not _ours(pc):
+        pc = _player_controller_of(args.Killer)          # a Jack player's own kill (a clone's controller is not one)
+        if pc is None:
             return
-        killer = args.Killer
-        if killer is None or killer is not pc:          # the player's own kill, not a clone's
-            kp = getattr(killer, "Pawn", None) if killer is not None else None
-            if kp is None or pc.Pawn is None or kp._path_name() != pc.Pawn._path_name():
-                return
         queue_winning_refresh(pc, "kill")
     except Exception:  # noqa: BLE001
         _log_once("winning:kill", "Winning refresh restore failed: " + traceback.format_exc().splitlines()[-1])
@@ -1696,7 +1857,8 @@ def queue_winning_refresh(pc: UObject, why: str) -> str:
         return "restore of nothing"
     # Queued, not applied here: putting shield on from inside a kill callback would fire the
     # shield's own events inside the engine's event, which is the shape of the 2026-09-23 hang.
-    _winning_pending += add
+    key = pawn._path_name()
+    _winning_pending[key] = _winning_pending.get(key, 0.0) + add
     note = f"{why} with the skill already up, restoring {add:.0f} shield ({per:.0%} x grade {g:.0f} of {mx:.0f})"
     if _winning_logged < 8:
         _winning_logged += 1
@@ -1706,14 +1868,20 @@ def queue_winning_refresh(pc: UObject, why: str) -> str:
 
 def winning_tick() -> None:
     """Pay the queued Winning restore, from the tick rather than from inside the kill event."""
-    global _winning_pending
-    if _winning_pending <= 0.0:
+    if not _winning_pending:
         return
-    add, _winning_pending = _winning_pending, 0.0
-    pc = _pc()
-    pawn = pc.Pawn if pc is not None else None
-    if pawn is None:
-        return
+    owed = dict(_winning_pending)
+    _winning_pending.clear()
+    for key, add in owed.items():
+        try:
+            pawn = unrealsdk.find_object("WillowPlayerPawn", key)
+        except Exception:  # noqa: BLE001
+            pawn = None
+        if pawn is not None and add > 0.0:
+            _winning_pay(pawn, add)
+
+
+def _winning_pay(pawn: UObject, add: float) -> None:
     try:
         global _winning_paid
         mx = float(pawn.GetMaxShieldStrength())
@@ -2363,7 +2531,7 @@ def amp_numbers(holder) -> tuple:
     amped nothing (2026-09-23). You Have My Shield gives the clone a copy of the player's shield,
     so the player's resolved numbers are that same shield's numbers."""
     global _amp_probe
-    for ctx, label in ((_pc().Pawn if _pc() is not None else None, "player"), (holder, "clone")):
+    for ctx, label in ((_cast_pc().Pawn if _cast_pc() is not None else None, "player"), (holder, "clone")):
         if ctx is None:
             continue
         bonus = attr_value(AMP_BONUS_ATTR, ctx) or 0.0
@@ -2380,7 +2548,7 @@ def _clone_behind(args):
     """The Digi-Jack that caused this damage, or None. The causer is the projectile, whose
     Instigator is the pawn; InstigatedBy is only its controller."""
     from . import digijack
-    if not digijack._clones:
+    if not digijack.all_clone_entries():
         return None
     pawn = None
     try:
@@ -2541,14 +2709,14 @@ def _on_clone_amp_projectile(obj: UObject, args: WrappedStruct, ret, func: Bound
     if not AMP_ENABLED or AMP_MODE != "projectile":
         return
     from . import digijack
-    if not digijack._clones:
+    if not digijack.all_clone_entries():
         return
     try:
         clone = obj.Instigator
         if clone is None:
             return
         cpath = clone._path_name()
-        if any(e["path"] == cpath for e in digijack._clones):
+        if any(e["path"] == cpath for e in digijack.all_clone_entries()):
             _amp_watch[obj._path_name()] = [cpath, AMP_WATCH_FRAMES]
     except Exception:  # noqa: BLE001
         pass
@@ -2663,8 +2831,8 @@ def _on_clone_amp_pre(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
     # clone's controller, never by the player): 140 us of property reads per call were being spent
     # on every hit in the game before this ordering (doppelperf, 2026-09-25).
     try:
-        pc = _pc()
         by = args.InstigatedBy
+        pc = by if by is not None and _is_jack_controller(by) else None
         if pc is not None and by is not None and by is pc:
             dtype = str(args.DamageType.Name if args.DamageType is not None else "")
             merger = time.monotonic() < _merger_live_until       # Merger's beams arrive as the held gun's damage
@@ -2865,7 +3033,7 @@ def _snapshot_clone_health(label: str) -> None:
         pawn = digijack._resolve_pawn(entry["path"])
         if pawn is not None:
             parts.append(f"{pawn.Name} {pawn.GetHealth():.0f}/{pawn.GetMaxHealth():.0f}")
-    pc = _pc()
+    pc = _cast_pc()
     if pc is not None and pc.Pawn is not None:
         parts.append(f"player {pc.Pawn.GetHealth():.0f}/{pc.Pawn.GetMaxHealth():.0f}")
     diag.info(f"{TAG} health {label}: {parts}")
@@ -2904,18 +3072,18 @@ def _trigger_kill_skills(pc: UObject) -> str:
     duration = 7.0
     try:
         g = unrealsdk.find_object("GlobalsDefinition", "GD_Globals.General.Globals")
-        players = max(1, min(4, len([p for p in unrealsdk.find_all("WillowPlayerController", exact=False) if not p.Name.startswith("Default__") and p.Pawn is not None])))
-        duration = float(g.KillSkillDurationsPerPlayers[players - 1].Duration) * float(pc.KillSkillDurationMultiplier or 1.0)
+        duration = float(g.KillSkillDurationsPerPlayers[_player_count(pc) - 1].Duration) * float(pc.KillSkillDurationMultiplier or 1.0)
     except Exception:
         pass
     graded = []
-    for sd in tree.Skills:                       # PlayerSkillTreeSkillData: Definition, Grade
-        d = sd.Definition
-        try:
-            if d is not None and int(d.SkillType) == SKILL_TYPE_KILL and int(sd.Grade) > 0:
-                graded.append(f"{d.Name}:g{sd.Grade}")
-        except Exception:
-            pass
+    if diag.enabled:                             # for the log line only: ~100 skills x 3 reads on every Leadership kill
+        for sd in tree.Skills:                   # PlayerSkillTreeSkillData: Definition, Grade
+            d = sd.Definition
+            try:
+                if d is not None and int(d.SkillType) == SKILL_TYPE_KILL and int(sd.Grade) > 0:
+                    graded.append(f"{d.Name}:g{sd.Grade}")
+            except Exception:
+                pass
     # UpdateKillSkills(bEnable) walks the tree itself (its SkillState is a local, not a parameter)
     # and starts every kill skill afresh each call (four clone deaths = four Synergies,
     # 2026-09-14): the engine only calls it when the timer has run out, otherwise it just
@@ -2932,6 +3100,31 @@ def _trigger_kill_skills(pc: UObject) -> str:
     global _kill_timer_seen
     _kill_timer_seen = None
     return f"{'refreshed' if running else f'UpdateKillSkills(True) -> {ok}'} (timer was {remaining:.2f}) for {graded}, {duration:.1f}s"
+
+
+# The kill-skill duration depends on how many players are in the game. It was counted with a scan of every object in
+# the game (find_all) on every Leadership kill: 15+ ms a Digi-Jack death with a crowd cycling (2026-10-01). The game
+# info's own count instead (the host's), the replication info's player list on a client, kept for ten seconds.
+_player_count_cache = (0.0, 1)
+
+
+def _player_count(pc: UObject) -> int:
+    global _player_count_cache
+    now = time.monotonic()
+    if now < _player_count_cache[0]:
+        return _player_count_cache[1]
+    n = 1
+    try:
+        game = pc.WorldInfo.Game
+        if game is not None:
+            n = int(game.NumPlayers)
+        else:
+            n = sum(1 for p in pc.WorldInfo.GRI.PRIArray if p is not None and not bool(p.bOnlySpectator))
+    except Exception:  # noqa: BLE001
+        n = 1
+    n = max(1, min(4, n))
+    _player_count_cache = (now + 10.0, n)
+    return n
 
 
 _kill_skills_until = 0.0
@@ -2956,7 +3149,7 @@ def _kill_skill_tick(now: float) -> None:
     global _kill_skill_probe_at, _kill_skills_until, _kill_timer_seen
     if not _kill_skills_until:
         return
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None:
         return
     gt = _game_clock(pc)
@@ -2998,7 +3191,7 @@ def push_collaborate_to_clones(why: str, force: bool = False) -> str:
     """Put the player's stack count and per-stack damage on every live clone, then recompute."""
     global _collab_pushed
     from . import digijack
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None or pc.Pawn is None:
         return "no pawn"
     g = grade("Collaborate", pc)
@@ -3006,12 +3199,15 @@ def push_collaborate_to_clones(why: str, force: bool = False) -> str:
     if stacks is None:
         stacks = attr_value(PLAYER_COLLAB_STACKS, pc) or 0.0
     per = COLLAB_DMG_PER_STACK_PER_GRADE * g
-    paths = tuple(sorted(e.get("path") or "" for e in digijack._clones))
-    key = (round(float(stacks), 3), round(per, 4), paths)
+    # The clones themselves are not part of the key: a new clone is given the values as it spawns
+    # (push_collaborate_to_one), so a Digi-Jack coming or going no longer re-pushed and refreshed all of them.
+    key = (round(float(stacks), 3), round(per, 4))
     if key == _collab_pushed and not force:
         return "unchanged"
     n = 0
     for entry in list(digijack._clones):
+        if entry.get("death_start") is not None or entry.get("derez_until") is not None:
+            continue                                 # dissolving: nothing left to hit with
         pawn = digijack._resolve_pawn(entry.get("path"))
         if pawn is None:
             continue
@@ -3025,23 +3221,75 @@ def push_collaborate_to_clones(why: str, force: bool = False) -> str:
     return f"{n} clone(s)"
 
 
+# A clone death moves the stacks, and pushing them at once re-applied every standing clone's effects for every death
+# (and every spawn): with twelve Digi-Jacks dying and respawning that was a full refresh of all of them several times
+# a second (2026-10-01). Deaths close together now share one push, COLLAB_PUSH_DELAY after the first.
+COLLAB_PUSH_DELAY = 0.2
+_collab_due = 0.0
+
+
+def request_collaborate_push() -> None:
+    global _collab_due
+    if not _collab_due:
+        _collab_due = time.monotonic() + COLLAB_PUSH_DELAY
+
+
+def prime_clone_collaborate(pawn: UObject) -> None:
+    """A Digi-Jack being built: the current stacks on it before its damage-bonus skill is applied, so the skill
+    starts with them and needs no refresh (the refresh after the spawn cost several ms a clone)."""
+    pc = _cast_pc()
+    if pc is None or pc.Pawn is None or pawn is None:
+        return
+    g = grade("Collaborate", pc)
+    if g <= 0:
+        return
+    stacks = attr_value(PLAYER_COLLAB_STACKS, pc.Pawn)
+    if stacks is None:
+        stacks = attr_value(PLAYER_COLLAB_STACKS, pc) or 0.0
+    set_attr(CLONE_COLLAB_STACKS, pawn, float(stacks))
+    set_attr(CLONE_COLLAB_PER_STACK, pawn, COLLAB_DMG_PER_STACK_PER_GRADE * g)
+
+
+def push_collaborate_to_one(pawn: UObject) -> None:
+    """A Digi-Jack just spawned: the current stacks on it, and its own effects re-applied (one refresh, not all)."""
+    pc = _cast_pc()
+    if pc is None or pc.Pawn is None or pawn is None:
+        return
+    g = grade("Collaborate", pc)
+    if g <= 0:
+        return
+    stacks = attr_value(PLAYER_COLLAB_STACKS, pc.Pawn)
+    if stacks is None:
+        stacks = attr_value(PLAYER_COLLAB_STACKS, pc) or 0.0
+    set_attr(CLONE_COLLAB_STACKS, pawn, float(stacks))
+    set_attr(CLONE_COLLAB_PER_STACK, pawn, COLLAB_DMG_PER_STACK_PER_GRADE * g)
+    refresh_clone_skill_effects("clone spawned", only=pawn)
+
+
 def collaborate_tick() -> None:
     """The stack count changes on a clone death and resets at the end of a cast; a check a second
     apart is enough to keep the live clones current without another hook."""
-    global _collab_next
+    global _collab_next, _collab_due
     now = time.monotonic()
+    if _collab_due and now >= _collab_due:
+        _collab_due = 0.0
+        from . import digijack
+        if digijack._clones and grade("Collaborate", _cast_pc()) > 0:
+            push_collaborate_to_clones("clone death", force=True)
+        _collab_next = now + 1.0
+        return
     if now < _collab_next:
         return
     _collab_next = now + 1.0
     from . import digijack
-    if digijack._clones and grade("Collaborate") > 0:
+    if digijack._clones and grade("Collaborate", _cast_pc()) > 0:
         push_collaborate_to_clones("tick")
 
 
 _collab_next = 0.0
 
 
-def refresh_clone_skill_effects(why: str) -> int:
+def refresh_clone_skill_effects(why: str, only: UObject | None = None) -> int:
     """Re-apply the live clones' Skill_DigiJack_DamageBonuses.
 
     Its Collaborate effect takes its value from Init_Collaborate_DamageBonus_Calc when the skill is
@@ -3050,7 +3298,7 @@ def refresh_clone_skill_effects(why: str) -> int:
     saw: one Digi-Jack hitting harder than the other (2026-09-22). RefreshSkillsForInstigator makes
     the engine recompute the effects it has already applied for that instigator."""
     from . import digijack
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None:
         return 0
     try:
@@ -3060,8 +3308,9 @@ def refresh_clone_skill_effects(why: str) -> int:
     if manager is None:
         return 0
     n = 0
-    for entry in list(digijack._clones):
-        pawn = digijack._resolve_pawn(entry.get("path"))
+    pawns = [only] if only is not None else [digijack._resolve_pawn(e.get("path")) for e in list(digijack._clones)
+                                               if e.get("death_start") is None and e.get("derez_until") is None]
+    for pawn in pawns:
         ctrl = None
         try:
             ctrl = pawn.Controller if pawn is not None and not bool(pawn.bDeleteMe) else None
@@ -3084,7 +3333,7 @@ def refresh_clone_skill_effects(why: str) -> int:
     return n
 
 
-def on_clone_died(pawn: UObject, badass: bool) -> None:
+def on_clone_died(pawn: UObject, badass: bool, leadership: bool = True) -> None:
     """A Digi-Jack dies: raise CE_CloneDespawned on ITS body-death graph, what TPS's native action
     skill did when it retired one. That 'Skill' sequence sends CloneDied to Teamwork, Commitment,
     Collaborate, Optimism and Leadership on the master (its SkillCustomEvent nodes resolve the
@@ -3096,17 +3345,104 @@ def on_clone_died(pawn: UObject, badass: bool) -> None:
     Leadership's own graph then fires CE_LeadershipActivate at the kill-event skills through a
     TPS-only node that is stubbed here, so that half of Leadership ("a Digi-Jack death counts as
     a kill") is done directly."""
+    if leadership:
+        _leadership_injured_health(_cast_pc(), "clone death")
     global _clone_deaths_this_cast
     _clone_deaths_this_cast += 1
-    despawned = fire_on_clone(pawn, "CE_CloneDespawned")
-    raise_clone_death_nova(pawn)
+    t = time.perf_counter()
+    raise_clone_death_nova(pawn)                 # the part you see, on the frame it dies
+    diag.section("skills.death nova", t)
+    try:
+        _death_stages.append([_frame_no + 2, "despawn", pawn._path_name(), badass, None, leadership, _loaded_cast_key()])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# A Digi-Jack's death was 21 ms in one frame with a crowd cycling (2026-10-01): its death graph (CloneDied to the
+# master's skills, Optimism's explosion), the nova, Leadership and the kill skills. The nova stays on the frame it dies;
+# the death graph runs on the next frame and Leadership on the one after, the body still standing (DEATH_SECONDS).
+_death_stages: list = []       # [due frame, stage, clone path, badass, despawned, counts for Leadership]
+
+# Extra Skill Trees' Hostile Takeover marks its Digi-Jacks entry["no_leadership"] (2026-10-01): their deaths reach
+# every death listener except Leadership. digijack passes leadership=False for them; the death graph's own CloneDied
+# to Leadership (Behavior_SkillCustomEvent_17) is held back while that clone's graph runs, the fallback loop leaves
+# Leadership out, and the Leadership stage (its kill listeners, Winning, the kill skills) is not queued.
+_no_leadership_raise = False
+_frame_no = 0
+
+
+def _loaded_cast_key():
+    try:
+        from . import digijack
+        return digijack._loaded_key or digijack._pc_path
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def cast_tick() -> None:
+    """The per-frame cast work player_tick does for this machine's player, for another Jack's cast (co-op phase 2:
+    digijack's secondary pass, with his record loaded)."""
+    pc = _cast_pc()
+    t = time.perf_counter()
+    collaborate_tick()
+    amp_tick()
+    omm_queue_tick(pc)
+    _kill_skill_tick(time.monotonic())
+    diag.section("skills.cast_tick (another Jack)", t)
+
+
+def death_stage_tick() -> None:
+    leadership_check_tick()
+    if not _death_stages:
+        return
+    from . import digijack
+    due = [st for st in _death_stages if _frame_no >= st[0]]
+    for st in due:
+        _death_stages.remove(st)
+        _, stage, path, badass, despawned, leadership, owner = st
+        pawn = digijack._resolve_pawn(path)
+        if pawn is None:
+            continue
+        t = time.perf_counter()
+        try:
+            with digijack.using_key(owner):          # the dead clone's own Jack (co-op)
+                if stage == "despawn":
+                    _death_despawn_stage(pawn, path, badass, leadership)
+                    diag.section("skills.death graph (next frame)", t)
+                else:
+                    _death_leadership_stage(pawn, despawned)
+                    diag.section("skills.death leadership (frame after)", t)
+        except Exception:  # noqa: BLE001
+            _log_once("death:" + stage, f"Digi-Jack death ({stage}) failed: " + traceback.format_exc().splitlines()[-1])
+        break                                    # one stage a frame: two deaths together do not stack up
+
+
+def _death_despawn_stage(pawn: UObject, path: str, badass: bool, leadership: bool = True) -> None:
+    global _no_leadership_raise
+    if leadership:
+        # again here, the frame the graph runs: set at the death itself two frames earlier, a running heal had Jack
+        # back above 0 by now (462809 after the reset, user 2026-10-06)
+        _leadership_injured_health(_cast_pc(), "clone death")
+    _no_leadership_raise = not leadership
+    try:
+        despawned = fire_on_clone(pawn, "CE_CloneDespawned")
+    finally:
+        _no_leadership_raise = False
     # the stack this death just gave Collaborate reaches the clones already standing only once their
-    # own attributes carry it and the applied effects are recomputed
-    push_collaborate_to_clones("clone death", force=True)
+    # own attributes carry it and the applied effects are recomputed: shortly, once for deaths close together
+    request_collaborate_push()
     if not despawned:
         for leaf in CLONE_DIED_LISTENERS:
-            fire(leaf, "CloneDied", other=pawn)
-    pc = _pc()
+            if leaf == "Leadership" and not leadership:
+                continue
+            fire(leaf, "CloneDied", pc=_cast_pc(), other=pawn)
+    if leadership:
+        _death_stages.append([_frame_no + 1, "leadership", path, badass, despawned, True, _loaded_cast_key()])
+
+
+def _death_leadership_stage(pawn: UObject, despawned: bool) -> None:
+    pc = _cast_pc()
+    _leadership_backup_revive(pc, "clone death")
     if pc is not None and grade("Leadership", pc) > 0:
         # "counts as if you had killed an enemy": the kill-event listeners (Best Foot Forward,
         # Take Their Freedom, Jack's Cache) hear TPS's CE_LeadershipActivate; the kill skills go
@@ -3118,7 +3454,7 @@ def on_clone_died(pawn: UObject, badass: bool) -> None:
             # SkillCustomEvent nodes send CE_LeadershipActivate (a second send here doubled Take
             # Their Freedom's heal and Best Foot Forward's counter, traced 2026-09-15)
             for leaf in LEADERSHIP_KILL_LISTENERS:
-                fire(leaf, "CE_LeadershipActivate", other=pawn)
+                fire(leaf, "CE_LeadershipActivate", pc=pc, other=pawn)
         how = "none"
         try:
             # Winning's restore for the refresh case, measured before the kill skills are restarted
@@ -3134,22 +3470,111 @@ def on_clone_died(pawn: UObject, badass: bool) -> None:
         n = _fired.get("leadership:kill", 0) + 1
         _fired["leadership:kill"] = n
         if n <= 4:
-            diag.info(f"{TAG} Leadership: clone death counted as a kill (KilledEnemy(clone) {killed}; kill skills {how}); graded "
-                                   f"{[k_ for k_ in KILL_SKILLS if grade(k_, pc) > 0]}; listeners graded {[k_ for k_ in LEADERSHIP_KILL_LISTENERS if grade(k_, pc) > 0]}")
+            if diag.enabled:
+                diag.info(f"{TAG} Leadership: clone death counted as a kill (KilledEnemy(clone) {killed}; kill skills {how}); graded "
+                                       f"{[k_ for k_ in KILL_SKILLS if grade(k_, pc) > 0]}; listeners graded {[k_ for k_ in LEADERSHIP_KILL_LISTENERS if grade(k_, pc) > 0]}")
 
 
 # A recall sends the Digi-Jacks away without killing them, so nothing ran the death path and Leadership never heard of
 # them (players, 2026-10-01). For Leadership each recalled Digi-Jack now counts as a Digi-Jack death, the way the
 # death path's fallback raises it (CloneDied on Leadership, CE_LeadershipActivate on its kill listeners, the kill skills
 # once); the rest of the death (nova, Optimism's explosion, the other CloneDied listeners) stays with real deaths.
+LEADERSHIP_REVIVE_MESSAGE = "Quince_Doppel_GreaterGood.Misc.ReviveMessage_Leadership"
+# One Leadership revive per action skill use, as its graph allows: the backup gave one at every death and recall
+# (user, 2026-10-06). Per cast record (co-op: each Jack's own); a revive by the graph counts too (Jack was down when
+# the death reached it and is up a frame later).
+_leadership_used = False
+_leadership_was_down = False
+_leadership_checks: list = []        # [frame due, controller path, why]: recalls, checked the frame after
+
+
+def _leadership_backup_revive(pc, why: str) -> None:
+    """The graph had its chance (a frame ago): if Jack is still in Fight For Your Life, the second wind directly.
+    WillowPawn's injured state answers GiveInjuredPlayerSecondWind(bDontCountAsKill) with GoFromInjuredToHealthy();
+    the banner is the graph's own ClientShowGenericRevive(ReviveMessage_Leadership). Resetting the health to 0 was not
+    enough on its own: the revive still did not come after a heal in FFYL (user, 2026-10-06)."""
+    global _leadership_used, _leadership_was_down
+    try:
+        if pc is None or grade("Leadership", pc) <= 0:
+            return
+        body = pc.Pawn
+        down = body is not None and bool(body.bIsInjured)
+        was_down, _leadership_was_down = _leadership_was_down, False
+        if not down:
+            if was_down:
+                _leadership_used = True          # the graph revived him: that was this cast's one
+            return
+        if _leadership_used or not was_down:
+            return                               # this cast's revive is spent (or he went down after the death)
+        _leadership_used = True
+        body.GoFromInjuredToHealthy()
+        try:
+            msg = unrealsdk.find_object("Object", LEADERSHIP_REVIVE_MESSAGE)
+            if msg is not None:
+                pc.ClientShowGenericRevive(ReviveDef=msg, OtherPRI=None, bIsOtherEventParticipant=False)
+        except Exception:  # noqa: BLE001
+            pass
+        unrealsdk.logging.info(f"{TAG} Leadership: {pc.Name} still down after the graph ({why}); second wind given "
+                               f"directly (now injured {bool(body.bIsInjured)})")
+    except Exception:  # noqa: BLE001
+        _log_once("leadership:backup", "Leadership backup revive failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def leadership_check_tick() -> None:
+    """From death_stage_tick: the recall's backup revive, a frame after its CloneDied reached the graph."""
+    if not _leadership_checks:
+        return
+    for chk in list(_leadership_checks):
+        if _frame_no < chk[0]:
+            continue
+        _leadership_checks.remove(chk)
+        try:
+            pc = unrealsdk.find_object("WillowPlayerController", chk[1])
+        except Exception:  # noqa: BLE001
+            pc = None
+        _leadership_backup_revive(pc, chk[2])
+
+
+def _leadership_injured_health(pc, why: str) -> None:
+    """Leadership's revive gates on HealthStateExpressionEvaluator(bInjured) before its GiveInjuredPlayerSecondWind.
+    BL2's evaluator only passes at 0 health: a Jack healed while in Fight For Your Life (Take Their Freedom, a health
+    regen relic, any heal) got no revive from a Digi-Jack death (user, 2026-10-06). 0 is FFYL's own resting value,
+    so the health goes back to it just before the death reaches the graph, which then revives as designed (the
+    second wind itself does not care: WillowPawn's injured state calls GoFromInjuredToHealthy whatever the health)."""
+    global _leadership_was_down
+    try:
+        if pc is None or grade("Leadership", pc) <= 0:
+            return
+        body = pc.Pawn
+        if body is None or not bool(body.bIsInjured):
+            return
+        _leadership_was_down = True
+        if _leadership_used or float(body.GetHealth()) <= 0.0:
+            return
+        before = float(body.GetHealth())
+        body.SetHealth(0.0)
+        n = _fired.get("leadership:ffyl0", 0) + 1
+        _fired["leadership:ffyl0"] = n
+        if n <= 4:
+            unrealsdk.logging.info(f"{TAG} Leadership: {pc.Name} healed to {before:.0f} in Fight For Your Life; back to 0 "
+                                   f"so the {why} can revive him")
+    except Exception:  # noqa: BLE001
+        _log_once("leadership:ffyl0", "Leadership FFYL health reset failed: " + traceback.format_exc().splitlines()[-1])
+
+
 def on_clones_recalled(pawns: list) -> None:
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None or not pawns or grade("Leadership", pc) <= 0:
         return
+    _leadership_injured_health(pc, "recall")
+    try:
+        _leadership_checks.append([_frame_no + 2, pc._path_name(), "recall"])
+    except Exception:  # noqa: BLE001
+        pass
     for pawn in pawns:
-        fire("Leadership", "CloneDied", other=pawn)
+        fire("Leadership", "CloneDied", pc=pc, other=pawn)
         for leaf in LEADERSHIP_KILL_LISTENERS:
-            fire(leaf, "CE_LeadershipActivate", other=pawn)
+            fire(leaf, "CE_LeadershipActivate", pc=pc, other=pawn)
     try:
         if grade("Winning", pc) > 0:
             queue_winning_refresh(pc, "recall (Leadership)")
@@ -3170,7 +3595,7 @@ def on_clone_killed(victim: UObject, clone: UObject) -> None:
     """A Digi-Jack killed an enemy: Jack's kill skills, Best Foot Forward, Jack's Cache and Take
     Their Freedom all count it in TPS. SkillEffectManager.NotifySkillEvent(SEVT_KilledEnemy) with
     the player as instigator is the engine's own kill-skill entry point."""
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None:
         return
     _snapshot_clone_health("before clone kill")
@@ -3182,9 +3607,9 @@ def on_clone_killed(victim: UObject, clone: UObject) -> None:
         # two clone kills with the bridge off still healed the clones). Best Foot Forward has no
         # clone-side sender, so its Kill is raised here.
         if TTF_BRIDGE:
-            fire("TakeTheirFreedom", "CE_OnDigiJackKilledEnemy", other=victim)
-            fire("JacksCache", "PetKilledEnemy", other=victim)
-        fire("BestFootForward", "Kill", other=victim)
+            fire("TakeTheirFreedom", "CE_OnDigiJackKilledEnemy", pc=pc, other=victim)
+            fire("JacksCache", "PetKilledEnemy", pc=pc, other=victim)
+        fire("BestFootForward", "Kill", pc=pc, other=victim)
         return
     try:
         pc.GetSkillManager().NotifySkillEvent(EventType=SEVT_KILLED_ENEMY, EventInstigator=pc, EventRecipient=victim)
@@ -3299,6 +3724,44 @@ def _on_ci_projectile(obj: UObject, args: WrappedStruct, ret, func: BoundFunctio
                 del _ci_pending[:-64]
     except Exception:  # noqa: BLE001
         pass
+
+
+# Marking an enemy ended the mark on every other one (user, 2026-10-02: in TPS it stacks across enemies). The mark is
+# Behavior_ActivateSkill(CompoundInterest_Active, bNoSkillStacking) on the enemy's mind. TPS's node deactivates the
+# skill first with its own bIgnoreSkillInstigator (False here: only the instance this enemy already has); BL2's passes
+# True (decompiled 2026-10-02), which ends the skill for every instigator. So the node runs here as TPS's does: this
+# enemy's instance ended, then the node re-invoked without its stacking pass (the activation itself is untouched).
+CI_ACTIVATE_NODE = "Quince_Doppel_FreeEnterprise.Skills.CompoundInterest.BehaviorProviderDefinition_0.Behavior_ActivateSkill_1594"
+
+
+@hook("WillowGame.Behavior_ActivateSkill:ApplyBehaviorToContext", Type.PRE, hook_identifier="doppel_ci_activate")
+def _on_ci_activate(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):
+    diag.hcrumb("skills._on_ci_activate")
+    try:
+        if not obj.bNoSkillStacking or obj.Name != "Behavior_ActivateSkill_1594" \
+                or obj._path_name().replace(":", ".") != CI_ACTIVATE_NODE:
+            return None
+        ctx = args.ContextObject
+        if ctx is None:
+            return None
+        try:
+            # TPS's node had bIgnoreSkillInstigator False; BL2's class has no such property (AttributeError, 2026-10-03)
+            ctx.Behavior_DeactivateSkill(SkillToDeactivate=obj.SkillToActivate, bIgnoreSkillInstigator=False)
+        except Exception:  # noqa: BLE001
+            _log_once("ci:deact", "Compound Interest: this enemy's previous mark could not be ended: "
+                      + traceback.format_exc().splitlines()[-1])
+        obj.bNoSkillStacking = False
+        try:
+            func(args)
+        finally:
+            obj.bNoSkillStacking = True
+        if _fired.get("ci:multi", 0) < 3:
+            _fired["ci:multi"] = _fired.get("ci:multi", 0) + 1
+            diag.info(f"{TAG} Compound Interest: marked {getattr(ctx, 'Pawn', ctx)} without ending the other marks")
+        return Block
+    except Exception:  # noqa: BLE001
+        _log_once("ci:activate", "Compound Interest activation hook failed: " + traceback.format_exc().splitlines()[-1])
+        return None
 
 
 def _ci_slot(node: UObject) -> str:
@@ -3461,9 +3924,8 @@ def _on_ci_destroy(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) 
 def on_enemy_died(pawn: UObject) -> None:
     """The counter must not outlive the enemy: deactivate the enemy-hosted skill (its own
     cleanup chain) and drop every counter booked on the pawn."""
-    pc = _pc()
     name = pawn.Name
-    if pc is not None:
+    for pc in _jack_controllers():
         try:
             for sk in list(pc.GetSkillManager().ActiveSkills):
                 d = sk.Definition
@@ -3670,12 +4132,17 @@ _delegation_seen: set[str] = set()
 @hook("WillowGame.Behavior_SpawnProjectile:ApplyBehaviorToContext", Type.POST, hook_identifier="doppel_delegation_spawn")
 def _on_delegation_spawn(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     diag.hcrumb("skills._on_delegation_spawn")
+    global _delegation_capture
     try:
         if obj.Outer._path_name().replace(":", ".") != DELEGATION_BPD:
             return
         _delegation_counts["spawn nodes"] += 1
         now = time.monotonic()
-        for proj in unrealsdk.find_all("WillowServerSideProjectile", exact=False):
+        # the bolts this node just spawned, collected by the projectile spawn hook during its call; the scan of every
+        # projectile in the game only if the pre-hook did not run (it cost up to 17 ms a bolt with a crowd out)
+        captured, _delegation_capture = _delegation_capture, None
+        source = captured if captured is not None else unrealsdk.find_all("WillowServerSideProjectile", exact=False)
+        for proj in source:
             d = proj.Definition
             if d is None or d.Name != DELEGATION_PROJECTILE or proj.Name.startswith("Default__"):
                 continue
@@ -4434,8 +4901,12 @@ _own_beam_push: dict = {}                # wrist socket -> (smoothed local offse
 _own_beam_counter = 0
 
 
-def _rot_axes(rot):
-    """UE3 FRotationMatrix rows: forward, right, up of a rotator (with roll)."""
+def _rot_axes_r(rot):
+    """UE3 FRotationMatrix rows: forward, right, up of a rotator (with roll).
+
+    Named _rot_axes until 2026-10-06, which silently replaced the (pitch, yaw, roll) _rot_axes above that
+    _place_socket_world calls: every remote Jack's Merger beam steer failed with a TypeError (logged only with diag),
+    and the host fired a joined Jack's beams along his wrists, off to one side."""
     p, y, r = (float(rot.Pitch) * math.pi / 32768.0, float(rot.Yaw) * math.pi / 32768.0, float(rot.Roll) * math.pi / 32768.0)
     sp, cp, sy, cy, sr, cr = math.sin(p), math.cos(p), math.sin(y), math.cos(y), math.sin(r), math.cos(r)
     return ((cp * cy, cp * sy, sp),
@@ -4507,7 +4978,11 @@ def _drive_attached_beam(pc: UObject, socket: str, b, end) -> bool:
     sloc = next((v for v in (r if isinstance(r, tuple) else (r,)) if hasattr(v, "X")), None)
     srot = next((v for v in (r if isinstance(r, tuple) else (r,)) if hasattr(v, "Pitch")), None)
     if sloc is not None and srot is not None:
+        # Only last tick's camera: the one kept from the previous cast (another place, or another map) put the first
+        # frame's beams hundreds of units out and the smoothing then swept them back to the wrists (user, 2026-10-02).
         prev = _merger_prev_cam
+        if prev is not None and time.monotonic() - prev[3] > 0.1:
+            prev = None
         if prev is not None:
             try:                                         # the pawn moved after that tick: the arms' camera moved with it
                 v = pawn.Velocity
@@ -4519,12 +4994,12 @@ def _drive_attached_beam(pc: UObject, socket: str, b, end) -> bool:
             e = pawn.GetPawnViewLocation()
             c = (e.X, e.Y, e.Z)
             cam_rot = pc.Rotation
-        _, Rc, Uc = _rot_axes(cam_rot)
+        _, Rc, Uc = _rot_axes_r(cam_rot)
         d = (sloc.X - c[0], sloc.Y - c[1], sloc.Z - c[2])
         k1 = merger_fp_scale(pc) - 1.0
         rr, uu = _dot(d, Rc), _dot(d, Uc)
         dw = tuple(k1 * (rr * Rc[i] + uu * Uc[i]) for i in range(3))
-        X, Y, Z = _rot_axes(srot)
+        X, Y, Z = _rot_axes_r(srot)
         try:
             sc = float(hands.Scale) * (float(hands.Scale3D.X) + float(hands.Scale3D.Y) + float(hands.Scale3D.Z)) / 3.0
         except Exception:  # noqa: BLE001
@@ -5278,7 +5753,7 @@ def on_clone_damaged(pawn: UObject, damage: float = 0.0, instigator: UObject | N
     global _last_damage_event
     if damage <= 0.0:
         return
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None:
         return
     enemy = None
@@ -5300,7 +5775,7 @@ def on_clone_damaged(pawn: UObject, damage: float = 0.0, instigator: UObject | N
         health, max_health = float(pawn.GetHealth()), float(pawn.GetMaxHealth())
     except Exception:
         health, max_health = 0.0, 0.0
-    fire("Accountability", "OzOnFriendlyDamaged", other=pawn,
+    fire("Accountability", "OzOnFriendlyDamaged", pc=pc, other=pawn,
          params=event_params(pc, None, pawn, enemy, float(damage), health, max_health))
 
 
@@ -5460,16 +5935,39 @@ _vehicle_next = 0.0
 _vehicle_patched_logged: set = set()
 
 
+# The tables were found with a scan of every object in the game (find_all) every two seconds: a ~20 ms hitch every
+# two seconds, all game long (doppelperf, 2026-10-01). The scan now runs every VEHICLE_SCAN_SECONDS (a vehicle's
+# package loads with its vehicle, and the first scan after a load picks it up); in between only the tables already
+# found are checked, by path.
+VEHICLE_SCAN_SECONDS = 30.0
+_vehicle_scan_next = 0.0
+_vehicle_table_paths: list = []
+
+
 def _vehicle_anim_tick(ours: bool) -> None:
-    global _vehicle_next
+    global _vehicle_next, _vehicle_scan_next
     now = time.monotonic()
     if now < _vehicle_next:
         return
     _vehicle_next = now + VEHICLE_TABLE_SECONDS
-    try:
-        tables = [t for t in unrealsdk.find_all("VehicleCrewAnimSetLookupTable", exact=False) if not t.Name.startswith("Default__")]
-    except Exception:  # noqa: BLE001
-        return
+    tables = []
+    if now >= _vehicle_scan_next:
+        _vehicle_scan_next = now + VEHICLE_SCAN_SECONDS
+        try:
+            tables = [t for t in unrealsdk.find_all("VehicleCrewAnimSetLookupTable", exact=False) if not t.Name.startswith("Default__")]
+            _vehicle_table_paths[:] = [t._path_name() for t in tables]
+        except Exception:  # noqa: BLE001
+            return
+    else:
+        for path in list(_vehicle_table_paths):
+            try:
+                t = unrealsdk.find_object("VehicleCrewAnimSetLookupTable", path)
+            except Exception:  # noqa: BLE001
+                t = None
+            if t is None:
+                _vehicle_table_paths.remove(path)
+            else:
+                tables.append(t)
     for table in tables:
         try:
             path = table._path_name()
@@ -5505,7 +6003,8 @@ def _vehicle_anim_tick(ours: bool) -> None:
 
 def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> None:
     """From playertick (was its own POST PlayerTick hook)."""
-    global _last_dt
+    global _last_dt, _frame_no
+    _frame_no += 1
     if 0.0 < dt < 0.5:
         _last_dt = dt
     # the imported particles' runtime materials, from the first tick on any instance: a Gaige client
@@ -5519,9 +6018,27 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         _lean_tick()
         _nova_tick()
         _quote_tick()
+    t = diag.section("skills.tick lean+nova+quote", t)
     _vehicle_anim_tick(ours)
+    t = diag.section("skills.tick vehicle anim", t)
     if ours:
         _dialog_addr_tick(obj)
+        t = diag.section("skills.tick dialog addr", t)
+    try:
+        diag.crumb("skills: allies (every Jack)")
+        ally_tick_all(obj)                 # each Jack's Teamwork / Commitment, a joined Jack's on any host
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from . import progression
+        progression.max_grade_tick()       # Jack's skill caps follow a cap mod (Limitless), every ten seconds
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from . import classmods
+        classmods.any_character_tick(obj)  # Jack's COMs drawn in another character's game
+    except Exception:  # noqa: BLE001
+        pass
     if not ours:
         # the level gate lives in three Startup objects every class shares; this return used to come
         # before progression's tick, so after a Jack session everyone else kept his first-point level
@@ -5530,7 +6047,9 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         progression.apply_gate(obj)
         return
     _ci_cash_tick(obj)
-    t = time.perf_counter()
+    t = diag.section("skills.tick ci cash", t)
+    death_stage_tick()                           # the death graph and Leadership, a frame or two after a Digi-Jack dies
+    t = diag.section("skills.tick death stages", t)
     global _health_snapshot_due
     if _health_snapshot_due and time.monotonic() >= _health_snapshot_due:
         _health_snapshot_due = 0.0
@@ -5567,8 +6086,6 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         t = diag.section("skills.tick laser_surplus_census", t)
         diag.crumb("skills: disillusion")
         _disillusion_tick(obj)
-        diag.crumb("skills: ally")
-        _ally_tick(obj)
         diag.crumb("skills: screen fx")
         _screen_fx_bar_tick(obj)
         diag.crumb("skills: key hold")
@@ -5605,6 +6122,7 @@ def player_tick(obj: UObject, dt: float, pawn: UObject | None, ours: bool) -> No
         deadly_bloom_tick()                  # and a Deadly Bloom clone's death nova after its break nova
         merger_infinite_tick(obj)            # and the endless Merger lasers, when the setting armed them
         merger_cast_tick(obj)                # and the cast that cancels Merger, a frame after the move stopped
+        omm_queue_tick(obj)                  # and the rest of an On My Mark volley, a few grenades a frame
         shield_watch_tick(obj)               # `doppelskill shieldwatch`, while it runs
         diag.section("skills.tick amp+winning", t)
     except Exception:
@@ -5749,7 +6267,7 @@ MIP_STACKS = "Quince_Doppel_FreeEnterprise.Misc.Att_MoneyIsPower_Stacks"
 MIP_RESET_NODE = "Behavior_SimpleMath_1381"
 MIP_LOG_CAP = 20     # raised for the challenge-popup reports (2026-09-29)
 MIP_RESTORE_SECONDS = 2.0
-_mip_saved: dict = {}          # the stacks as the skill switched off: {'when', 'pc', 'body'}
+_mip_saved: dict = {}          # controller path -> the stacks as the skill switched off: {'when', 'pc', 'body'}
 _mip_logged: dict[str, int] = {}
 
 
@@ -5799,24 +6317,26 @@ def _mip_skill_note(skill: UObject, what: str) -> None:
             return
     except Exception:  # noqa: BLE001
         return
-    pc = _pc()
+    pc = _player_controller_of(getattr(skill, "SkillInstigator", None)) or _pc()
     if pc is None or not _ours(pc):
         return
     _mip_note(what, f"skill {what} ({_mip_context(pc)})")
     from . import characterslot
     body = characterslot.character_pawn(pc)
     try:
+        who = pc._path_name()
+        saved = _mip_saved.get(who)
         if what == "switching off":
-            _mip_saved.update(when=time.monotonic(), pc=attr_value(MIP_STACKS, pc), body=attr_value(MIP_STACKS, body))
+            saved = _mip_saved[who] = {"when": time.monotonic(), "pc": attr_value(MIP_STACKS, pc), "body": attr_value(MIP_STACKS, body)}
             if _mip_keep():
-                _mip_store(pc, max(_mip_saved.get("pc") or 0.0, _mip_saved.get("body") or 0.0))
-        elif what == "switched on" and _mip_saved and time.monotonic() - _mip_saved["when"] <= MIP_RESTORE_SECONDS:
+                _mip_store(pc, max(saved.get("pc") or 0.0, saved.get("body") or 0.0))
+        elif what == "switched on" and saved and time.monotonic() - saved["when"] <= MIP_RESTORE_SECONDS:
             restored = []
             for key, ctx in (("pc", pc), ("body", body)):
-                value = _mip_saved.get(key)
+                value = saved.get(key)
                 if value and ctx is not None and set_attr(MIP_STACKS, ctx, value):
                     restored.append(f"{value:.0f} on the {'controller' if key == 'pc' else 'body'}")
-            _mip_saved.clear()
+            _mip_saved.pop(who, None)
             if restored:
                 _mip_note("restore", "switched straight back on: stacks put back (" + ", ".join(restored) + ")")
     except Exception:  # noqa: BLE001
@@ -5955,9 +6475,9 @@ def _on_picked_up(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunct
     """Money Is Power's stack: a cash pickup taken by our pawn (WillowPickup.PickedUpBy(P), the
     pickup's Inventory is the currency item)."""
     global _pickups_logged
-    pc = _pc()
     try:
-        if pc is None or not _ours(pc) or args.P != pc.Pawn:
+        pc = _player_controller_of(args.P)
+        if pc is None or (pc != _pc() and not _on_server()):
             return
     except Exception:
         return
@@ -6193,7 +6713,7 @@ def _fix_clone_death_nova(node: UObject, me: UObject) -> None:
     outer = node.Outer
     if outer is None or outer.Name != CLONE_DEATH_BPD[1] or outer.Outer is None or outer.Outer.Name != CLONE_DEATH_BPD[0]:
         return
-    pc = _pc()
+    pc = _cast_pc()
     if pc is None:
         return
     if node.Name == OPTIMISM_EXPLODE_NODE:
@@ -6257,7 +6777,10 @@ def _on_explode(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     explosion definitions the Digi-Jack graphs actually run."""
     global _explode_logged
     try:
-        if _fix_clone_death_nova(obj, args.SelfObject) is True:
+        from . import digijack
+        with digijack.using_clone(args.SelfObject):         # the clone's own Jack's grades (co-op)
+            fixed = _fix_clone_death_nova(obj, args.SelfObject)
+        if fixed is True:
             return Block
     except Exception:  # noqa: BLE001
         _log_once("deathnova", "Digi-Jack death nova fix failed: " + traceback.format_exc().splitlines()[-1], always=True)
@@ -6319,11 +6842,9 @@ def _on_cash_stat(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunct
     try:
         if "DOLLARS_COLLECTED_FROM_CASH" not in str(obj.StatId):
             return
-        pc = _pc()
-        if pc is None or not _ours(pc):
-            return
         ctx = args.ContextObject
-        if ctx is not None and ctx != pc and ctx != pc.Pawn and getattr(ctx, "Controller", None) != pc:
+        pc = _player_controller_of(ctx) if ctx is not None else _pc()
+        if pc is None or not _ours(pc) or (pc != _pc() and not _on_server()):
             return
     except Exception:
         return
@@ -6333,6 +6854,7 @@ def _on_cash_stat(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunct
 
 
 _last_weapon_path: str | None = None
+_other_last_weapon: dict = {}       # co-op host: joined Jacks' previous main weapon, by pawn path
 _swaps_logged = 0
 
 
@@ -6344,18 +6866,23 @@ def _on_weapon_changed(obj: UObject, args: WrappedStruct, ret: None, func: Bound
     OnWeaponSwapped(NewWeapon), which made the boost follow the gun swapped TO, so the graph
     (v45) listens to the old-weapon event and it is raised here with the previous main weapon."""
     global _last_weapon_path, _swaps_logged
-    pc = _pc()
     try:
-        if pc is None or not _ours(pc) or obj != pc.Pawn or args.bOffHandWeapon:
+        pc = _player_controller_of(obj)
+        local = pc is not None and pc == _pc()
+        if pc is None or args.bOffHandWeapon or (not local and not _on_server()):
             return
         new = args.TheWeapon
         new_path = new._path_name() if new is not None else None
+        pawn_key = obj._path_name()
     except Exception:
         return
-    old_path = _last_weapon_path
+    old_path = _last_weapon_path if local else _other_last_weapon.get(pawn_key)
     if new_path is None or new_path == old_path:
         return
-    _last_weapon_path = new_path
+    if local:
+        _last_weapon_path = new_path
+    else:
+        _other_last_weapon[pawn_key] = new_path        # a joined Jack's, on the host
     if old_path is None:
         return
     old = None
@@ -6551,7 +7078,7 @@ def make_options() -> list:
         description="Cast your action skill just before Merger's lasers appear to keep them firing.")
     return [_integrity_fx_option, _ci_cash_option, _lean_option, _omm_direct_option, _orphan_self_option,
             _mb_active_option, _mip_keep_option, _merger_infinite_option,
-            digijack.make_op_option(), _nova_option, digijack.make_chatter_option()]
+            digijack.make_op_option(), _nova_option, digijack.make_chatter_option(), digijack.make_breathing_option()]
 
 
 def _lean_changed() -> None:
@@ -7536,7 +8063,41 @@ _omm_beam: dict = {}              # {"comp": path, "target": pawn path or None, 
 _omm_beam_reports = 0             # the first few beams report where they really are (their bounds) to the log
 
 
-def _omm_show_marker(pc: UObject, target, aim) -> None:
+def _is_local_pc(pc) -> bool:
+    try:
+        return bool(pc.IsLocalPlayerController())
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def remote_mark(aim) -> None:
+    """A joined Jack's copy: the host says his On My Mark went off at `aim`. The enemy nearest that point, then the
+    lock sound, the marker and the painter beam, as the host's player gets them."""
+    pc = _pc()
+    if pc is None or pc.Pawn is None:
+        return
+    target, best = None, 250.0
+    for pawn in _live_pawns(pc):
+        try:
+            if bool(pawn.bDeleteMe) or "PlayerPawn" in pawn.Class.Name:
+                continue
+            loc = pawn.Location
+            d = math.dist((loc.X, loc.Y, loc.Z + 30.0), aim)
+            if d < best:
+                target, best = pawn, d
+        except Exception:  # noqa: BLE001
+            continue
+    _play_ak(pc.Pawn, ON_MY_MARK_AK["lock"])
+    _omm_show_marker(pc, target, aim)
+    try:
+        sk = active_skill("OnMyMark_Feedback", pc)
+        if sk is not None:
+            sk.Deactivate()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _omm_show_marker(pc: UObject, target, aim, beam: bool = True) -> None:
     """The target marker on the marked enemy (or at the aim point), plus the trace sound."""
     global _omm_marker_path, _omm_marker_until
     try:
@@ -7550,7 +8111,8 @@ def _omm_show_marker(pc: UObject, target, aim) -> None:
         _play_ak(pc.Pawn, ON_MY_MARK_AK["trace"])
     except Exception:
         _log_once("omm:marker", "On My Mark marker failed: " + traceback.format_exc().splitlines()[-1])
-    _omm_start_beam(pc, target, aim)
+    if beam:
+        _omm_start_beam(pc, target, aim)
 
 
 def _omm_beam_ends(pc: UObject):
@@ -7832,7 +8394,7 @@ def _omm_enemy(pc: UObject, target) -> bool:
     try:
         from . import digijack
         path = target._path_name()
-        if any(e.get("path") == path for e in digijack._clones):
+        if any(e.get("path") == path for e in digijack.all_clone_entries()):
             return False
         if "PlayerPawn" in target.Class.Name or target.GetHealth() <= 0:
             return False
@@ -7846,8 +8408,92 @@ def _omm_enemy(pc: UObject, target) -> bool:
     return False
 
 
+# On the host a joined Jack has no aim assist and no HUD, so the two lookups below found nothing and every On My Mark
+# tap of his was "no enemy under the crosshair" (co-op test, 2026-10-06). His copy sends its camera with the tap; the
+# enemy nearest that line (in a narrow cone, in sight) is his mark.
+_remote_view: dict = {}               # controller path -> ((x, y, z), (pitch, yaw), monotonic time)
+REMOTE_AIM_CONE_COS = 0.9955          # about 5.5 degrees either side of his view
+REMOTE_AIM_RANGE = 9000.0
+
+
+def _remote_view_target(pc: UObject):
+    try:
+        view = _remote_view.get(pc._path_name())
+    except Exception:  # noqa: BLE001
+        view = None
+    if view is None or time.monotonic() - view[2] > 1.0:
+        _aim_log(f"no view from {getattr(pc, 'Name', pc)} (have {list(_remote_view)}; view {view})")
+        return None
+    (ex, ey, ez), (pitch, yaw) = view[0], view[1]
+    seen = []                                  # (cos, distance, name, outcome) for the log
+    blocked_best, blocked_cos = None, -2.0
+    k = math.pi / 32768.0
+    d = (math.cos(pitch * k) * math.cos(yaw * k), math.cos(pitch * k) * math.sin(yaw * k), math.sin(pitch * k))
+    best, best_cos = None, REMOTE_AIM_CONE_COS
+    from . import digijack
+    clones = {e.get("path") for e in digijack.all_clone_entries()}
+    # WorldInfo.PawnList, never find_all: a global scan returns pawns already torn down, and the GetHealth() call on one
+    # of them killed the host (access violation at the joined Jack's tap, co-op test 2026-10-06)
+    for pawn in _live_pawns(pc):
+        try:
+            if bool(pawn.bDeleteMe) or "PlayerPawn" in pawn.Class.Name or pawn.GetHealth() <= 0:   # live list: safe to call
+                continue
+            if pawn._path_name() in clones:
+                continue
+            loc = pawn.Location
+            v = (loc.X - ex, loc.Y - ey, loc.Z + 30.0 - ez)
+            dist = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+            if dist < 1.0 or dist > REMOTE_AIM_RANGE:
+                continue
+            c = (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / dist
+            if c <= best_cos:
+                seen.append((c, dist, pawn.Name, "outside cone"))
+                continue
+            if not _omm_enemy(pc, pawn):
+                seen.append((c, dist, pawn.Name, "not an enemy"))
+                continue
+            # In sight is preferred, not required: FastTrace from his camera called every enemy "blocked", in the open
+            # and dead on his crosshair (cos 1.000; co-op test 2026-10-06). The tight cone does the choosing.
+            clear = True
+            try:
+                clear = bool(pc.LineOfSightTo(Other=pawn))
+            except Exception:  # noqa: BLE001
+                pass
+            seen.append((c, dist, pawn.Name, "candidate" if clear else "candidate (no line of sight)"))
+            if clear:
+                best, best_cos = pawn, c
+            elif blocked_best is None or c > blocked_cos:
+                blocked_best, blocked_cos = pawn, c
+        except Exception as e:  # noqa: BLE001
+            seen.append((-2.0, 0.0, getattr(pawn, "Name", "?"), f"error {type(e).__name__}: {str(e)[:60]}"))
+            continue
+    if best is None:
+        best = blocked_best
+    seen.sort(reverse=True)
+    _aim_log(f"view eye ({ex:.0f},{ey:.0f},{ez:.0f}) pitch {pitch} yaw {yaw} -> {getattr(best, 'Name', None)}; "
+             + "; ".join(f"{n} cos {c:.3f} at {dd:.0f}: {why}" for c, dd, n, why in seen[:5]))
+    return best
+
+
+_aim_logged_at = 0.0
+
+
+def _aim_log(line: str) -> None:
+    """Co-op On My Mark diagnosis (2026-10-06): what the host saw along a joined Jack's view, once a second at most."""
+    global _aim_logged_at
+    if time.monotonic() - _aim_logged_at < 1.0:
+        return
+    _aim_logged_at = time.monotonic()
+    try:
+        from . import remotejack
+        remotejack.coop_log("[Doppelganger] co-op aim: " + line)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _crosshair_target(pc: UObject):
-    """The enemy under the crosshair: the auto-aim target, else the HUD's current targetable."""
+    """The enemy under the crosshair: the auto-aim target, else the HUD's current targetable, else (a joined Jack on
+    the host) the enemy along the view his copy sent with the tap."""
     try:
         t = pc.GetPawnAutoAimTarget()
         if isinstance(t, tuple):
@@ -7862,7 +8508,20 @@ def _crosshair_target(pc: UObject):
             return t
     except Exception:
         pass
-    return None
+    try:
+        return _remote_view_target(pc)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _view_string(pc) -> str:
+    """This machine's camera as 'x,y,z,pitch,yaw' (sent with a co-op tap)."""
+    try:
+        pov = pc.PlayerCamera.CameraCache.POV
+        loc, rot = pov.Location, pov.Rotation
+    except Exception:  # noqa: BLE001
+        loc, rot = pc.Pawn.GetPawnViewLocation(), pc.Rotation
+    return f"{loc.X:.1f},{loc.Y:.1f},{loc.Z:.1f},{int(rot.Pitch)},{int(rot.Yaw)}"
 
 
 def _norm(v):
@@ -7884,7 +8543,7 @@ def omm_direct_on() -> bool:
     return bool(_omm_direct_option.value) if _omm_direct_option is not None else False
 
 
-def _omm_direct_velocity(pc: UObject, proj: UObject, spawn, aim, target):
+def _omm_direct_velocity(pc: UObject, proj: UObject, spawn, aim, lead):
     """(velocity, gravity, flight time) that take a grenade thrown from `spawn` to `aim`."""
     sx, sy, sz = spawn.X, spawn.Y, spawn.Z
     ax, ay, az = aim
@@ -7893,13 +8552,9 @@ def _omm_direct_velocity(pc: UObject, proj: UObject, spawn, aim, target):
         dist = math.sqrt((x - sx) ** 2 + (y - sy) ** 2 + (z - sz) ** 2)
         return max(OMM_DIRECT_TIME[0], min(OMM_DIRECT_TIME[1], dist / OMM_DIRECT_SPEED))
     t = flight(ax, ay, az)
-    if target is not None:
-        try:
-            v = target.Velocity
-            ax, ay = ax + float(v.X) * t, ay + float(v.Y) * t
-            t = flight(ax, ay, az)
-        except Exception:
-            pass
+    if lead is not None:                         # (vx, vy) of the marked enemy, sampled when the button was pressed
+        ax, ay = ax + lead[0] * t, ay + lead[1] * t
+        t = flight(ax, ay, az)
     g = abs(float(pc.WorldInfo.WorldGravityZ))
     for scale in (getattr(proj.Definition, "GravityScaling", 1.0), getattr(proj, "CustomGravityScaling", 1.0)):
         try:
@@ -7910,17 +8565,204 @@ def _omm_direct_velocity(pc: UObject, proj: UObject, spawn, aim, target):
     return ((ax - sx) / t, (ay - sy) / t, (az - sz) / t + 0.5 * g * t), g, t
 
 
+# A grenade per Digi-Jack in one frame was a 77 ms hitch with twelve of them out (Hostile Takeover, 2026-10-01): the
+# volley now goes out a few grenades a frame, and what every grenade of a frame shares (the mod, its projectile, its
+# numbers, its parts and their sequences) is worked out once per frame instead of once per grenade. Only plain values
+# (the aim, the target's velocity, the clones' paths) are kept from one frame to the next.
+OMM_THROWS_PER_FRAME = 2
+_omm_queue: list = []          # Digi-Jack paths still to throw
+_omm_shot: dict = {}           # the press's aim and the target's velocity
+_omm_notes: list = []          # what went wrong, for the log
+OMM_PARTS = ("ItemDefinition", "AlphaItemPartDefinition", "BetaItemPartDefinition", "GammaItemPartDefinition", "DeltaItemPartDefinition",
+             "EpsilonItemPartDefinition", "ZetaItemPartDefinition", "EtaItemPartDefinition", "ThetaItemPartDefinition", "MaterialItemPartDefinition")
+OMM_VALUES = (("GrenadeDamage", "Damage"), ("BlastRadius", "DamageRadius"), ("FuseTime", "FuseTime"),
+              ("StatusEffectDamage", "StatusEffectDamage"), ("NumberOfChildProjectiles", "NumberOfChildProjectiles"))
+
+
+def _omm_plan(pc: UObject) -> dict | None:
+    """What every On My Mark grenade of this frame shares."""
+    mod = pc.GetCurrentGrenadeMod()
+    if mod is None:
+        return None
+    pdef = mod.GetProjectileDefinition()
+    if pdef is None:
+        return None
+    values = []
+    for src, dst in OMM_VALUES:
+        try:
+            values.append((dst, getattr(mod, src)))
+        except Exception:  # noqa: BLE001
+            continue
+    parts, wanted = [], []
+    dd = mod.DefinitionData
+    for attr in OMM_PARTS:
+        try:
+            part = getattr(dd, attr)
+        except Exception:  # noqa: BLE001
+            continue
+        if part is None:
+            continue
+        parts.append(part)
+        try:
+            for st in part.SetProjectileSequenceState:
+                wanted.append((str(st.SequenceName), int(st.Action)))
+        except Exception:  # noqa: BLE001
+            pass
+        try:                                         # the delivery part names the projectile: its sequence carries the fuse
+            if part.CustomProjectileDefinition is not None and part.CustomProjectileDefinition.Name == pdef.Name:
+                wanted.append(("Delivery_" + part.Name.split("_", 1)[1], CHANGE_ENABLE))
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        level = int(pc.PlayerReplicationInfo.ExpLevel)
+    except Exception:  # noqa: BLE001
+        level = 1
+    try:
+        fuse = float(mod.FuseTime) or 1.2
+    except Exception:  # noqa: BLE001
+        fuse = 1.2
+    return {"mod": mod, "pdef": pdef, "values": values, "parts": parts, "wanted": wanted, "level": level, "fuse": fuse,
+            "provider": pdef.BehaviorProviderDefinition, "direct": omm_direct_on()}
+
+
+def _omm_throw(pc: UObject, plan: dict, clone: UObject, aim, lead) -> bool:
+    """One Digi-Jack's grenade at the mark."""
+    global _omm_spawning
+    notes = _omm_notes
+    cl = clone.Location
+    d = (aim[0] - cl.X, aim[1] - cl.Y, aim[2] - (cl.Z + 60.0))
+    dist = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+    f = _norm(d)
+    direct = plan["direct"]
+    if direct:
+        direction = f                                    # straight at it; the velocity is set below
+    else:
+        loft = max(0.15, min(0.55, dist / 2000.0))      # arc it like a thrown grenade
+        direction = _norm((f[0], f[1], f[2] + loft))
+    spawn = unrealsdk.make_struct("Vector", X=cl.X + direction[0] * 70.0, Y=cl.Y + direction[1] * 70.0, Z=cl.Z + 60.0 + direction[2] * 70.0)
+    mod, pdef = plan["mod"], plan["pdef"]
+    _omm_spawning = True
+    try:
+        proj = mod.SpawnProjectile(ProjectileDef=pdef, SpawnLocation=spawn, bSpawnWithNoCollisionFail=True)
+    finally:
+        _omm_spawning = False
+    if isinstance(proj, tuple):
+        proj = next((x for x in proj if hasattr(x, "Location")), None)
+    if proj is None:
+        notes.append(f"{clone.Name}: SpawnProjectile returned None")
+        return False
+    try:                                         # a bare spawn is an inert lob: give it its definition and the mod's parts
+        if getattr(proj, "Definition", None) is None:
+            proj.InitializeFromDefinition(InDefinition=pdef, InExpLevel=plan["level"], bSkipOnSpawn=True)
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"InitializeFromDefinition: {str(e)[:90]}")
+    for dst, val in plan["values"]:
+        for field in (dst + "BaseValue", dst):
+            try:
+                setattr(proj, field, val)
+            except Exception:  # noqa: BLE001
+                pass
+    try:
+        mod.OnGrenadeSpawned(SpawnedProjectile=proj)
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"OnGrenadeSpawned: {str(e)[:90]}")
+    # the mod's definition and parts hang their graphs (fuse, MIRV children, ...) on the projectile's behavior
+    # consumer; the item-level OnGrenadeSpawned above did not (no Behavior_Explode ever ran on our grenades, 2026-09-15)
+    try:
+        handle = proj.GetBehaviorConsumerHandle()
+        for part in plan["parts"]:
+            try:
+                part.OnGrenadeSpawned(SpawnedProjectile=proj, ConsumerHandle=handle)
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"{part.Name}!{str(e)[:50]}")
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"parts: {str(e)[:90]}")
+    try:
+        proj.Instigator = clone
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"instigator: {str(e)[:60]}")
+    direct_vel = None
+    if direct:
+        try:
+            direct_vel, g, t = _omm_direct_velocity(pc, proj, spawn, aim, lead)
+            direction = _norm(direct_vel)
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"direct aim: {str(e)[:80]}")
+    try:
+        proj.Init(Direction=unrealsdk.make_struct("Vector", X=direction[0], Y=direction[1], Z=direction[2]))
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"Init: {str(e)[:80]}")
+    try:                                         # the projectile graph's sequences the mod's parts ask for (fuse, payload)
+        handle = proj.GetBehaviorConsumerHandle()
+        for seq_name, action in plan["wanted"]:
+            try:
+                _kernel().ChangeBehaviorSequenceActivationStatus(ConsumerHandle=handle, ProviderDefinition=plan["provider"],
+                                                                SequenceName=seq_name, ActivationStatusChanage=action)
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"{seq_name}!{str(e)[:50]}")
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"sequences: {str(e)[:90]}")
+    try:                                         # now that every provider is registered: the spawn event (fuse, payload, MIRV ...)
+        proj.DoOnSpawn()
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"DoOnSpawn: {str(e)[:80]}")
+    if direct_vel is not None:
+        try:                                     # after the spawn events, which add the definition's upward bonus
+            before = proj.Velocity
+            proj.Velocity = unrealsdk.make_struct("Vector", X=direct_vel[0], Y=direct_vel[1], Z=direct_vel[2])
+            _log_once("omm:direct", f"On My Mark direct throw: gravity {g:.0f} uu/s2, flight {t:.2f} s, "
+                      f"speed {math.sqrt(sum(c * c for c in direct_vel)):.0f} (the grenade's own throw was "
+                      f"{math.sqrt(before.X ** 2 + before.Y ** 2 + before.Z ** 2):.0f}, up {before.Z:.0f})", always=True)
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"direct velocity: {str(e)[:80]}")
+    _track_projectile(proj, f"On My Mark ({clone.Name})", fuse=plan["fuse"] + 0.4)   # fallback only: a no-op once the graph has exploded it
+    return True
+
+
+def _omm_throw_path(pc: UObject, plan: dict, path: str) -> int:
+    from . import digijack
+    clone = digijack._resolve_pawn(path)
+    if clone is None:
+        return 0
+    try:
+        if clone.GetHealth() <= 0:
+            return 0
+        return 1 if _omm_throw(pc, plan, clone, _omm_shot["aim"], _omm_shot.get("lead")) else 0
+    except Exception:  # noqa: BLE001
+        _omm_notes.append(f"{path}: " + traceback.format_exc().splitlines()[-1][:120])
+        return 0
+
+
+def omm_queue_tick(pc: UObject) -> None:
+    """The rest of an On My Mark volley, OMM_THROWS_PER_FRAME grenades a frame."""
+    global _omm_logged
+    if not _omm_queue:
+        return
+    from . import digijack
+    if not digijack._active or pc is None or pc.Pawn is None:
+        _omm_queue.clear()
+        return
+    plan = _omm_plan(pc)
+    if plan is None:
+        _omm_queue.clear()
+        return
+    batch = _omm_queue[:OMM_THROWS_PER_FRAME]
+    del _omm_queue[:OMM_THROWS_PER_FRAME]
+    for path in batch:
+        _omm_shot["thrown"] = _omm_shot.get("thrown", 0) + _omm_throw_path(pc, plan, path)
+    if not _omm_queue and _omm_logged < 6:
+        _omm_logged += 1
+        diag.info(f"{TAG} On My Mark: the volley is out, {_omm_shot.get('thrown', 0)} grenade(s) in all; {_omm_notes}")
+
+
 def _on_my_mark(pc: UObject, force: bool = False) -> str:
     global _omm_used, _omm_logged
     from . import digijack
     if not force and (_omm_used or not digijack._active):
         return "not available"
-    mod = pc.GetCurrentGrenadeMod()
-    if mod is None:
-        return "no grenade mod equipped"
-    pdef = mod.GetProjectileDefinition()
-    if pdef is None:
-        return "grenade mod has no projectile definition"
+    plan = _omm_plan(pc)
+    if plan is None:
+        return "no grenade mod equipped, or it has no projectile"
     target = _crosshair_target(pc)
     if not force and not _omm_enemy(pc, target):
         return "no enemy under the crosshair"          # (user, 2026-09-28: it threw at the air, and at clones)
@@ -7932,168 +8774,42 @@ def _on_my_mark(pc: UObject, force: bool = False) -> str:
         rot = pc.Rotation
         pitch, yaw = rot.Pitch * math.pi / 32768.0, rot.Yaw * math.pi / 32768.0
         aim = (cam.X + math.cos(pitch) * math.cos(yaw) * 1200.0, cam.Y + math.cos(pitch) * math.sin(yaw) * 1200.0, cam.Z + math.sin(pitch) * 1200.0)
-    thrown, notes = 0, []
-    direct = omm_direct_on()
-    for entry in list(digijack._clones):
-        clone = digijack._resolve_pawn(entry["path"])
-        if clone is None:
-            continue
+    lead = None
+    if target is not None:
         try:
-            if clone.GetHealth() <= 0:
-                continue
-            cl = clone.Location
-            d = (aim[0] - cl.X, aim[1] - cl.Y, aim[2] - (cl.Z + 60.0))
-            dist = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
-            f = _norm(d)
-            if direct:
-                direction = f                                    # straight at it; the velocity is set below
-            else:
-                loft = max(0.15, min(0.55, dist / 2000.0))      # arc it like a thrown grenade
-                direction = _norm((f[0], f[1], f[2] + loft))
-            spawn = unrealsdk.make_struct("Vector", X=cl.X + direction[0] * 70.0, Y=cl.Y + direction[1] * 70.0, Z=cl.Z + 60.0 + direction[2] * 70.0)
-            global _omm_spawning
-            _omm_spawning = True
-            try:
-                proj = mod.SpawnProjectile(ProjectileDef=pdef, SpawnLocation=spawn, bSpawnWithNoCollisionFail=True)
-            finally:
-                _omm_spawning = False
-            if isinstance(proj, tuple):
-                proj = next((x for x in proj if hasattr(x, "Location")), None)
-            if proj is None:
-                notes.append(f"{clone.Name}: SpawnProjectile returned None")
-                continue
-            try:                                     # a bare spawn is an inert lob: give it its definition and the mod's parts
-                if getattr(proj, "Definition", None) is None:
-                    level = int(pc.PlayerReplicationInfo.ExpLevel)
-                    proj.InitializeFromDefinition(InDefinition=pdef, InExpLevel=level, bSkipOnSpawn=True)
-                    notes.append("InitializeFromDefinition(skip spawn event)")
-            except Exception as e:
-                notes.append(f"InitializeFromDefinition: {str(e)[:90]}")
-            copied = []
-            for src, dst in (("GrenadeDamage", "Damage"), ("BlastRadius", "DamageRadius"), ("FuseTime", "FuseTime"),
-                             ("StatusEffectDamage", "StatusEffectDamage"), ("NumberOfChildProjectiles", "NumberOfChildProjectiles")):
-                try:
-                    val = getattr(mod, src)
-                except Exception:
-                    continue
-                for field in (dst + "BaseValue", dst):
-                    try:
-                        setattr(proj, field, val)
-                        copied.append(f"{field}={val:.4g}" if isinstance(val, float) else f"{field}={val}")
-                    except Exception as e:
-                        copied.append(f"{field}!{str(e)[:40]}")
-            notes.append("mod values " + ", ".join(copied))
-            try:
-                mod.OnGrenadeSpawned(SpawnedProjectile=proj)
-                notes.append("OnGrenadeSpawned")
-            except Exception as e:
-                notes.append(f"OnGrenadeSpawned: {str(e)[:90]}")
-            # the mod's definition and parts hang their graphs (fuse, MIRV children, ...) on the
-            # projectile's behavior consumer; the item-level OnGrenadeSpawned above did not
-            # (no Behavior_Explode ever ran on our grenades, 2026-09-15)
-            try:
-                handle = proj.GetBehaviorConsumerHandle()
-                dd = mod.DefinitionData
-                providers = []
-                for attr in ("ItemDefinition", "AlphaItemPartDefinition", "BetaItemPartDefinition", "GammaItemPartDefinition", "DeltaItemPartDefinition",
-                             "EpsilonItemPartDefinition", "ZetaItemPartDefinition", "EtaItemPartDefinition", "ThetaItemPartDefinition", "MaterialItemPartDefinition"):
-                    try:
-                        part = getattr(dd, attr)
-                    except Exception:
-                        continue
-                    if part is None:
-                        continue
-                    try:
-                        part.OnGrenadeSpawned(SpawnedProjectile=proj, ConsumerHandle=handle)
-                        providers.append(part.Name)
-                    except Exception as e:
-                        providers.append(f"{part.Name}!{str(e)[:50]}")
-                notes.append("parts " + ", ".join(providers))
-            except Exception as e:
-                notes.append(f"parts: {str(e)[:90]}")
-            try:
-                proj.Instigator = clone
-            except Exception as e:
-                notes.append(f"instigator: {str(e)[:60]}")
-            direct_vel = None
-            if direct:
-                try:
-                    direct_vel, g, t = _omm_direct_velocity(pc, proj, spawn, aim, target)
-                    direction = _norm(direct_vel)
-                except Exception as e:
-                    notes.append(f"direct aim: {str(e)[:80]}")
-            try:
-                proj.Init(Direction=unrealsdk.make_struct("Vector", X=direction[0], Y=direction[1], Z=direction[2]))
-            except Exception as e:
-                notes.append(f"Init: {str(e)[:80]}")
-            try:                                     # the projectile graph's sequences the mod's parts ask for (fuse, payload)
-                handle = proj.GetBehaviorConsumerHandle()
-                provider = pdef.BehaviorProviderDefinition
-                wanted = []
-                dd = mod.DefinitionData
-                for attr in ("ItemDefinition", "AlphaItemPartDefinition", "BetaItemPartDefinition", "GammaItemPartDefinition", "DeltaItemPartDefinition",
-                             "EpsilonItemPartDefinition", "ZetaItemPartDefinition", "EtaItemPartDefinition", "ThetaItemPartDefinition", "MaterialItemPartDefinition"):
-                    try:
-                        part = getattr(dd, attr)
-                        for st in (part.SetProjectileSequenceState if part is not None else []):
-                            wanted.append((str(st.SequenceName), int(st.Action)))
-                    except Exception:
-                        continue
-                    try:                             # the delivery part names the projectile: its sequence carries the fuse
-                        if part is not None and part.CustomProjectileDefinition is not None and part.CustomProjectileDefinition.Name == pdef.Name:
-                            wanted.append(("Delivery_" + part.Name.split("_", 1)[1], CHANGE_ENABLE))
-                    except Exception:
-                        pass
-                seq_notes = []
-                for seq_name, action in wanted:
-                    try:
-                        _kernel().ChangeBehaviorSequenceActivationStatus(ConsumerHandle=handle, ProviderDefinition=provider, SequenceName=seq_name, ActivationStatusChanage=action)
-                        seq_notes.append(f"{seq_name}:{'on' if action == CHANGE_ENABLE else 'off'}")
-                    except Exception as e:
-                        seq_notes.append(f"{seq_name}!{str(e)[:50]}")
-                notes.append("sequences " + ", ".join(seq_notes))
-            except Exception as e:
-                notes.append(f"sequences: {str(e)[:90]}")
-            try:                                     # now that every provider is registered: the spawn event (fuse, payload, MIRV ...)
-                proj.DoOnSpawn()
-                notes.append("DoOnSpawn")
-            except Exception as e:
-                notes.append(f"DoOnSpawn: {str(e)[:80]}")
-            if direct_vel is not None:
-                try:                                 # after the spawn events, which add the definition's upward bonus
-                    before = proj.Velocity
-                    proj.Velocity = unrealsdk.make_struct("Vector", X=direct_vel[0], Y=direct_vel[1], Z=direct_vel[2])
-                    _log_once("omm:direct", f"On My Mark direct throw: gravity {g:.0f} uu/s2, flight {t:.2f} s, "
-                              f"speed {math.sqrt(sum(c * c for c in direct_vel)):.0f} (the grenade's own throw was "
-                              f"{math.sqrt(before.X ** 2 + before.Y ** 2 + before.Z ** 2):.0f}, up {before.Z:.0f})", always=True)
-                except Exception as e:
-                    notes.append(f"direct velocity: {str(e)[:80]}")
-            try:
-                fuse = float(mod.FuseTime) or 1.2
-            except Exception:
-                fuse = 1.2
-            _track_projectile(proj, f"On My Mark ({clone.Name})", fuse=fuse + 0.4)   # fallback only: a no-op once the graph has exploded it
-            thrown += 1
-            if _omm_logged < 2:
-                try:
-                    keys = [n for n in dir(proj) if any(k in n for k in ("Definition", "Speed", "Velocity", "Owner", "Instigator", "Grenade"))]
-                    notes.append(f"proj {proj.Class.Name} {proj.Name} vel {_v(proj.Velocity)} fields {keys[:14]}")
-                except Exception:
-                    pass
-        except Exception:
-            notes.append(f"{entry.get('path')}: " + traceback.format_exc().splitlines()[-1][:120])
-    if thrown:
+            v = target.Velocity
+            lead = (float(v.X), float(v.Y))
+        except Exception:  # noqa: BLE001
+            lead = None
+    _omm_notes.clear()
+    _omm_shot.clear()
+    _omm_shot.update(aim=aim, lead=lead, thrown=0)
+    paths = [e["path"] for e in list(digijack._clones) if e.get("death_start") is None and e.get("derez_until") is None]
+    thrown = 0
+    for path in paths[:OMM_THROWS_PER_FRAME]:
+        thrown += _omm_throw_path(pc, plan, path)
+    _omm_shot["thrown"] = thrown
+    _omm_queue[:] = paths[OMM_THROWS_PER_FRAME:]
+    if thrown or _omm_queue:
         _omm_used = True
         _play_ak(pc.Pawn, ON_MY_MARK_AK["lock"])
-        _omm_show_marker(pc, target, aim)
+        if _is_local_pc(pc):
+            _omm_show_marker(pc, target, aim)
+        else:
+            # a joined Jack: the marker here (the beam would run from the host's camera); his copy gets the point
+            # and draws marker, beam and sounds from his own view (co-op test 2026-10-06: none of it reached him)
+            _omm_show_marker(pc, target, aim, beam=False)
+            from . import coopnet
+            coopnet.tell_mark(pc, aim)
         try:
             sk = active_skill("OnMyMark_Feedback", pc)
             if sk is not None:
                 sk.Deactivate()
-        except Exception as e:
-            notes.append(f"feedback off: {str(e)[:60]}")
-    how = f"On My Mark: {thrown} grenade(s) ({pdef.Name}) at {'enemy ' + target.Name if target is not None else 'the crosshair'}; {notes}"
-    if _omm_logged < 6:
+        except Exception as e:  # noqa: BLE001
+            _omm_notes.append(f"feedback off: {str(e)[:60]}")
+    how = (f"On My Mark: {thrown} grenade(s) now and {len(_omm_queue)} over the next frames ({plan['pdef'].Name}) at "
+           f"{'enemy ' + target.Name if target is not None else 'the crosshair'}; {_omm_notes}")
+    if _omm_logged < 6 and not _omm_queue:
         _omm_logged += 1
         diag.info(f"{TAG} {how}")
     return how
@@ -8106,65 +8822,111 @@ def _on_my_mark(pc: UObject, force: bool = False) -> str:
 # host's view of the other players' pawns: OzOnFriendlyEnterInjuredState (Teamwork, Commitment;
 # params SkillInstigator, DamagedFriendly) when an ally goes into Fight For Your Life, and
 # OzOnFriendlyDamaged (Accountability) for every hit an ally takes, as for a clone.
-_ally_injured: dict[str, bool] = {}
+# Per Jack (co-op, 2026-10-06): on the host every Jack player's allies are watched, each with his own down flags and
+# Commitment loop; a joined Jack's skills run on the host, and the single local-only state left his Teamwork and
+# Commitment dead. Runs for any host (a Gaige host with a joined Jack too), not only when this machine plays Jack.
+_ally_state: dict[str, dict] = {}       # controller path -> {"injured": {pawn name: bool}, Commitment loop fields}
 _ally_next = 0.0
 _ally_logged = 0
 
 
 def _ally_pawns(pc: UObject) -> list:
+    """The other players' pawns on pc's team, from the level's live pawn list (a find_all of player pawns ran ten
+    times a second here, and a global scan can hand back pawns already torn down)."""
     out = []
     try:
-        me = pc.Pawn
-        team = pc.PlayerReplicationInfo.Team if pc.PlayerReplicationInfo is not None else None
-        for pri in pc.WorldInfo.GRI.PRIArray:
-            if pri is None or pc.PlayerReplicationInfo is None or pri.Name == pc.PlayerReplicationInfo.Name:
-                continue
-            if team is not None and pri.Team is not None and pri.Team.Name != team.Name:
-                continue
-            pawn = None
-            for p in unrealsdk.find_all("WillowPlayerPawn"):
-                try:
-                    if not p.Name.startswith("Default__") and p.PlayerReplicationInfo is not None and p.PlayerReplicationInfo.Name == pri.Name and p != me:
-                        pawn = p
-                        break
-                except Exception:  # noqa: BLE001
+        mine = pc.PlayerReplicationInfo
+        team = mine.Team if mine is not None else None
+        for p in _live_pawns(pc):
+            try:
+                if "PlayerPawn" not in p.Class.Name or bool(p.bDeleteMe):
                     continue
-            if pawn is not None:
-                out.append(pawn)
+                pri = p.PlayerReplicationInfo
+                if pri is None or mine is None or pri.Name == mine.Name:
+                    continue
+                if team is not None and pri.Team is not None and pri.Team.Name != team.Name:
+                    continue
+                out.append(p)
+            except Exception:  # noqa: BLE001
+                continue
     except Exception:  # noqa: BLE001
         pass
     return out
 
 
-def _ally_tick(pc: UObject) -> None:
-    """10 Hz: an ally entering Fight For Your Life raises the friendly-injured event on Teamwork and
-    Commitment (only while another player is in the game)."""
-    global _ally_next, _ally_logged
+def _ally_rec(pc: UObject) -> dict:
+    key = pc._path_name()
+    rec = _ally_state.get(key)
+    if rec is None:
+        rec = _ally_state[key] = {"injured": {}, "down": False, "next_stack": 0.0, "next_decay": 0.0, "stacks": 0}
+    return rec
+
+
+def ally_tick_all(local_pc: UObject) -> None:
+    """10 Hz, from every player tick of this machine's player: each Jack's allies (only while another player is in
+    the game). On a client only its own Jack, as before."""
+    global _ally_next
     now = time.monotonic()
     if now < _ally_next:
         return
     _ally_next = now + 0.1
     try:
-        if int(pc.WorldInfo.NetMode) == 0:            # NM_Standalone
+        if int(local_pc.WorldInfo.NetMode) == 0:            # NM_Standalone
             return
     except Exception:  # noqa: BLE001
         return
+    jacks = _jack_controllers()
+    keep = set()
+    for pc in jacks:
+        try:
+            keep.add(pc._path_name())
+            _ally_tick_for(pc, now)
+        except Exception:  # noqa: BLE001
+            continue
+    for k in list(_ally_state):
+        if k not in keep:
+            del _ally_state[k]                               # a player who left, or stopped being Jack
+
+
+def _ally_tick_for(pc: UObject, now: float) -> None:
+    """An ally of this Jack entering Fight For Your Life raises the friendly-injured event on his Teamwork and
+    Commitment."""
+    global _ally_logged
+    rec = _ally_rec(pc)
     current: dict[str, bool] = {}
     for pawn in _ally_pawns(pc):
         try:
-            injured = bool(pawn.bIsInjured) and not pawn.IsDead()
+            # the injured flag alone: a player in Fight For Your Life sits at 0 health, so "and health > 0" never
+            # saw anyone go down (co-op test 2026-10-06); a dead player respawns as a new pawn
+            injured = bool(pawn.bIsInjured) and not bool(pawn.bDeleteMe)
         except Exception:  # noqa: BLE001
             continue
-        was = _ally_injured.get(pawn.Name, False)
+        if injured != rec["injured"].get(pawn.Name, False):
+            try:
+                hp = pawn.GetHealth()
+            except Exception:  # noqa: BLE001
+                hp = "?"
+            _ally_log(f"{pawn.Name} injured {injured} (health {hp}) as seen for {pc.Name}")
+        was = rec["injured"].get(pawn.Name, False)
         current[pawn.Name] = injured
         if injured and not was:
-            fired = fire("Teamwork", "OzOnFriendlyEnterInjuredState", other=pawn, params=event_params(pc, pawn))
-            if _ally_logged < 10:
+            fired = fire("Teamwork", "OzOnFriendlyEnterInjuredState", pc=pc, other=pawn, params=event_params(pc, pawn))
+            if _ally_logged < 20:
                 _ally_logged += 1
-                diag.info(f"{TAG} ally {pawn.Name} entered Fight For Your Life: OzOnFriendlyEnterInjuredState -> Teamwork {fired}")
-    _ally_injured.clear()
-    _ally_injured.update(current)                 # a pawn that died or respawned drops out with its flag
-    _commitment_tick(pc, now)
+                _ally_log(f"ally {pawn.Name} entered Fight For Your Life (for {pc.Name}: Teamwork grade "
+                          f"{grade('Teamwork', pc)}, live {active_skill('Teamwork', pc) is not None}, Commitment grade "
+                          f"{grade('Commitment', pc)}): OzOnFriendlyEnterInjuredState -> Teamwork {fired}")
+    rec["injured"] = current                         # a pawn that died or respawned drops out with its flag
+    _commitment_tick(pc, rec, now)
+
+
+def _ally_log(line: str) -> None:
+    """Co-op Teamwork / Commitment diagnosis (2026-10-06): always on, to the co-op log."""
+    try:
+        from . import remotejack
+        remotejack.coop_log(f"{TAG} co-op ally: " + line)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # Commitment while an ally is down. The graph's own route (OzOnFriendlyEnterInjuredState ->
@@ -8179,49 +8941,48 @@ def _ally_tick(pc: UObject) -> None:
 COMMITMENT_STACK_PERIOD = 1.0
 COMMITMENT_DECAY_PERIOD = 0.1
 COMMITMENT_STACK_CAP = 999
-_commitment_down = False
-_commitment_next_stack = 0.0
-_commitment_next_decay = 0.0
-_commitment_ally_stacks = 0                       # stacks this loop put on (the clone route's have their own 6 s timers)
 
 
-def _commitment_tick(pc: UObject, now: float) -> None:
-    global _commitment_down, _commitment_next_stack, _commitment_next_decay, _commitment_ally_stacks
-    downed = sum(1 for v in _ally_injured.values() if v)
+def _commitment_tick(pc: UObject, rec: dict, now: float) -> None:
+    """rec: this Jack's loop (rec["stacks"] = the stacks this loop put on; the clone route's have their own 6 s timers)."""
+    downed = sum(1 for v in rec["injured"].values() if v)
     down = downed > 0
-    if down and not _commitment_down:
-        _commitment_next_stack = now                   # the first stack at once, like CE_StartAddingStacks
+    if down and not rec["down"]:
+        rec["next_stack"] = now                          # the first stack at once, like CE_StartAddingStacks
     if down:
-        if now >= _commitment_next_stack and grade("Commitment", pc) > 0:
-            _commitment_next_stack = now + COMMITMENT_STACK_PERIOD
+        if now >= rec["next_stack"] and grade("Commitment", pc) > 0:
+            rec["next_stack"] = now + COMMITMENT_STACK_PERIOD
             for _ in range(downed):
-                if _commitment_ally_stacks >= COMMITMENT_STACK_CAP:
+                if rec["stacks"] >= COMMITMENT_STACK_CAP:
                     break
                 if fire("Commitment", "CE_AddCommitmentStackFromClone", pc=pc):
-                    _commitment_ally_stacks += 1
-    elif _commitment_ally_stacks > 0:
-        if _commitment_down:
-            _commitment_next_decay = now + COMMITMENT_DECAY_PERIOD
-        elif now >= _commitment_next_decay:
-            _commitment_next_decay = now + COMMITMENT_DECAY_PERIOD
-            _commitment_ally_stacks -= 1
+                    rec["stacks"] += 1
+            if rec["stacks"] <= 3:
+                _ally_log(f"Commitment stack for {pc.Name}: {rec['stacks']} on ({downed} down)")
+    elif rec["stacks"] > 0:
+        if rec["down"]:
+            rec["next_decay"] = now + COMMITMENT_DECAY_PERIOD
+        elif now >= rec["next_decay"]:
+            rec["next_decay"] = now + COMMITMENT_DECAY_PERIOD
+            rec["stacks"] -= 1
             fire("Commitment", "CE_RemoveCommitmentStack", pc=pc)
-    _commitment_down = down
+    rec["down"] = down
 
 
 def reset_commitment_loop() -> None:
-    """Map change / respec: the graph's OnActivated zeroes the stacks, so the loop's count goes too."""
-    global _commitment_down, _commitment_ally_stacks
-    _commitment_down = False
-    _commitment_ally_stacks = 0
-    _ally_injured.clear()
+    """Map change / respec: the graph's OnActivated zeroes the stacks, so every loop's count goes too."""
+    _ally_state.clear()
 
 
 def on_ally_damaged(pawn: UObject, damage: float, instigator: UObject | None) -> None:
     """Accountability: an ally taking damage is a friendly taking damage (TPS's raiser covered players)."""
     if damage <= 0.0:
         return
-    pc = _pc()
+    for pc in _jack_controllers():
+        _ally_damaged_for(pc, pawn, damage, instigator)
+
+
+def _ally_damaged_for(pc: UObject, pawn: UObject, damage: float, instigator: UObject | None) -> None:
     if pc is None or pawn == pc.Pawn or grade("Accountability", pc) <= 0:
         return
     enemy = None
@@ -8235,7 +8996,7 @@ def on_ally_damaged(pawn: UObject, damage: float, instigator: UObject | None) ->
         health, max_health = float(pawn.GetHealth()), float(pawn.GetMaxHealth())
     except Exception:  # noqa: BLE001
         health, max_health = 0.0, 0.0
-    fire("Accountability", "OzOnFriendlyDamaged", other=pawn,
+    fire("Accountability", "OzOnFriendlyDamaged", pc=pc, other=pawn,
          params=event_params(pc, None, pawn, enemy, float(damage), health, max_health))
 
 
@@ -8246,10 +9007,7 @@ def _on_player_pawn_damaged(obj: UObject, args: WrappedStruct, ret, func: BoundF
     try:
         if int(obj.Role) != 3:                            # only the authority sees real damage
             return
-        pc = _pc()
-        if pc is None or obj == pc.Pawn or not _ours(pc):
-            return
-        on_ally_damaged(obj, float(args.Damage), args.InstigatedBy)
+        on_ally_damaged(obj, float(args.Damage), args.InstigatedBy)   # each Jack but the one hit (any Jack, co-op)
     except Exception:  # noqa: BLE001
         _log_once("ally:damage", "ally damage bridge failed: " + traceback.format_exc().splitlines()[-1])
 
@@ -8384,7 +9142,11 @@ _disillusion_logged = 0
 def _play_ak(pawn: UObject, path: str) -> bool:
     try:
         ev = unrealsdk.find_object("AkEvent", path)
-        pawn.PlayAkEvent(InSoundCue=ev, bNotReplicated=False, bStopWhenOwnerDestroyed=True)
+        try:
+            client = int(pawn.WorldInfo.NetMode) == 3          # a client: replicated would not play here
+        except Exception:  # noqa: BLE001
+            client = False
+        pawn.PlayAkEvent(InSoundCue=ev, bNotReplicated=client, bStopWhenOwnerDestroyed=True)
         return True
     except Exception:
         _log_once("ak:" + path, f"PlayAkEvent({path.split('.')[-1]}) failed: " + traceback.format_exc().splitlines()[-1])
@@ -8736,6 +9498,9 @@ def _on_dialog_chatter(obj: UObject, args: WrappedStruct, ret, func: BoundFuncti
         name = str(tag.Name) if tag is not None else ""
     except Exception:  # noqa: BLE001
         return None
+    from . import digijack
+    if digijack.exertion_dropped(name):
+        return Block                     # the oxygen-kit lines setting, off
     return Block if _chatter_holds(name) else None
 
 
@@ -8858,7 +9623,22 @@ def forget_action_skill_keys() -> None:
 # TPS: while Expendable Assets runs, a TAP of the action-skill key is On My Mark and a HOLD retracts
 # the Digi-Jacks early (Skill_EndActionSkillEarly). Press starts a timer; release before the threshold
 # is the tap; the tick fires the retract once the threshold passes (release after that does nothing).
-HOLD_TO_END_SECONDS = 0.75
+# The threshold is the engine's own button hold time, WillowPlayerInput.ButtonHoldEventTime (0.35 s in both games'
+# DefaultInput.ini; TPS's native input marks a button BUTTON_STATE_Held after it). It was 0.75 s here, so the recall
+# and its cooldown refund came 0.4 s after TPS's (a player, 2026-10-03).
+HOLD_TO_END_SECONDS = 0.35          # fallback when the controller's PlayerInput cannot be read
+_hold_seconds_cache = None
+
+
+def _hold_to_end_seconds(pc: UObject) -> float:
+    global _hold_seconds_cache
+    if _hold_seconds_cache is None:
+        try:
+            v = float(pc.PlayerInput.ButtonHoldEventTime)
+            _hold_seconds_cache = v if 0.1 <= v <= 2.0 else HOLD_TO_END_SECONDS
+        except Exception:  # noqa: BLE001
+            return HOLD_TO_END_SECONDS
+    return _hold_seconds_cache
 _skill_key_down_since = 0.0
 _skill_key_hold_done = False
 
@@ -8867,16 +9647,74 @@ def _skill_key_hold_tick(pc: UObject) -> None:
     global _skill_key_down_since, _skill_key_hold_done
     if not _skill_key_down_since or _skill_key_hold_done:
         return
-    if time.monotonic() - _skill_key_down_since < HOLD_TO_END_SECONDS:
+    if time.monotonic() - _skill_key_down_since < _hold_to_end_seconds(pc):
         return
     _skill_key_hold_done = True
     from . import digijack
-    if digijack._active and pc.Pawn is not None and not pc.Pawn.bIsInjured:
+    if _casting_remotely(pc) and pc.Pawn is not None and not pc.Pawn.bIsInjured:
+        from . import coopnet
+        if coopnet.send_input("hold"):
+            diag.info(f"{TAG} co-op: recall sent to the host")
+        return
+    if _casting_here(pc) and pc.Pawn is not None and not pc.Pawn.bIsInjured:
         if digijack.end_action_skill_early("action-skill key held"):
             n = _fired.get("endearly", 0) + 1
             _fired["endearly"] = n
             if n <= 3:
-                diag.info(f"{TAG} hold-to-retract: skill key held {HOLD_TO_END_SECONDS}s -> Digi-Jacks retracted")
+                diag.info(f"{TAG} hold-to-retract: skill key held {_hold_to_end_seconds(pc):.2f}s -> Digi-Jacks retracted")
+
+
+def relay_input(pc, kind: str) -> None:
+    """On the host: a joined Jack's action-skill key while his cast runs (coopnet.doppel_coop_input). Acted on only
+    for the player whose cast it is: the sender must be the caster digijack recorded."""
+    from . import digijack
+    try:
+        if pc is None or not _ours(pc):
+            return
+        if "|" in kind:                                     # "tap|x,y,z,pitch,yaw": his camera, for the mark
+            kind, view = kind.split("|", 1)
+            try:
+                x, y, z, p, w = view.split(",")
+                _remote_view[pc._path_name()] = ((float(x), float(y), float(z)), (int(p), int(w)), time.monotonic())
+            except Exception:  # noqa: BLE001
+                pass
+        with digijack.using_key(pc._path_name()):          # the sender's own cast record (co-op phase 2)
+            if not digijack._active:
+                _log_once("relay:who", f"{TAG} co-op: {kind} from {pc.Name} ignored: his cast is not running")
+                return
+            pawn = pc.Pawn
+            if pawn is None or pawn.bIsInjured:
+                return
+            if kind == "tap":
+                if not _omm_used and grade("OnMyMark", pc) > 0:
+                    unrealsdk.logging.info(f"{TAG} co-op: On My Mark for {pc.Name}: {_on_my_mark(pc)}")
+            elif kind == "hold":
+                if digijack.end_action_skill_early("action-skill key held (co-op)"):
+                    unrealsdk.logging.info(f"{TAG} co-op: {pc.Name} recalled his Digi-Jacks")
+    except Exception:  # noqa: BLE001
+        _log_once("relay:fail", f"{TAG} co-op relay of {kind} failed: " + traceback.format_exc().splitlines()[-1])
+
+
+def _casting_here(pc) -> bool:
+    """A cast this machine's player owns is running here (the host's own, or a solo game's). On a co-op host the
+    running cast may be a joined Jack's: the host's own tap and hold must not touch it (holding F on the host recalled
+    the joined Jack's Digi-Jacks, 2026-10-06)."""
+    from . import digijack
+    if not digijack._active:
+        return False
+    try:
+        return not digijack._pc_path or pc is None or pc._path_name() == digijack._pc_path
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _casting_remotely(pc) -> bool:
+    """This copy is a client whose cast the host says is running (the cast and clones are the host's)."""
+    try:
+        from . import coopnet
+        return coopnet.remote_cast_active() and coopnet.is_client(pc)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 # Other mods' uses of the action-skill tap while the skill runs (Extra Skill Trees' Lateral Transfer: tap while
@@ -8910,20 +9748,29 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
         if event == IE_RELEASED:
             was_down, was_done = _skill_key_down_since, _skill_key_hold_done
             _skill_key_down_since, _skill_key_hold_done = 0.0, False
-            if was_down and not was_done and digijack._active and not pc.Pawn.bIsInjured:
+            if was_down and not was_done and not digijack._active and _casting_remotely(pc) and not pc.Pawn.bIsInjured:
+                from . import coopnet
+                coopnet.send_input("tap|" + _view_string(pc))   # the host checks On My Mark's points, its one use, the mark
+                return
+            if was_down and not was_done and _casting_here(pc) and not pc.Pawn.bIsInjured:
+                t = time.perf_counter()
                 for handler in list(ACTION_TAP_HANDLERS):
                     try:
-                        if handler(pc):
-                            return
+                        took = handler(pc)
                     except Exception:  # noqa: BLE001
+                        took = False
                         _log_once("taphandler", "action-skill tap handler failed: " + traceback.format_exc().splitlines()[-1])
+                    t = diag.section("skills.key tap handler " + getattr(handler, "__module__", "?").split(".")[0], t)
+                    if took:
+                        return
                 if not _omm_used and grade("OnMyMark", pc) > 0:      # the tap: On My Mark
                     _on_my_mark(pc)
+                    diag.section("skills.key On My Mark (first grenades)", t)
             return
         if not pc.Pawn.bIsInjured:
             if merger_key_during_move(pc):
                 return
-            if digijack._active:
+            if _casting_here(pc) or _casting_remotely(pc):
                 _skill_key_down_since, _skill_key_hold_done = time.monotonic(), False
             return
         if grade("Potential", pc) <= 0:
@@ -8938,7 +9785,7 @@ def _on_input_key(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -
 
 ALL_HOOKS = (_on_inspire_talk, _on_early_nova_skill_event, _on_menu_closed, _on_challenge_complete, _on_currency_changed, _on_picked_up, _on_cash_stat, _on_equipped, _on_weapon_changed, _on_can_afford_grenade, _on_integrity_conditional, _on_display_damage, _on_input_key, _on_customization_cache, _on_explode, _on_skill_killed_enemy, _on_cause_damage, _on_ci_spawn, _on_ci_destroy, _on_delegation_spawn, _on_merger_beam, _on_generic_revive, _on_second_wind, _on_throw_grenade, _on_grenade_mod_spawn, _on_ls_spawn_node, _on_badass_blast_pre, _on_badass_blast, _on_dialog_event, _on_player_pawn_damaged, _on_remote_inspire, _on_stop_talking, _on_dialog_chatter, _on_graph_chatter, _on_clone_amp_pre, _on_clone_amp_damage, _on_clone_amp_projectile, _on_ci_projectile, _on_ci_compare_object, _on_ci_compare_float, _on_winning_kill, _on_attempt_status, _on_remote_event,
              _on_mip_reset_node, _on_skill_deactivate, _on_skill_activate, _on_yhms_projectile, _on_refill_weapon,
-             _on_merger_move_start, _on_merger_destroy_beams)
+             _on_merger_move_start, _on_merger_destroy_beams, _on_ci_activate)
 # probes only: registered while diagnostic logging is on (diag.set_enabled)
 diag.DIAG_HOOKS += [_on_start_throw_grenade_skill, _on_grenade_throw_complete, _on_dialog_trigger, _on_dialog_talk, _on_dialog_chance, _on_dialog_talk_act]
 

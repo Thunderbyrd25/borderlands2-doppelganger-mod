@@ -99,6 +99,15 @@ once it is back.
   from other mods may touch them.
 - A first launch on a slow drive can take a minute before the "restart" message.
 
+## FAQ
+
+**Does it work with Quick Startup?**
+Yes, with Quick Startup's **Safe Mode** on (its default). It can load you straight into your Jack
+save. With Safe Mode off, some setups freeze on the legal screen at launch. That happens with or
+without Doppelganger installed, so keep Safe Mode on. Offline Helpers makes Safe Mode start almost
+as fast. If you're already stuck: close the game, open
+`sdk_mods\settings\quick_startup.json` and set `"Safe Mode"` to `true`.
+
 ## Bug reports
 
 Turn on "Diagnostic logging" in the MODS menu entry for Doppelganger, reproduce the problem, then

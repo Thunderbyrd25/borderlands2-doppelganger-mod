@@ -1033,7 +1033,7 @@ def join_item_libraries() -> str:
         return f"libraries: {len(items)} items already in SKU 0"
     subs = {"ItemTypes": classmods._sublibrary(ITEMS_PACKAGE, "PackageAssetSublibrary_Customs", "ItemDefinition", items),
             "Balance": classmods._sublibrary(ITEMS_PACKAGE, "PackageAssetSublibrary_CustomsBalance", "InventoryBalanceDefinition", balances)}
-    how = classmods.join_sublibraries(subs)
+    how = classmods.join_sublibraries(subs, {"ItemTypes": 0, "Balance": 0})
     _libraries_joined = True
     return f"libraries: {len(items)} items + {len(balances)} balances -> {how}"
 

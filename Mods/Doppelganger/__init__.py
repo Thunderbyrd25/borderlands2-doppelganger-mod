@@ -32,9 +32,21 @@ except ImportError:
 from . import diag
 from . import progression  # noqa: F401  TPS or BL2 skill progression rules (three settings)
 from . import hudslot  # noqa: F401  Sponsored By's large HUD slot (doppelhud, step 1: tray injection test)
+try:
+    from . import storylines  # noqa: F401  his Pre-Sequel story lines as replies to BL2's dialogue (doppelstory); dev-only
+except ImportError:
+    storylines = None         # a release: the story lines are not shipped yet (build_release.DEV_ONLY)
+try:
+    from . import joindiag  # noqa: F401  co-op join diagnostics, always on (two copies on one PC); dev-only
+except ImportError:
+    joindiag = None
+try:
+    from . import freshprobe  # noqa: F401  no-restart first launch, gate test (doppelfresh); dev-only
+except ImportError:
+    freshprobe = None
 
 __author__ = "Isaac"
-__version__ = "0.9.10"
+__version__ = "0.9.12"
 
 HOOKS = (
     digijack._on_started,
@@ -60,6 +72,8 @@ HOOKS = (
     *classmods.ALL_HOOKS,
     *progression.ALL_HOOKS,
     *customs.ALL_HOOKS,
+    *(storylines.ALL_HOOKS if storylines is not None else ()),
+    *(joindiag.ALL_HOOKS if joindiag is not None else ()),
 )
 diag.instrument(HOOKS)      # wraps each callback with a timer before the mod enables them
 
@@ -87,6 +101,18 @@ _mod = build_mod(
     options=[digijack.make_appearance_option(), *progression.make_options(), *skills.make_options(),
              customs.make_option(), assets.make_inspire_option(), diag.make_option()],
 )
+
+# The saved settings are in now: from here on an option callback is the player's own change (progression refunds).
+progression.settings_ready()
+# co-op: a joined Jack's On My Mark tap and recall hold reach the host, where his cast and Digi-Jacks are (coopnet.py)
+try:
+    from . import coopnet as _coopnet
+    if _coopnet.available() and _coopnet.NETWORK_FUNCTIONS:
+        from networking import add_network_functions
+        add_network_functions(_mod, list(_coopnet.NETWORK_FUNCTIONS), scan_module=False, scan_methods=False)
+except Exception as _e:  # noqa: BLE001
+    import unrealsdk as _unrealsdk
+    _unrealsdk.logging.warning(f"[Doppelganger] co-op messages unavailable: {_e!r}")
 
 # The Digi-Jack head lists: the saved choice only, until Jack's save load says what is unlocked.
 try:

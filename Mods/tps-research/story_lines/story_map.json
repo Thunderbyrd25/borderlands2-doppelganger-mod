@@ -1,0 +1,3520 @@
+{
+ "spots": [
+  {
+   "id": "M1",
+   "area": "M",
+   "where": "Ep 1 intro: Marcus 'a container of tentacles and disappointment' (bus cinematic; Jack may not be spawned yet)",
+   "cue": "vo_ep1_pt1_01a_live_marcus",
+   "cue_event": "Ak_Play_vo_ep1_pt1_01a_live_marcus",
+   "cue_text": "First, there was the Vault: an alien prison opened with a mystical key. To the warriors who opened it, the Vault was just a container of tentacles and disappointment. They vanished into the wastelands, certain that the Vault held no treasure at all.",
+   "jack": "Dlc_Quince_VO_EP3_PT01_0320_Doppelganger",
+   "jack_text": "... Tentacles?",
+   "jack_file": "Ake_Quince_VO_Episode_03",
+   "fit": "Maybe",
+   "note": "'... Tentacles?'"
+  },
+  {
+   "id": "M2",
+   "area": "M",
+   "where": "Ep 2 Blindsided: Angel's first contact",
+   "cue": "vo_ep2_pt1_01_echo_angel",
+   "cue_event": "Ak_Play_vo_ep2_pt1_01_echo_angel",
+   "cue_text": "I'll explain everything soon, but know this -- you're alive for a reason, and I am here to help you.",
+   "jack": "Dlc_Quince_VO_EP1_PT01_0520_Doppelganger",
+   "jack_text": "Huh? Who's Angel?",
+   "jack_file": "Ake_Quince_VO_Episode_01",
+   "fit": "Done",
+   "note": "Live: cue on any Ak_Play_VO_Ep2_Pt1_*_echo_Angel"
+  },
+  {
+   "id": "M3",
+   "area": "M",
+   "where": "Ep 2: Claptrap 'Onward, seeing-eye minion!'",
+   "cue": "vo_ep2_pt1_23_echox_claptrap",
+   "cue_event": "Ak_Play_vo_ep2_pt1_23_echox_claptrap",
+   "cue_text": "Onward, seeing-eye minion! Let me know if I'm gonna run into anything!",
+   "jack": "Dlc_Quince_VO_EP5_PT01_1757_Doppelganger",
+   "jack_text": "Oh my god, put a sock in it already!",
+   "jack_file": "Ake_Quince_VO_Episode_05",
+   "fit": "Good",
+   "note": "'put a sock in it already!'"
+  },
+  {
+   "id": "M4",
+   "area": "M",
+   "where": "Ep 2: Claptrap 'Just eat my minion! I'm nowhere near as chewy!'",
+   "cue": "vo_ep2_pt2_15_live_claptrap",
+   "cue_event": "Ak_Play_vo_ep2_pt2_15_live_claptrap",
+   "cue_text": "Just eat my minion! I'm nowhere near as chewy!",
+   "jack": "Dlc_Quince_VO_EP7_PT01_0330_Doppelganger",
+   "jack_text": "GOD, YOU'RE SUPER STUPID!",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Strong",
+   "note": "TPS: the Claptrap he loses it with"
+  },
+  {
+   "id": "M5",
+   "area": "M",
+   "where": "Ep 2: Claptrap insults you once his eye is back",
+   "cue": "vo_ep2_pt1_51n_echox_claptrap",
+   "cue_event": "Ak_Play_vo_ep2_pt1_51n_echox_claptrap",
+   "cue_text": "Minion! Now I've got my eyesight back -- and you're far uglier than I remembered! Time to join up with the Crimson Raiders in Sanctuary! This glacier's full of nothing but murderers or jerkbags, like that Hammerlock dude!",
+   "jack": "Dlc_Quince_VO_EP7_PT01_0600_Doppelganger",
+   "jack_text": "I'm so sick of you.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Good",
+   "note": "TPS: he loses patience with a Claptrap"
+  },
+  {
+   "id": "M6",
+   "area": "M",
+   "where": "Ep 2: Claptrap 'Minion, what have you DONE?! ...SCREW those guys!'",
+   "cue": "vo_ep2_pt3_20_live_claptrap",
+   "cue_event": "Ak_Play_vo_ep2_pt3_20_live_claptrap",
+   "cue_text": "Minion, what have you DONE?! These were human BEINGS, with lives, and families, and--\\n--Aaaahh, I'm totally kidding. SCREW those guys!",
+   "jack": "Dlc_Quince_VOSQ_CleanupCrew_0090_Doppelganger",
+   "jack_text": "You're nuts!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": ""
+  },
+  {
+   "id": "M7",
+   "area": "M",
+   "where": "Ep 2: Jack's first ECHO ('Hey, kiddo. Jack here.')",
+   "cue": "vo_ep2_pt3_21_echo_jack",
+   "cue_event": "Ak_Play_vo_ep2_pt3_21_echo_jack",
+   "cue_text": "Hey, kiddo. Jack here. President of Hyperion? Let me explain how things work here. Vault Hunter shows up. Vault Hunter looks for the new Vault. Vault Hunter gets killed. By me. Y'see, you seein' the problem here? You're still alive. So, if you could just do me a favor and off yourself, that'd be great. Thanks, pumpkin.",
+   "jack": "Dlc_Quince_VO_EP8_PT01_0400_Doppelganger",
+   "jack_text": "Uh... okay. Sir.",
+   "jack_file": "Ake_Quince_VO_Episode_08",
+   "fit": "Strong",
+   "note": "He answers his boss"
+  },
+  {
+   "id": "M8",
+   "area": "M",
+   "where": "Ep 2: Claptrap's locked gate",
+   "cue": "vo_ep2_pt3_25_echox_claptrap",
+   "cue_event": "Ak_Play_vo_ep2_pt3_25_echox_claptrap",
+   "cue_text": "Raggin' fraggin' locked gate -- ooh! Idea! Minion, get on that cannon!",
+   "jack": "Dlc_Quince_VO_EP7_PT01_0210_Doppelganger",
+   "jack_text": "Stop talking. I just need a door opened.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Strong",
+   "note": "TPS: the Claptrap that opens doors"
+  },
+  {
+   "id": "M9",
+   "area": "M",
+   "where": "Ep 2: 'Butt Stallion says hello.'",
+   "cue": "vo_ep2_pt4_11a_echo_jack",
+   "cue_event": "Ak_Play_vo_ep2_pt4_11a_echo_jack",
+   "cue_text": "Butt Stallion says hello.",
+   "jack": "Dlc_Quince_VO_EP6_PT01_0770_Doppelganger",
+   "jack_text": "Ohhhhh, cooool.",
+   "jack_file": "Ake_Quince_VO_Episode_06",
+   "fit": "Strong",
+   "note": ""
+  },
+  {
+   "id": "M10",
+   "area": "M",
+   "where": "Ep 3: Jack envies bandits' 'good looks'",
+   "cue": "vo_ep3_pt4_01_echo_jack",
+   "cue_event": "Ak_Play_vo_ep3_pt4_01_echo_jack",
+   "cue_text": "Sometimes I envy you bandits. You're so unburdened with things like... intelligence, culture, morality, honor, ambition, good looks -- I could go on, but I won't. But I could.",
+   "jack": "Dlc_Quince_VO_EP1_PT01_1090_Doppelganger",
+   "jack_text": "Getting uncomfortable now.",
+   "jack_file": "Ake_Quince_VO_Episode_01",
+   "fit": "Good",
+   "note": "TPS: Jack flirting with his own face"
+  },
+  {
+   "id": "M11",
+   "area": "M",
+   "where": "Ep 3: Jack 'Hey, y'like my speech? I was lying...'",
+   "cue": "vo_ep3_pt4_11_echo_jack",
+   "cue_event": "Ak_Play_vo_ep3_pt4_11_echo_jack",
+   "cue_text": "Hey, y'like my speech? I was lying about the last part, by the way. I'm gonna spend a loooong time torturing you bandit scum to death. And I'll enjoy it even more because -- ah, I shouldn't say anymore. I've got a little secret that I -- you know what? You don't need to hear it. It'll probably just confuse ya. Ciao.",
+   "jack": "Dlc_Quince_VOSQ_IceScreams_0040_Doppelganger",
+   "jack_text": "Great! Fun conversation.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "M12",
+   "area": "M",
+   "where": "Ep 4: Scooter 'is you Hyperion? ...robots and you eat metal'",
+   "cue": "vo_ep4_pt4_10_live_scooter",
+   "cue_event": "Ak_Play_vo_ep4_pt4_10_live_scooter",
+   "cue_text": "Ohhhhhhhhh crap, is you Hyperion? I heard all of you are robots and you eat metal out of the garbage and stuff. Knew you wired death machines would be coming for me once Roland went missing. Now, if you're here to kill me, you should probably know...",
+   "jack": "Dlc_Quince_VO_EP7_PT04_0120_Doppelganger",
+   "jack_text": "I dunno. I just work here.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Strong",
+   "note": "He is Hyperion"
+  },
+  {
+   "id": "M13",
+   "area": "M",
+   "where": "Ep 5: Moxxi greets you in her bar",
+   "cue": "vo_ep5_pt1_04_echox_moxxi",
+   "cue_event": "Ak_Play_vo_ep5_pt1_04_echox_moxxi",
+   "cue_text": "Well, hello. Don't just stand there looking gorgeous -- the drinks don't cost much, but information's a bit pricier.",
+   "jack": "Dlc_Quince_VO_EP3_PT01_0380_Doppelganger",
+   "jack_text": "Holy shi -- hi! I'm, uh -- Jack. Obviously. And I need your help. Are you SURE we're not still dating? -- Wow!",
+   "jack_file": "Ake_Quince_VO_Episode_03",
+   "fit": "Strong",
+   "note": "Said to Moxxi in TPS; Jack's ex in both games"
+  },
+  {
+   "id": "M14",
+   "area": "M",
+   "where": "Ep 6: Jack 'clean up this planet... kill bandits'",
+   "cue": "vo_ep6_pt4_07_echo_jack",
+   "cue_event": "Ak_Play_vo_ep6_pt4_07_echo_jack",
+   "cue_text": "Look at those murderous Bloodshots. Don't you think Pandora would be better without their scum? That's all I wanna do: clean up this planet. If that means I've gotta kill bandits like you, like the Bloodshots, like alllll those Crimson Raider idiots in Sanctuary? Hell... I'm happy to do it.",
+   "jack": "Dlc_Quince_VO_EP2_PT01_0553_Doppelganger",
+   "jack_text": "Really? Cause you've already, like, killed a WHOLE bunch of people.",
+   "jack_file": "Ake_Quince_VO_Episode_02",
+   "fit": "Strong",
+   "note": "'you've already, like, killed a WHOLE bunch of people'"
+  },
+  {
+   "id": "M15",
+   "area": "M",
+   "where": "Ep 6: Jack 'I'm smarter than you!'",
+   "cue": "vo_ep6_pt3_03_echo_jack",
+   "cue_event": "Ak_Play_vo_ep6_pt3_03_echo_jack",
+   "cue_text": "Be honest with yourself, kid. D'you really think you can stop me? I knew you were gonna go for Roland. I'm smarter than you! I mean, I don't mean to condescend, that's just a fact! I'm sorry, ''condescend'' -- it's a word that means ''talk down to''. You got that, kitten?",
+   "jack": "Dlc_Quince_VOSQ_NovaNoProblem_0020_Doppelganger",
+   "jack_text": "Uh-huh. Sure.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "M16",
+   "area": "M",
+   "where": "Ep 7: Tiny Tina 'Oh haiiii!'",
+   "cue": "vo_ep7_pt3_03a_echox_tinytina",
+   "cue_event": "Ak_Play_vo_ep7_pt3_03a_echox_tinytina",
+   "cue_text": "Oh haiiii!",
+   "jack": "Dlc_Quince_VO_EP5_PT01_0415_Doppelganger",
+   "jack_text": "Hey, what's up, kid?",
+   "jack_file": "Ake_Quince_VO_Episode_05",
+   "fit": "Strong",
+   "note": ""
+  },
+  {
+   "id": "M17",
+   "area": "M",
+   "where": "Ep 7: Wilhelm 'This is gonna hurt!'",
+   "cue": "vo_ep7_pt3_22_live_wilhelm",
+   "cue_event": "Ak_Play_vo_ep7_pt3_22_live_wilhelm",
+   "cue_text": "This is gonna hurt!",
+   "jack": "Dlc_Quince_VO_EP7_PT05_0001_Doppelganger",
+   "jack_text": "Oh, COME ON!",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "M18",
+   "area": "M",
+   "where": "Ep 8: Jack 'I shot ONE baby!'",
+   "cue": "vo_ep8_pt2_08_echo_jack",
+   "cue_event": "Ak_Play_vo_ep8_pt2_08_echo_jack",
+   "cue_text": "Oh, get over it. I shot ONE baby! And, in fairness, it WAS being a dick!",
+   "jack": "Dlc_Quince_VO_EP7_PT05_0020_Doppelganger",
+   "jack_text": "Ready whenever you are. (under breath) You psychopath.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Strong",
+   "note": "Under his breath: 'You psychopath.'"
+  },
+  {
+   "id": "M19",
+   "area": "M",
+   "where": "Ep 8: Jack 'A flying city?' (Sanctuary in the sky)",
+   "cue": "vo_ep8_pt3_07_echo_jack",
+   "cue_event": "Ak_Play_vo_ep8_pt3_07_echo_jack",
+   "cue_text": "That's the best you got? A flying city? What could you chumps POSSIBLY have that makes you think you've got a chance against me?",
+   "jack": "Dlc_Quince_VO_EP1_PT01_1091_Doppelganger",
+   "jack_text": "Uh, this might be a problem? Cause I got a thing with heights, and, uh -- oh god.",
+   "jack_file": "Ake_Quince_VO_Episode_01",
+   "fit": "Strong",
+   "note": "Afraid of heights"
+  },
+  {
+   "id": "M20",
+   "area": "M",
+   "where": "Ep 8: Jack 'Angel's working for me.'",
+   "cue": "vo_ep8_pt4_11b_echo_jack",
+   "cue_event": "Ak_Play_vo_ep8_pt4_11b_echo_jack",
+   "cue_text": "Angel's working for me.",
+   "jack": "Dlc_Quince_VO_EP3_PT01_0760_Doppelganger",
+   "jack_text": "Seriously? You're kidding me.",
+   "jack_file": "Ake_Quince_VO_Episode_03",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "M21",
+   "area": "M",
+   "where": "Ep 9: Jack 'I poisoned him before you guys fought' (Wilhelm)",
+   "cue": "vo_ep9_pt1_01c_echo_jack",
+   "cue_event": "Ak_Play_vo_ep9_pt1_01c_echo_jack",
+   "cue_text": "So, Wilhelm nearly killed your Vault Hunter friends a couple years ago, and you just blow him away like any other grunt? Yeah, that's cause I poisoned him before you guys fought. Worth it, though, to make you think I didn't want you to have that power core, but, uh... psst. Spoilers: I did.",
+   "jack": "Dlc_Quince_VOSQ_NishaEcho_0050_Doppelganger",
+   "jack_text": "Wow. That got dark.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Wow. That got dark.'"
+  },
+  {
+   "id": "M22",
+   "area": "M",
+   "where": "Ep 9: Jack 'you're kinda pissing me off here, kiddo'",
+   "cue": "vo_ep9_pt1_01d_echo_jack",
+   "cue_event": "Ak_Play_vo_ep9_pt1_01d_echo_jack",
+   "cue_text": "Eh, you're kinda pissing me off here, kiddo. You trusted Angel and fell for my trap just like your idiot friends did five years ago. But you -- you were supposed to help Angel and I destroy Sanctuary. But you didn't. Sanctuary's still safe. Which makes killing you... my top priority. Congratulations.",
+   "jack": "Dlc_Quince_VO_EP3_PT01_0020_Doppelganger",
+   "jack_text": "Oh, go f**k yourself.",
+   "jack_file": "Ake_Quince_VO_Episode_03",
+   "fit": "Strong",
+   "note": "Bleeped in the subtitle"
+  },
+  {
+   "id": "M23",
+   "area": "M",
+   "where": "Ep 9: Jack 'Send in the constructors!'",
+   "cue": "vo_ep9_pt2_44_echo_jack",
+   "cue_event": "Ak_Play_vo_ep9_pt2_44_echo_jack",
+   "cue_text": "Send in the constructors! I want those bastards dead NOW!",
+   "jack": "Dlc_Quince_VO_EP4_PT01_0872_Doppelganger",
+   "jack_text": "Man, this guy just doesn't give up!",
+   "jack_file": "Ake_Quince_VO_Episode_04",
+   "fit": "Good",
+   "note": "'this guy just doesn't give up!'"
+  },
+  {
+   "id": "M24",
+   "area": "M",
+   "where": "Ep 9: Jack 'you're really going to disappoint me'",
+   "cue": "vo_ep9_pt2_45_echo_jack",
+   "cue_event": "Ak_Play_vo_ep9_pt2_45_echo_jack",
+   "cue_text": "Now, if you can't even handle these loaders, you're really going to disappoint me.",
+   "jack": "Dlc_Quince_VO_EP9_PT01_0060_Doppelganger",
+   "jack_text": "That's what worries me.",
+   "jack_file": "Ake_Quince_VO_Episode_09",
+   "fit": "Good",
+   "note": "'That's what worries me.'"
+  },
+  {
+   "id": "M25",
+   "area": "M",
+   "where": "Ep 10 Wildlife Preserve: Mordecai on Jack's slag experiments",
+   "cue": "vo_ep10_pt4_09_echox_mordecai",
+   "cue_event": "Ak_Play_vo_ep10_pt4_09_echox_mordecai",
+   "cue_text": "Welcome to the Wildlife Exploitation Preserve. Jack says he built this place to promote science and discovery and whatever-the-hell, but it's BS. They're just using slag to experiment on every creature they can find. You gotta get Bloodwing outta there.",
+   "jack": "Dlc_Quince_VO_EP7_PT04_0124_Doppelganger",
+   "jack_text": "Still feeling, uh, pretty good. Physically, if not morally.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Good",
+   "note": "'Physically, if not morally.'"
+  },
+  {
+   "id": "M26",
+   "area": "M",
+   "where": "Ep 10: Roland 'I'm sorry about Bloodwing, soldier'",
+   "cue": "vo_ep10_pt3_17a_echo_roland",
+   "cue_event": "Ak_Play_vo_ep10_pt3_17a_echo_roland",
+   "cue_text": "I'm sorry about Bloodwing, soldier, but we've gotta keep moving. Get that software upgrade to Claptrap, and we'll be able to get through the security field leading to Control Core Angel.",
+   "jack": "Dlc_Quince_VO_EP7_PT03_0320_Doppelganger",
+   "jack_text": "Oh, no.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Good",
+   "note": "'Oh, no.'"
+  },
+  {
+   "id": "M27",
+   "area": "M",
+   "where": "Ep 11 Thousand Cuts: Brick 'did you see that guy's face melt?!'",
+   "cue": "vo_ep11_pt1_22_echox_brick",
+   "cue_event": "Ak_Play_vo_ep11_pt1_22_echox_brick",
+   "cue_text": "Hahahaha, did you see that guy's face melt?! AHAHAH!",
+   "jack": "Dlc_Quince_VO_EP6_PT01_0200_Doppelganger",
+   "jack_text": "Yep, we're carving a path using the tried and tested system called violence.",
+   "jack_file": "Ake_Quince_VO_Episode_06",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "M28",
+   "area": "M",
+   "where": "Ep 12: Angel 'one of the body doubles Jack uses'",
+   "cue": "vo_ep12_pt2_01_echo_angel",
+   "cue_event": "Ak_Play_vo_ep12_pt2_01_echo_angel",
+   "cue_text": "That's one of the body doubles Jack uses to confuse assassins, and impress his underlings.",
+   "jack": "Dlc_Quince_VO_EP2_PT01_0710_Doppelganger",
+   "jack_text": "He's got big dreams. And I've got student loans.",
+   "jack_file": "Ake_Quince_VO_Episode_02",
+   "fit": "Strong",
+   "note": "He is one"
+  },
+  {
+   "id": "M29",
+   "area": "M",
+   "where": "Ep 12: the other double 'nearly as good as intercourse'",
+   "cue": "vo_ep12_pt2_05_live_jacksdouble",
+   "cue_event": "Ak_Play_vo_ep12_pt2_05_live_jacksdouble",
+   "cue_text": "It is nearly as good as intercourse, which I am very good at.",
+   "jack": "Dlc_Quince_VO_EP6_PT01_0422_Doppelganger",
+   "jack_text": "Um, hey Jack? This guy for real?",
+   "jack_file": "Ake_Quince_VO_Episode_06",
+   "fit": "Strong",
+   "note": ""
+  },
+  {
+   "id": "M30",
+   "area": "M",
+   "where": "Ep 12: Angel 'you've got Jack's bio-data'",
+   "cue": "vo_ep12_pt2_07_echo_angel",
+   "cue_event": "Ak_Play_vo_ep12_pt2_07_echo_angel",
+   "cue_text": "Good -- you've got Jack's bio-data, but there's still the matter of the password. Grab the watch.",
+   "jack": "Dlc_Quince_VOSQ_JackDoubleEcho_0490_Doppelganger",
+   "jack_text": "STILL haven't gotten paid... uh, should probably talk to someone about that.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'STILL haven't gotten paid'"
+  },
+  {
+   "id": "M31",
+   "area": "M",
+   "where": "Ep 12: Opportunity kiosk 'pleasure palace... life-sized likeness'",
+   "cue": "vo_ep12_pt3_09_echox_jack",
+   "cue_event": "Ak_Play_vo_ep12_pt3_09_echox_jack",
+   "cue_text": "Did you know you're staring at the future site of the Opportunity pleasure palace? That's right -- for a thousand bucks, you'll be able to spend an hour with a life-sized likeness of me.",
+   "jack": "Dlc_Quince_VOSQ_FollowHeart_0190_Doppelganger",
+   "jack_text": "Wasn't that supposed to be a picture of me?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'Wasn't that supposed to be a picture of me?'"
+  },
+  {
+   "id": "M32",
+   "area": "M",
+   "where": "Ep 12: Opportunity kiosk 'littering is punishable by death'",
+   "cue": "vo_ep12_pt3_11_echox_jack",
+   "cue_event": "Ak_Play_vo_ep12_pt3_11_echox_jack",
+   "cue_text": "Did you know littering in Opportunity is punishable by death? If not, you also oughtta know complaining about Opportunity's laws is considered verbal littering.",
+   "jack": "Dlc_Quince_VO_EP8_PT01_0360_Doppelganger",
+   "jack_text": "Why did I sign up to impersonate this guy?",
+   "jack_file": "Ake_Quince_VO_Episode_08",
+   "fit": "Strong",
+   "note": ""
+  },
+  {
+   "id": "M33",
+   "area": "M",
+   "where": "Ep 12: Angel 'you will speak in Jack's voice' (voice modulator)",
+   "cue": "vo_ep12_pt3_20_echo_angel",
+   "cue_event": "Ak_Play_vo_ep12_pt3_20_echo_angel",
+   "cue_text": "Great! Now, unfortunately, you will speak in Jack's voice until you reach the security door. I will tell you the password to open it at the appropriate time.",
+   "jack": "Dlc_Quince_VO_EP1_PT01_0022_Doppelganger",
+   "jack_text": "My -- eughhh, guhh... my contract'll be up by then! I gotta talk like Jack for the next thirty years?!",
+   "jack_file": "Ake_Quince_VOCT_Contextuals",
+   "fit": "Strong",
+   "note": "He already has one; the BL2 VH-line slot (vo_ep12_pt3_25-32) has nothing for Gaige-based classes"
+  },
+  {
+   "id": "M34",
+   "area": "M",
+   "where": "Ep 12: Jack 'Do you see that shining city?'",
+   "cue": "vo_ep12_pt3_33_echo_jack",
+   "cue_event": "Ak_Play_vo_ep12_pt3_33_echo_jack",
+   "cue_text": "This is a message to the Crimson Raider ''resistance''. Do you see that shining city on the horizon? That's what you're ''resisting''. Beauty. Purity. Order. You think about that the next time you're sleeping in your own filth.",
+   "jack": "Dlc_Quince_VO_EP6_PT01_0680_Doppelganger",
+   "jack_text": "THIS is what we're building?",
+   "jack_file": "Ake_Quince_VO_Episode_06",
+   "fit": "Good",
+   "note": "'THIS is what we're building?'"
+  },
+  {
+   "id": "M35",
+   "area": "M",
+   "where": "Ep 13: Jack's Tannis torture story",
+   "cue": "vo_ep13_pt2_14_echo_jack",
+   "cue_event": "Ak_Play_vo_ep13_pt2_14_echo_jack",
+   "cue_text": "Hey, you know how I got my hands on that Vault Key? See, a few years back, Wilhelm and I paid a visit to your little friend Tannis. And we beat her for hours. We ripped it out of her broken fingers. But, we let her live. Because that's what heroes do. They show mercy.",
+   "jack": "Dlc_Quince_VO_EP7_PT04_0110_Doppelganger",
+   "jack_text": "What Jack did to the scientists -- man, that did NOT feel right.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Strong",
+   "note": "Tannis is a scientist"
+  },
+  {
+   "id": "M36",
+   "area": "M",
+   "where": "Ep 13: Jack 'You get the hell away from MY DAUGHTER!'",
+   "cue": "vo_ep13_pt3_06_live_jack",
+   "cue_event": "Ak_Play_vo_ep13_pt3_06_live_jack",
+   "cue_text": "You get the hell away from MY DAUGHTER!",
+   "jack": "Dlc_Quince_VO_EP9_PT01_0200_Doppelganger",
+   "jack_text": "Huh. That's... wow. Yeah. Huh.",
+   "jack_file": "Ake_Quince_VO_Episode_09",
+   "fit": "Strong",
+   "note": "'Huh. That's... wow.'"
+  },
+  {
+   "id": "M37",
+   "area": "M",
+   "where": "Ep 13: Jack 'He's not coming back. You killed my little girl.'",
+   "cue": "vo_ep13_pt4_05_live_jack",
+   "cue_event": "Ak_Play_vo_ep13_pt4_05_live_jack",
+   "cue_text": "He's not coming back. You killed my little girl.",
+   "jack": "Dlc_Quince_VO_EP7_PT03_0320_Doppelganger",
+   "jack_text": "Oh, no.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Strong",
+   "note": "'Oh, no.' (Roland and Angel); keep it quiet after"
+  },
+  {
+   "id": "M38",
+   "area": "M",
+   "where": "Ep 17: Jack 'You don't stand a chance against my Warrior!'",
+   "cue": "vo_ep17_pt6_49_echox_jack",
+   "cue_event": "Ak_Play_vo_ep17_pt6_49_echox_jack",
+   "cue_text": "You don't stand a chance against my Warrior!",
+   "jack": "Dlc_Quince_VO_EP6_PT01_1235_Doppelganger",
+   "jack_text": "AGH! Oh god -- okay, uh, fighting now! Fighting!",
+   "jack_file": "Ake_Quince_VO_Episode_06",
+   "fit": "Strong",
+   "note": "'fighting now! Fighting!'"
+  },
+  {
+   "id": "M39",
+   "area": "M",
+   "where": "Ep 17: the Warrior dies ('practically a GOD!')",
+   "cue": "vo_ep17_pt6_56_echox_jack",
+   "cue_event": "Ak_Play_vo_ep17_pt6_56_echox_jack",
+   "cue_text": "The Warrior was practically a GOD! How -- HOW in the hell have you killed my Warrior?",
+   "jack": "Dlc_Quince_VO_EP9_PT01_0380_Doppelganger",
+   "jack_text": "Woah.",
+   "jack_file": "Ake_Quince_VO_Episode_09",
+   "fit": "Good",
+   "note": "'Woah.'"
+  },
+  {
+   "id": "M40",
+   "area": "M",
+   "where": "Ep 17: Lilith 'Hey, hero.'",
+   "cue": "vo_ep17_pt6_68_echox_lilith",
+   "cue_event": "Ak_Play_vo_ep17_pt6_68_echox_lilith",
+   "cue_text": "Hey, hero. Lemme know when you wanna get back to Sanctuary.",
+   "jack": "Dlc_Quince_VOSQ_Lab19_0060_Doppelganger",
+   "jack_text": "Yeah! Go me.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'Yeah! Go me.'"
+  },
+  {
+   "id": "M41",
+   "area": "M",
+   "where": "Ep 17: Lilith 'Either you kill Jack, or I'll kill him for you.'",
+   "cue": "vo_ep17_pt7_01_live_lilith",
+   "cue_event": "Ak_Play_vo_ep17_pt7_01_live_lilith",
+   "cue_text": "This is the end, Vault Hunter. Either you kill Jack, or I'll kill him for you. What's it gonna be?",
+   "jack": "Dlc_Quince_VO_EP8_PT01_0670_Doppelganger",
+   "jack_text": "I'm not you, Jack.",
+   "jack_file": "Ake_Quince_VO_Episode_08",
+   "fit": "Strong",
+   "note": "'I'm not you, Jack.' The best line in the set"
+  },
+  {
+   "id": "M42",
+   "area": "M",
+   "where": "Ep 17: you shoot Jack (Lilith 'Heh. Nice shot.')",
+   "cue": "vo_ep17_pt7_07_live_lilith",
+   "cue_event": "Ak_Play_vo_ep17_pt7_07_live_lilith",
+   "cue_text": "Heh. Nice shot.",
+   "jack": "Dlc_Quince_VO_EP9_PT01_0110_Doppelganger",
+   "jack_text": "Something that'll let me go back in time and convince me not to wear your face.",
+   "jack_file": "Ake_Quince_VO_Episode_09",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "M43",
+   "area": "M",
+   "where": "Ep 17: Lilith shoots Jack ('This is for Roland, asshole.')",
+   "cue": "vo_ep17_pt7_05_live_lilith",
+   "cue_event": "Ak_Play_vo_ep17_pt7_05_live_lilith",
+   "cue_text": "This is for Roland, asshole.",
+   "jack": "Dlc_Quince_VO_EP6_PT01_1191_Doppelganger",
+   "jack_text": "Um. I guess it's for the best.",
+   "jack_file": "Ake_Quince_VO_Episode_06",
+   "fit": "Good",
+   "note": "'Um. I guess it's for the best.'"
+  },
+  {
+   "id": "S1",
+   "area": "S",
+   "where": "Medical Mystery / Zed's creature parts: 'I'm a ''doctor''.'",
+   "cue": "vosq_monstermp3_02_echox_zed",
+   "cue_event": "Ak_Play_vosq_monstermp3_02_echox_zed",
+   "cue_text": "Just trust me -- I'm a ''doctor''.",
+   "jack": "Dlc_Quince_VOSQ_RocketSurgery_0310_Doppelganger",
+   "jack_text": "So you're not... ACTUALLY a scientist, are you?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": ""
+  },
+  {
+   "id": "S2",
+   "area": "S",
+   "where": "Shoot This Guy in the Face",
+   "cue": "vosq_shootinface_01_live_shootyface",
+   "cue_event": "Ak_Play_vosq_shootinface_01_live_shootyface",
+   "cue_text": "SHOOT ME IN THE FACE! IN THE FAAAAAAAACE! DO IT! SHOOT ME IN THE FACE! FACEFACEFACEFACEFACE! NOW! BULLETS IN THE FACE! WANT 'EM! NEED 'EM! GIMMEGIMMEGIMME! AT THE SOUND OF THE BELL IT WILL BE: FACESHOOTING O' CLOCK! BONGGGGG! KNOCK, KNOCK! WHO'S THERE?! SHOOT ME IN THE FACE! END OF JOKE! I'M GONNA SING A SONG! SHOOT ME AT THE END OF IT! DA-DA-DA-DA, DA-DA! BONG! I NOTICE YOU HAVEN'T SHOT ME IN THE FACE! CURIOUS AS TO WHY! Maybe you're weighing the moral pros and cons but let me assure you that OH MY GOD SHOOT ME IN THE GODDAMNED FACE! WHAT ARE YOU WAITING FOR?!",
+   "jack": "Dlc_Quince_VOSQ_Zapped3_0044_Doppelganger",
+   "jack_text": "Do go on, loud guy.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Do go on, loud guy.'"
+  },
+  {
+   "id": "S3",
+   "area": "S",
+   "where": "Out of Body Experience: Loader 1340 '...Also, die.'",
+   "cue": "vosq_oobe_02_echox_loader1340",
+   "cue_event": "Ak_Play_vosq_oobe_02_echox_loader1340",
+   "cue_text": "This shell moves like a whale with an eating disorder. Destroy it and help me find another. Also, die.",
+   "jack": "Dlc_Quince_VOSQ_AnOfficer_0060_Doppelganger",
+   "jack_text": "Stupid insane computer, heh-heh-ehhh... This job is so weird!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Stupid insane computer'"
+  },
+  {
+   "id": "S4",
+   "area": "S",
+   "where": "A Real Boy: Mal wants to be human",
+   "cue": "vosq_boyclothes_01_live_mal",
+   "cue_event": "Ak_Play_vosq_boyclothes_01_live_mal",
+   "cue_text": "Hi! I don't want to kill you, which is kind of weird! I need your help! Oh -- I should have a name. Humans have names! I bet I'm malfunctioning like the dickens, so... how about Mal?",
+   "jack": "Dlc_Quince_VOSQ_FragtrapEcho_0270_Doppelganger",
+   "jack_text": "Thank the Almighty Robot Policeman I wasn't born a machine.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": ""
+  },
+  {
+   "id": "S5",
+   "area": "S",
+   "where": "A Real Boy: 'Once I've murdered you, I will truly be a human being!'",
+   "cue": "vosq_boyhuman_02_live_mal",
+   "cue_event": "Ak_Play_vosq_boyhuman_02_live_mal",
+   "cue_text": "Thank you for helping me! Once I've murdered you, I will truly be a human being!",
+   "jack": "Dlc_Quince_VOSQ_Eradicate_0100_Doppelganger",
+   "jack_text": "Woah, they're ATTACKING me!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "S6",
+   "area": "S",
+   "where": "Cold Shoulder: Scooter's 'distantly related' girlfriend",
+   "cue": "vosq_coldshoulder_01_echox_scooter",
+   "cue_event": "Ak_Play_vosq_coldshoulder_01_echox_scooter",
+   "cue_text": "Hey, you met my girl Laney? She perfect, man: blonde, great body, distantly related to me, great body -- but them Fridge rats brainwashed her. You gotta snap her outta that cannibalism crap! I don't wanna get bit! Bring Laney her favorite flowers and food, and I'm sure she'll come around and stop bitin'.",
+   "jack": "Dlc_Quince_VOSQ_FollowHeart_0200_Doppelganger",
+   "jack_text": "That's a little more information than I needed.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": ""
+  },
+  {
+   "id": "S7",
+   "area": "S",
+   "where": "Swallowed Whole: Scooter's 'brother-uncle'",
+   "cue": "vosq_swallowed_02_echo_scooter",
+   "cue_event": "Ak_Play_vosq_swallowed_02_echo_scooter",
+   "cue_text": "Heheh. Shorty got ate! He's still alive, though -- them stalkers got digestion tracks work slower than my brother-uncle's brain.",
+   "jack": "Dlc_Quince_VOSQ_FollowHeart_0220_Doppelganger",
+   "jack_text": "Brugghh, it's the worst...",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "S8",
+   "area": "S",
+   "where": "Hungry Like the Skag: the wounded skag pup",
+   "cue": "vosq_hungryscagp1_01_echo_scooter",
+   "cue_event": "Ak_Play_vosq_hungryscagp1_01_echo_scooter",
+   "cue_text": "Aw, that little feller looks wounded. His mom musta abandoned him or somesuch. I'd usually recommend bustin' a cap in his cooch-mouth, but he seems nice enough -- you could get him some medicine so he stops makin' that sad-ass noise, though.",
+   "jack": "Dlc_Quince_VOSQ_FollowHeart_0160_Doppelganger",
+   "jack_text": "Awww, he looks so friendly!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": ""
+  },
+  {
+   "id": "S9",
+   "area": "S",
+   "where": "Poetic License: a bandit hung from his tombstone",
+   "cue": "vosq_poeticlicense_04_echo_scooter",
+   "cue_event": "Ak_Play_vosq_poeticlicense_04_echo_scooter",
+   "cue_text": "Whoo, boy! That bandit hung hisself from his own tombstone! It's dark, it's depressin', I don't understand what I'm talkin' about. It's PERFECT! Puttin' that in the poem!",
+   "jack": "Dlc_Quince_VOSQ_NishaEcho_0050_Doppelganger",
+   "jack_text": "Wow. That got dark.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Wow. That got dark.'"
+  },
+  {
+   "id": "S10",
+   "area": "S",
+   "where": "Poetic License: Scooter's poem played to Daisy",
+   "cue": "vosq_poeticlicense_09_echo_scooter",
+   "cue_event": "Ak_Play_vosq_poeticlicense_09_echo_scooter",
+   "cue_text": "Herein is Scooter's poem for you Daisy. Here we go. Daisy, I like you a whole lot / more than that bandit liked spoonin' that ro-bot. / You are a diamond in the rough / or a flower surrounded by shrapnel and stuff. / I will hang myself from my own tombstone / if within you, I cannot put my bone.",
+   "jack": "Dlc_Quince_VOSQ_TalesFromElpis_0030_Doppelganger",
+   "jack_text": "It was... nice!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'It was... nice!'"
+  },
+  {
+   "id": "S11",
+   "area": "S",
+   "where": "Poetic License: Scooter 'So, what'd she think?'",
+   "cue": "vosq_poeticlicense_11_echo_scooter",
+   "cue_event": "Ak_Play_vosq_poeticlicense_11_echo_scooter",
+   "cue_text": "So, what'd she think?",
+   "jack": "Dlc_Quince_VOSQ_DontShootThe_0050_Doppelganger",
+   "jack_text": "Ahhh... I'm sorry, but... uhh, she's dead.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'I'm sorry, but... uhh, she's dead.'"
+  },
+  {
+   "id": "S12",
+   "area": "S",
+   "where": "The Name Game: 'I shall call them primal beasts!'",
+   "cue": "vosq_namegame_02_echo_hammerlock",
+   "cue_event": "Ak_Play_vosq_namegame_02_echo_hammerlock",
+   "cue_text": "Hrm... it seems bullymongs use those mounds to dispose of their refuse. That suggests a primate-level intelligence... that's it! I shall call them ''primal beasts''! I'll run it by my publishers -- in the meantime, blow up some primal beasts with grenades, would you? See how the new name works for you.",
+   "jack": "Dlc_Quince_VOSQ_IceScreams_0080_Doppelganger",
+   "jack_text": "That sounds like a reaaaaally crappy band name.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'a reaaaaally crappy band name'"
+  },
+  {
+   "id": "S13",
+   "area": "S",
+   "where": "The Name Game: 'Bonerfart.'",
+   "cue": "vosq_namegame_05_echo_hammerlock",
+   "cue_event": "Ak_Play_vosq_namegame_05_echo_hammerlock",
+   "cue_text": "Bloody balls! ''Ferovore'' is trademarked! RRGH! Sod it! I'm so sick of coming up with names for -- you know what? ''Bonerfart''. All of the -- that's right, we're calling them ''bonerfarts'' now! Just kill a few of them, or something. I don't care anymore.",
+   "jack": "Dlc_Quince_VO_EP2_PT01_0551_Doppelganger",
+   "jack_text": "Hee-hee!",
+   "jack_file": "Ake_Quince_VO_Episode_02",
+   "fit": "Good",
+   "note": "'Hee-hee!'"
+  },
+  {
+   "id": "S14",
+   "area": "S",
+   "where": "Bad Hair Day: Hammerlock's hat",
+   "cue": "vosq_badhairday_01_echox_hammerlock",
+   "cue_event": "Ak_Play_vosq_badhairday_01_echox_hammerlock",
+   "cue_text": "Do you see my hat? It is the hat of a gentleman. And yet, it's missing something -- some je ne sais quois. I think some bullymong fur might do the trick, if you could bring me some. To harvest bullymong fur, you'll need to rip it from their hides with your bare hands. Just weaken a bullymong with gunfire, then finish him off with fisticuffs!",
+   "jack": "Dlc_Quince_VOSQ_TheDon_0100_Doppelganger",
+   "jack_text": "I don't really understand anything you just said? Mate?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "S15",
+   "area": "S",
+   "where": "Hammerlock 'Take my hand.' (Old Slappy)",
+   "cue": "vosq_oldslappy_01a_echox_hammerlock",
+   "cue_event": "Ak_Play_vosq_oldslappy_01a_echox_hammerlock",
+   "cue_text": "Take my hand.",
+   "jack": "Dlc_Quince_VO_EP7_PT02_0340_Doppelganger",
+   "jack_text": "Do you know HOW hands work?",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Strong",
+   "note": "'Do you know HOW hands work?'"
+  },
+  {
+   "id": "S16",
+   "area": "S",
+   "where": "Symbiosis: a midget riding a bullymong",
+   "cue": "vosq_symbiosis_02_echo_hammerlock",
+   "cue_event": "Ak_Play_vosq_symbiosis_02_echo_hammerlock",
+   "cue_text": "Ah, what an unlikely symbiotic relationship -- two deadly creatures cooperating to survive this harsh environment! Also, the midget looks like a little human backpack, and that's funny.",
+   "jack": "Dlc_Quince_VOSQ_RoughLove_0300_Doppelganger",
+   "jack_text": "Sure, whatever. Diff'rent strokes and all that.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Diff'rent strokes'"
+  },
+  {
+   "id": "S17",
+   "area": "S",
+   "where": "The Bane: Marcus 'it's cursed'",
+   "cue": "vosq_thebane_03_echox_marcus",
+   "cue_event": "Ak_Play_vosq_thebane_03_echox_marcus",
+   "cue_text": "I knew I hadn't heard the last of that gun. I bought it off a guy a few months ago. Great gun, but... it's cursed. I sold it to a bandit named Horace.",
+   "jack": "Dlc_Quince_VOSQ_LastRequests_0010_Doppelganger",
+   "jack_text": "Ehhh, sure, what's the worst that could happen?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'what's the worst that could happen?'"
+  },
+  {
+   "id": "S18",
+   "area": "S",
+   "where": "Rock, Paper, Genocide: 'try out the fire weapon first'",
+   "cue": "vosq_rockpapergeno_02_live_marcus",
+   "cue_event": "Ak_Play_vosq_rockpapergeno_02_live_marcus",
+   "cue_text": "I'll see you in the firing range. Let's try out the fire weapon first, eh?",
+   "jack": "Dlc_Quince_VO_EP2_PT01_0330_Doppelganger",
+   "jack_text": "That gonna burn me or anything?",
+   "jack_file": "Ake_Quince_VO_Episode_02",
+   "fit": "Strong",
+   "note": "'That gonna burn me or anything?'"
+  },
+  {
+   "id": "S19",
+   "area": "S",
+   "where": "Customer Service: Marcus's mailed-out offers",
+   "cue": "vosq_customerservice_01_echox_marcus",
+   "cue_event": "Ak_Play_vosq_customerservice_01_echox_marcus",
+   "cue_text": "So, last night I got a little tipsy and I was thinking about all the unsatisfied customers I've had, so I mailed out some... refunds. I don't know what I was thinking! You have to get those checks back from the mailboxes before the auto-post sends them off. You gotta hurry, they'll be sent any minute!",
+   "jack": "Dlc_Quince_VOSQ_FollowHeart_0060_Doppelganger",
+   "jack_text": "Got a package for you, uh -- you wanna sign it?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Got a package for you'"
+  },
+  {
+   "id": "S20",
+   "area": "S",
+   "where": "Neither Rain nor Sleet nor Skags: 'Too slow!'",
+   "cue": "vosq_neitherrain_02_echo_lancescapelli",
+   "cue_event": "Ak_Play_vosq_neitherrain_02_echo_lancescapelli",
+   "cue_text": "Too slow! Go back and get more packages. Dino coulda made those deliveries faster than you, and he got stabbed in the spine!",
+   "jack": "Dlc_Quince_VOSQ_ChalRace_0010_Doppelganger",
+   "jack_text": "Jack be quick! -- Hehehehe, yeah, I said it.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'Jack be quick!'"
+  },
+  {
+   "id": "S21",
+   "area": "S",
+   "where": "No Hard Feelings: Will the Bandit 'TRAP!'",
+   "cue": "vosq_nohardfeel_02_echo_willthebandit",
+   "cue_event": "Ak_Play_vosq_nohardfeel_02_echo_willthebandit",
+   "cue_text": "TRAP! HA-HA, I LIED! NOBODY KILLS ME AND GETS AWAY WITH IT! NOBODY!",
+   "jack": "Dlc_Quince_VOSQ_ChalLoose_0010_Doppelganger",
+   "jack_text": "Ohhh, that was dumb, that was dumb...",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'that was dumb, that was dumb'"
+  },
+  {
+   "id": "S22",
+   "area": "S",
+   "where": "Claptrap's Birthday Bash: 'pizza and sparkling wigglers'",
+   "cue": "vosq_claptrapbirthday_06_echox_claptrap",
+   "cue_event": "Ak_Play_vosq_claptrapbirthday_06_echox_claptrap",
+   "cue_text": "I've set up some pizza and some sparkling wigglers -- just hit that boom box and we'll get this party started!",
+   "jack": "Dlc_Quince_VOSQ_ToTheMoon_0071_Doppelganger",
+   "jack_text": "Oh hey, a pizza party!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Oh hey, a pizza party!'"
+  },
+  {
+   "id": "S23",
+   "area": "S",
+   "where": "Claptrap's Birthday Bash: 'you enjoying the party?'",
+   "cue": "vosq_claptrapbirthday_12_echox_claptrap",
+   "cue_event": "Ak_Play_vosq_claptrapbirthday_12_echox_claptrap",
+   "cue_text": "Heh -- you enjoying the party?",
+   "jack": "Dlc_Quince_VOSQ_ChalRobot_0010_Doppelganger",
+   "jack_text": "Am I -- is this dancing? Is this counting as dancing? At all?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'is this dancing?'"
+  },
+  {
+   "id": "S24",
+   "area": "S",
+   "where": "Claptrap's Birthday Bash: 'pizza's kinda cold. Sorry 'bout that.'",
+   "cue": "vosq_claptrapbirthday_14_echox_claptrap",
+   "cue_event": "Ak_Play_vosq_claptrapbirthday_14_echox_claptrap",
+   "cue_text": "Heh-heh -- pizza's kinda cold. Sorry 'bout that.",
+   "jack": "Dlc_Quince_VO_EP7_PT02_0030_Doppelganger",
+   "jack_text": "Stop saying you're sorry, kid. It's fine. Really.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Good",
+   "note": "'Stop saying you're sorry, kid.'"
+  },
+  {
+   "id": "S25",
+   "area": "S",
+   "where": "Claptrap's Secret Stash: the stash 'fell apart'",
+   "cue": "vosq_claptrapstash_03_echox_claptrap",
+   "cue_event": "Ak_Play_vosq_claptrapstash_03_echox_claptrap",
+   "cue_text": "Oh. Crap! It, uh, looks like the hiding space for my super-secret stash just fell apart, leaving it completely exposed. So... congratulations! You successfully subverted my meticulously-planned challenges! Why don't ya go check out the stash?",
+   "jack": "Dlc_Quince_VO_EP7_PT02_0550_Doppelganger",
+   "jack_text": "No loot? Aw, that -- this place sucks.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Good",
+   "note": "'No loot? ...this place sucks.'"
+  },
+  {
+   "id": "S26",
+   "area": "S",
+   "where": "Splinter Group: Tannis's pizza lure",
+   "cue": "vosq_splintergroup_01a_echox_patriciatannis",
+   "cue_event": "Ak_Play_vosq_splintergroup_01a_echox_patriciatannis",
+   "cue_text": "Good. The escapees, for whatever reason, find pizza irresistible. You will lure them out with this pizza, then murder them.",
+   "jack": "Dlc_Quince_VOSQ_ToTheMoon_0071_Doppelganger",
+   "jack_text": "Oh hey, a pizza party!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Oh hey, a pizza party!'"
+  },
+  {
+   "id": "S27",
+   "area": "S",
+   "where": "Doctor's Orders: Jack 'let's say we start that test?'",
+   "cue": "vosq_docorders_02_echo_jack",
+   "cue_event": "Ak_Play_vosq_docorders_02_echo_jack",
+   "cue_text": "Okie-dokie, Sammy, let's say we start that test?",
+   "jack": "Dlc_Quince_VOSQ_Lab19_0040_Doppelganger",
+   "jack_text": "Great. This -- this sounds, just... great.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "S28",
+   "area": "S",
+   "where": "The Pretty Good Train Robbery: Tina 'high explosives'",
+   "cue": "vosq_prettytrainrob_01_echo_tinytina",
+   "cue_event": "Ak_Play_vosq_prettytrainrob_01_echo_tinytina",
+   "cue_text": "Lilith told me there's a train full'a money comes around here. Sounds like a job for high explosives, am I right? Am I right? Yeah? Whatever. I got some boomers in the back. Get 'em.",
+   "jack": "Dlc_Quince_VOSQ_WipingTheSlate_0145_Doppelganger",
+   "jack_text": "Yeah, okay -- am I insured for explosive damage?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'am I insured for explosive damage?'"
+  },
+  {
+   "id": "S29",
+   "area": "S",
+   "where": "Breaking the Bank: Brick 'blow stuff up... get paid'",
+   "cue": "vosq_breakingthebank_01_echox_brick",
+   "cue_event": "Ak_Play_vosq_breakingthebank_01_echox_brick",
+   "cue_text": "There are three things I wanna do. One, fight the Sheriff. Two, blow stuff up. And three, get paid. So, blowin' apart the Sheriff's bank is basically the dream job. Head to the bank and case the joint.",
+   "jack": "Dlc_Quince_VOSQ_YouAskHowHigh_0090_Doppelganger",
+   "jack_text": "There better be a big fat pot of gold at the end of this blood rainbow.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'blood rainbow'"
+  },
+  {
+   "id": "S30",
+   "area": "S",
+   "where": "Enkindling: 'Time to sacrifice HEATHENS'",
+   "cue": "vosq_enkinding_01_live_incineratorclayton",
+   "cue_event": "Ak_Play_vosq_enkinding_01_live_incineratorclayton",
+   "cue_text": "It is time for the Enkindling, young torch. Time to sacrifice HEATHENS to our blazing mother!",
+   "jack": "Dlc_Quince_VOSQ_RoughLove_0160_Doppelganger",
+   "jack_text": "Uh, just a thought: have you considered, y'know, NOT murdering these people? Hardly the... best start to a relationship -- I mean, I'm just... I'm no therapist, but...",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'NOT murdering these people?'"
+  },
+  {
+   "id": "S31",
+   "area": "S",
+   "where": "Lighting the Match: 'demanded another sacrifice!'",
+   "cue": "vosq_lightningmatch_01_live_incineratorclayton",
+   "cue_event": "Ak_Play_vosq_lightningmatch_01_live_incineratorclayton",
+   "cue_text": "The Enkindling is almost upon us, torch. But the Firehawk spoke to me in a dream, and demanded another sacrifice!",
+   "jack": "Dlc_Quince_VOSQ_CleanupCrew_0090_Doppelganger",
+   "jack_text": "You're nuts!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'You're nuts!'"
+  },
+  {
+   "id": "S32",
+   "area": "S",
+   "where": "Hell Hath No Fury: Moxxi dumped Jack",
+   "cue": "vosq_hellhath_01_echox_moxxi",
+   "cue_event": "Ak_Play_vosq_hellhath_01_echox_moxxi",
+   "cue_text": "Jack destroyed my Underdome after I dumped him, and now he wants to build his own arena just to rub it in my face. We're not gonna let that happen, sugar. Get out to Opportunity and kill the construction foreman who's running the project.",
+   "jack": "Dlc_Quince_VO_EP7_PT05_1476_Doppelganger",
+   "jack_text": "Welp, blew my chances with her. Great. Way to go, moron.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Good",
+   "note": "'Welp, blew my chances with her.'"
+  },
+  {
+   "id": "S33",
+   "area": "S",
+   "where": "Home Movies: Moxxi's camera",
+   "cue": "vosq_homemovies_02_live_moxxi",
+   "cue_event": "Ak_Play_vosq_homemovies_02_live_moxxi",
+   "cue_text": "You want my camera, huh? You can borrow it on one condition -- anything you shoot better involve naked flesh, or explosions. Bonus points for both.",
+   "jack": "Dlc_Quince_VOSQ_Mementos_0020_Doppelganger",
+   "jack_text": "Uhhh, just... draw Jack lookin' pretty or somethin'. This is all... REALLY weird to me.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'draw Jack lookin' pretty'"
+  },
+  {
+   "id": "S34",
+   "area": "S",
+   "where": "Kai's Korner (The Chosen One)",
+   "cue": "vosq_chosenone_02_echo_kai",
+   "cue_event": "Ak_Play_vosq_chosenone_02_echo_kai",
+   "cue_text": "Welcome, welcome, faithful listeners, to ''Kai's Korner'', episode ninety-eight. Pandora is crap. Nobody's heard of me here. Uh, hello? Five billion ECHOcast subscribers. Maybe get outta the stone age, douchebags.",
+   "jack": "Dlc_Quince_VOSQ_Rocketeering_0221_Doppelganger",
+   "jack_text": "Yeah, yeah, everyone's a musician.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'everyone's a musician'"
+  },
+  {
+   "id": "S35",
+   "area": "S",
+   "where": "Hyperion Contract 873",
+   "cue": "vosq_hypcontract873_01_echo_hyperionfemale",
+   "cue_event": "Ak_Play_vosq_hypcontract873_01_echo_hyperionfemale",
+   "cue_text": "The Hyperion corporation wishes to extend an olive branch, murderer. Should you considerably lower this world's bandit population, Hyperion is willing to reward you with a unique gun crafted just for you.",
+   "jack": "Dlc_Quince_VOSQ_JackDoubleEcho_0490_Doppelganger",
+   "jack_text": "STILL haven't gotten paid... uh, should probably talk to someone about that.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'STILL haven't gotten paid'"
+  },
+  {
+   "id": "S36",
+   "area": "S",
+   "where": "Kill Yo'Self: Jack will pay you to kill yourself",
+   "cue": "vosq_killyourself_01_echo_jack",
+   "cue_event": "Ak_Play_vosq_killyourself_01_echo_jack",
+   "cue_text": "I will pay you to kill yourself. I've got a perfect spot all picked out for ya. You don't want to? That's fine -- call the Hyperion Suicide Prevention Hotline, and you'll get nothing. But if you want a huge reward, you jump off that cliff and become my bitch. Take your time.",
+   "jack": "Dlc_Quince_VOSQ_LastRequests_0060_Doppelganger",
+   "jack_text": "You're a dick. Sorry.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'You're a dick. Sorry.'"
+  },
+  {
+   "id": "S37",
+   "area": "S",
+   "where": "Grandma's house: 'still gonna kill ya, though'",
+   "cue": "vosq_grandmashouse_05_echo_jack",
+   "cue_event": "Ak_Play_vosq_grandmashouse_05_echo_jack",
+   "cue_text": "Thanks for the help, man. Uh, still gonna kill ya, though.",
+   "jack": "Dlc_Quince_VOSQ_CleanupCrew_0240_Doppelganger",
+   "jack_text": "Sure. Asshole.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Sure. Asshole.'"
+  },
+  {
+   "id": "S38",
+   "area": "S",
+   "where": "Uncle Teddy: Hyperion robbed my uncle",
+   "cue": "vosq_uncleted_01_echo_una",
+   "cue_event": "Ak_Play_vosq_uncleted_01_echo_una",
+   "cue_text": "Thanks fer acceptin' my job. Hyperion robbed my uncle Teddy and sent him to die on this armpit of a planet. I need ya to search his cabin in the Arid Nexus for somethin' I can use to avenge his death.",
+   "jack": "Dlc_Quince_VOSQ_IllNeverJoinYou_0080_Doppelganger",
+   "jack_text": "You've got this ALL WRONG, friend! Hyperion's the BEST! Take my WORD for it!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Hyperion's the BEST!'"
+  },
+  {
+   "id": "S39",
+   "area": "S",
+   "where": "This Just In: Hyperion's newscast",
+   "cue": "vosq_thisjustin_02_live_hunterhellquist",
+   "cue_event": "Ak_Play_vosq_thisjustin_02_live_hunterhellquist",
+   "cue_text": "This just in, Pandora -- the bandit scum who killed Jack's daughter has just set the Old Haven orphanage ablaze, and...",
+   "jack": "Dlc_Quince_VO_EP3_PT01_0760_Doppelganger",
+   "jack_text": "Seriously? You're kidding me.",
+   "jack_file": "Ake_Quince_VO_Episode_03",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "S40",
+   "area": "S",
+   "where": "Written by the Victor: the Hall of History tour",
+   "cue": "vosq_writenvictor_02_live_misterblake",
+   "cue_event": "Ak_Play_vosq_writenvictor_02_live_misterblake",
+   "cue_text": "In the beginning, Pandora was chaos... and then there was Jack. When Jack came to Pandora, he found a world of danger and hardship. Jack armed himself to the teeth, using the quality armaments of Hyperion -- the company he called home.",
+   "jack": "Dlc_Quince_VOSQ_LawnmowerJack_0080_Doppelganger",
+   "jack_text": "''Why are we the best?''",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Why are we the best?'"
+  },
+  {
+   "id": "S41",
+   "area": "S",
+   "where": "Statuesque: Jack's propaganda statues",
+   "cue": "vosq_statuesque_01_echox_claptrap",
+   "cue_event": "Ak_Play_vosq_statuesque_01_echox_claptrap",
+   "cue_text": "Every good war is won in the mind. So long as Jack's got those propagantastic statues of himself around Opportunity, we can't truly win this war. Go, minion! Blast those statues to bits!",
+   "jack": "Dlc_Quince_VOSQ_FollowHeart_0190_Doppelganger",
+   "jack_text": "Wasn't that supposed to be a picture of me?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "S42",
+   "area": "S",
+   "where": "You Don't Know Jack: 'know more about the man you're killing'",
+   "cue": "vosq_youdontknow_01_echox_mordecai",
+   "cue_event": "Ak_Play_vosq_youdontknow_01_echox_mordecai",
+   "cue_text": "Never hurts to know more about the man you're killing. While you're in the Nexus, grab whatever files you can on Jack.",
+   "jack": "Dlc_Quince_VOSQ_LawnmowerJack_0130_Doppelganger",
+   "jack_text": "''Describe our childhood.''",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Describe our childhood.'"
+  },
+  {
+   "id": "S43",
+   "area": "S",
+   "where": "You Don't Know Jack: Moorin brings up Jack's wife",
+   "cue": "vosq_youdontknow_02_live_moorin",
+   "cue_event": "Ak_Play_vosq_youdontknow_02_live_moorin",
+   "cue_text": "Uhm, sir? we've lost at least a dozen staff to the Angel's ''malfunctions''. We need to shut her down! Your wife suggested as much before her disappear--",
+   "jack": "Dlc_Quince_VOSQ_LawnmowerJack_0110_Doppelganger",
+   "jack_text": "''Do we have any family? A wife? Children?''",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'Do we have any family? A wife? Children?'"
+  },
+  {
+   "id": "S44",
+   "area": "S",
+   "where": "You Don't Know Jack: Jack strangles Moorin",
+   "cue": "vosq_youdontknow_05_live_jack",
+   "cue_event": "Ak_Play_vosq_youdontknow_05_live_jack",
+   "cue_text": "No, no, Jimmy, choking is something you do when you eat too fast. As I'm crushing Mister Moorin's windpipe with my watch chain, what I'm doing is actually referred to as strangling.",
+   "jack": "Dlc_Quince_VOSQ_NishaEcho_0050_Doppelganger",
+   "jack_text": "Wow. That got dark.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "S45",
+   "area": "S",
+   "where": "Free Willy: kill the Hyperion engineers",
+   "cue": "vosq_freewilly_01_echox_mordecai",
+   "cue_event": "Ak_Play_vosq_freewilly_01_echox_mordecai",
+   "cue_text": "The engineers working in the Hyperion Preserve are still alive. You're gonna fix that. When I was doin' recon out there I heard them experimenting on three badass creatures. Get out there and free 'em. I wanna see a bloodbath for what they did to my bird.",
+   "jack": "Dlc_Quince_VO_EP7_PT04_0124_Doppelganger",
+   "jack_text": "Still feeling, uh, pretty good. Physically, if not morally.",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "S46",
+   "area": "S",
+   "where": "Helena Pierce's audio logs",
+   "cue": "vosq_jackhere_02_echox_hammerlock",
+   "cue_event": "Ak_Play_vosq_jackhere_02_echox_hammerlock",
+   "cue_text": "You've discovered one of Helena Pierce's audio logs! She was a lieutenant in the Crimson Raiders -- the anti-Hyperion resistance. I'd be very interested to know what became of her. If you could find the rest of those audio logs, I would be more than happy to pay you for them.",
+   "jack": "Dlc_Quince_VOSQ_JackDoubleEcho_0020_Doppelganger",
+   "jack_text": "Uhhhh -- shouldn't that stuff be, like... hidden?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'shouldn't that stuff be, like... hidden?'"
+  },
+  {
+   "id": "S47",
+   "area": "S",
+   "where": "Taggart's journal (Stalker of Stalkers)",
+   "cue": "vosq_stalkstalk_02_echo_taggartthehuntsman",
+   "cue_event": "Ak_Play_vosq_stalkstalk_02_echo_taggartthehuntsman",
+   "cue_text": "Chapter one. Today, I punched a stalker so hard it turned inside out. End of chapter one.",
+   "jack": "Dlc_Quince_VOSQ_TalesFromElpis_0110_Doppelganger",
+   "jack_text": "Not -- not bad, as far as limmericks about death go.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": ""
+  },
+  {
+   "id": "S48",
+   "area": "S",
+   "where": "Danger Zone: 'I'm in the danger zone, man!'",
+   "cue": "vosq_closemissiles_01_echox_loggins",
+   "cue_event": "Ak_Play_vosq_closemissiles_01_echox_loggins",
+   "cue_text": "I'm in the danger zone, man! My buddies kicked me outta their gyro squad, and now they're celebratin' with a round of psycho head volleyball. Steal their balls and burn their net!",
+   "jack": "Dlc_Quince_VOSQ_EggBox_0020_Doppelganger",
+   "jack_text": "Heh-heh, yeah! References! We're all in on it! Especially me!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'References! We're all in on it!'"
+  },
+  {
+   "id": "S49",
+   "area": "S",
+   "where": "Easter egg: 'What's in the BOX?!'",
+   "cue": "voee_seven_01_echo_jack",
+   "cue_event": "Ak_Play_voee_seven_01_echo_jack",
+   "cue_text": "Ohhh, what's in the BOX?!",
+   "jack": "Dlc_Quince_VOSQ_ToTheMoon_0060_Doppelganger",
+   "jack_text": "Oh. Wonder what THIS does.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'Oh. Wonder what THIS does.'"
+  },
+  {
+   "id": "S50",
+   "area": "S",
+   "where": "Ulysses wants a lunar supply beacon",
+   "cue": "vosq_theescape_02_echox_ulysses",
+   "cue_event": "Ak_Play_vosq_theescape_02_echox_ulysses",
+   "cue_text": "Gotta get off this planet. Gotta leave. Need a supply beacon. A lunar supply beacon! Bandits stole one. They say they're my friends. Not my friends! Please get it. Please.",
+   "jack": "Dlc_Quince_VOSQ_ToTheMoon_0030_Doppelganger",
+   "jack_text": "Hey, uh -- d'you wanna jump into a Moonshot Cannon and be fired at a planet?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Strong",
+   "note": "'jump into a Moonshot Cannon'"
+  },
+  {
+   "id": "S51",
+   "area": "S",
+   "where": "Minecart Mischief: escorting the rock chunk",
+   "cue": "vosq_minecart_01_echo_harchek",
+   "cue_event": "Ak_Play_vosq_minecart_01_echo_harchek",
+   "cue_text": "I will say this only once. Your job is to escort the rock chunk to the mineral smasher, and deliver the Eridium to your supervisor. If you are caught stealing precious minerals from the digsite, you will be shot.",
+   "jack": "Dlc_Quince_VOSQ_FreshAir_0040_Doppelganger",
+   "jack_text": "So... that was it?",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'So... that was it?' (better on its end)"
+  },
+  {
+   "id": "S52",
+   "area": "S",
+   "where": "Clan War: Ellie 'Hey, cutie! Got a job for ya.'",
+   "cue": "vosq_famfuedwar_00_echo_ellie",
+   "cue_event": "Ak_Play_vosq_famfuedwar_00_echo_ellie",
+   "cue_text": "Hey, cutie! Got a job for ya. Why don't you stop by my place out in The Dust?",
+   "jack": "Dlc_Quince_VO_EP2_PT01_0180_Doppelganger",
+   "jack_text": "The name's Jack... babe.",
+   "jack_file": "Ake_Quince_VO_Episode_02",
+   "fit": "Strong",
+   "note": "'The name's Jack... babe.'"
+  },
+  {
+   "id": "S53",
+   "area": "S",
+   "where": "Stalker of Stalkers: Hammerlock on the stalkers",
+   "cue": "vosq_stalkstalk_01_echox_sirhammerlock",
+   "cue_event": "Ak_Play_vosq_stalkstalk_01_echox_sirhammerlock",
+   "cue_text": "An old boyfriend of mine, name of Taggart, was hired to wipe out the stalker population a while back. He also, adorably, tried to write a book about his adventures in the Highlands. You find the chapters of his book, and I'll plagiarize the living daylights out of them for mine. Win-win-win, as they say! Nobody says that. I say it.",
+   "jack": "Dlc_Quince_VO_EP7_PT02_0011_Doppelganger",
+   "jack_text": "Ugh, these things can go invisible? What?!",
+   "jack_file": "Ake_Quince_VO_Episode_07",
+   "fit": "Good",
+   "note": "'these things can go invisible?'"
+  },
+  {
+   "id": "S54",
+   "area": "S",
+   "where": "In Memoriam: Lilith faked her death",
+   "cue": "vosq_inmemor_01_echox_lilith",
+   "cue_event": "Ak_Play_vosq_inmemor_01_echox_lilith",
+   "cue_text": "Ever faked your own death? Tricky stuff. Did it a couple years back to throw Hyperion off my trail, but apparently some bandit's been spying on me. He's gonna tell Hyperion what he knows, unless you take him out first.",
+   "jack": "Dlc_Quince_VOSQ_FollowHeart_0240_Doppelganger",
+   "jack_text": "Huh.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'Huh.'"
+  },
+  {
+   "id": "S55",
+   "area": "S",
+   "where": "Crank 'SPEAK WORDS, GUN MAN.'",
+   "cue": "vosq_noteforself_01_echo_crankthegoliath",
+   "cue_event": "Ak_Play_vosq_noteforself_01_echo_crankthegoliath",
+   "cue_text": "CRANK NEED REMEMBER WHERE GUN PILE CRANK BOUGHT. SPEAK WORDS, GUN MAN.",
+   "jack": "Dlc_Quince_VOSQ_AnOfficer_0300_Doppelganger",
+   "jack_text": "What're you talking about?!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests",
+   "fit": "Good",
+   "note": "'What're you talking about?!'"
+  }
+ ],
+ "context": [
+  {
+   "where": "A long drop or a jumping puzzle (Hero's Pass, the Fridge, Sanctuary's edge)",
+   "jack": "Dlc_Quince_VOSQ_ChalHill_0010_Doppelganger",
+   "jack_text": "Okay, don't look down, don't look down, don't look down, don't look down -- \\n -- AUGHAUGRUGH I LOOKED DOWN I LOOKED DOWN I'M SCARED NOW!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests"
+  },
+  {
+   "where": "Jumping into deep water",
+   "jack": "Dlc_Quince_VOSQ_ChalDive_0010_Doppelganger",
+   "jack_text": "Ah crap, they told me not to get this face wet!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests"
+  },
+  {
+   "where": "Entering a cave area for the first time (Caustic Caverns, Tundra Express)",
+   "jack": "Dlc_Quince_VOSQ_ChalCave_0010_Doppelganger",
+   "jack_text": "Sweet cave.",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests"
+  },
+  {
+   "where": "Turning in a mission",
+   "jack": "Dlc_Quince_VOSQ_ChalFiler_0010_Doppelganger",
+   "jack_text": "And THAT'S how JACK does PAPERWORK!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests"
+  },
+  {
+   "where": "A melee kill / a three-kill streak",
+   "jack": "Dlc_Quince_VOSQ_ChalHook_0010_Doppelganger",
+   "jack_text": "And Jack with the three!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests"
+  },
+  {
+   "where": "Opening a chest that turns out empty",
+   "jack": "Dlc_Quince_VO_EP7_PT02_0550_Doppelganger",
+   "jack_text": "No loot? Aw, that -- this place sucks.",
+   "jack_file": "Ake_Quince_VO_Episode_07"
+  },
+  {
+   "where": "A fast-travel or a teleport",
+   "jack": "Dlc_Quince_VOSQ_LandAmongStars_0060_Doppelganger",
+   "jack_text": "Hnngahh, I'm nauseous! Ngh...",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests"
+  },
+  {
+   "where": "Sliding down / a big jump in a vehicle",
+   "jack": "Dlc_Quince_VOSQ_ChalWhee_0010_Doppelganger",
+   "jack_text": "Hee-hee-hee-hee!",
+   "jack_file": "Ake_Quince_VOSQ_Sidequests"
+  }
+ ],
+ "lines": [
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_0360_Doppelganger",
+   "text": "The real Jack -- not the fake one! -- reporting for duty!",
+   "file": "Story, episode 1",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_0490_Doppelganger",
+   "text": "Hey, other Jack! Who was that woman?",
+   "file": "Story, episode 1",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_0520_Doppelganger",
+   "text": "Huh? Who's Angel?",
+   "file": "Story, episode 1",
+   "status": "placed",
+   "spots": [
+    "M2"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_0735_Doppelganger",
+   "text": "This -- this is a... pretty big bullet.",
+   "file": "Story, episode 1",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_0900_Doppelganger",
+   "text": "What the hell was that?! I didn't sign up for this!",
+   "file": "Story, episode 1",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_1000_Doppelganger",
+   "text": "Um, what is this ''moonshot'' thing we're headed for, again?",
+   "file": "Story, episode 1",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_1020_Doppelganger",
+   "text": "And that's, uh... survivable, is it?",
+   "file": "Story, episode 1",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_1043_Doppelganger",
+   "text": "Ohhh, I'm already SO regretting this decision.",
+   "file": "Story, episode 1",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_1090_Doppelganger",
+   "text": "Getting uncomfortable now.",
+   "file": "Story, episode 1",
+   "status": "placed",
+   "spots": [
+    "M10"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_1091_Doppelganger",
+   "text": "Uh, this might be a problem? Cause I got a thing with heights, and, uh -- oh god.",
+   "file": "Story, episode 1",
+   "status": "placed",
+   "spots": [
+    "M19"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_1130_Doppelganger",
+   "text": "You're gonna stay and die? Shouldn't we switch places or something?",
+   "file": "Story, episode 1",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0180_Doppelganger",
+   "text": "The name's Jack... babe.",
+   "file": "Story, episode 2",
+   "status": "placed",
+   "spots": [
+    "S52"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0210_Doppelganger",
+   "text": "There's a jamming signal somewhere around here. Need to shut that down and head back to Helios Station.",
+   "file": "Story, episode 2",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0280_Doppelganger",
+   "text": "I'm sorry -- ''Zarpedon''?",
+   "file": "Story, episode 2",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0314_Doppelganger",
+   "text": "What?",
+   "file": "Story, episode 2",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0330_Doppelganger",
+   "text": "That gonna burn me or anything?",
+   "file": "Story, episode 2",
+   "status": "placed",
+   "spots": [
+    "S18"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0430_Doppelganger",
+   "text": "I don't think you ever told me why you want Deadlift killed.",
+   "file": "Story, episode 2",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0450_Doppelganger",
+   "text": "Oh, okay.\\n  \\nI'm sorry, wait, what?",
+   "file": "Story, episode 2",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0523_Doppelganger",
+   "text": "Woah. What happened to this place?",
+   "file": "Story, episode 2",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0551_Doppelganger",
+   "text": "Hee-hee!",
+   "file": "Story, episode 2",
+   "status": "placed",
+   "spots": [
+    "S13"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0553_Doppelganger",
+   "text": "Really? Cause you've already, like, killed a WHOLE bunch of people.",
+   "file": "Story, episode 2",
+   "status": "placed",
+   "spots": [
+    "M14"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0710_Doppelganger",
+   "text": "He's got big dreams. And I've got student loans.",
+   "file": "Story, episode 2",
+   "status": "placed",
+   "spots": [
+    "M28"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP2_PT01_0760_Doppelganger",
+   "text": "Yeah, that's, that's -- thanks. I'm pretty sure there's a bomb in this face that'll detonate if you try to take it off, but, thank you.",
+   "file": "Story, episode 2",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0020_Doppelganger",
+   "text": "Oh, go f**k yourself.",
+   "file": "Story, episode 3",
+   "status": "placed",
+   "spots": [
+    "M22"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0040_Doppelganger",
+   "text": "F**k you in the ***!",
+   "file": "Story, episode 3",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0190_Doppelganger",
+   "text": "Woooa-OAAAH!",
+   "file": "Story, episode 3",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0270_Doppelganger",
+   "text": "Hey there, kiddos. Hyperion are losing Helios to Dahl -- we need to stop the signal that's jamming its system! Bitches.",
+   "file": "Story, episode 3",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0320_Doppelganger",
+   "text": "... Tentacles?",
+   "file": "Story, episode 3",
+   "status": "placed",
+   "spots": [
+    "M1"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0380_Doppelganger",
+   "text": "Holy shi -- hi! I'm, uh -- Jack. Obviously. And I need your help. Are you SURE we're not still dating? -- Wow!",
+   "file": "Story, episode 3",
+   "status": "placed",
+   "spots": [
+    "M13"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0450_Doppelganger",
+   "text": "I, uhm. Helios. Dahl attacked. Jamming... signal. Jeez, you're really pretty.",
+   "file": "Story, episode 3",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0580_Doppelganger",
+   "text": "Can I spend these Moonstones on some transmitters? ... I'm Jack?",
+   "file": "Story, episode 3",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0760_Doppelganger",
+   "text": "Seriously? You're kidding me.",
+   "file": "Story, episode 3",
+   "status": "placed",
+   "spots": [
+    "M20",
+    "S39"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0820_Doppelganger",
+   "text": "Yeah. What was that again?",
+   "file": "Story, episode 3",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0910_Doppelganger",
+   "text": "Signal's coming from a place called... ''Crisis Scar''?",
+   "file": "Story, episode 3",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0960_Doppelganger",
+   "text": "Uhm, Moxxi? Er-er, um... ma'am? Hellooo?",
+   "file": "Story, episode 3",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_0980_Doppelganger",
+   "text": "Ohhhh jeez, even cuter without make-up. That's just... ugggh, this is the worst.",
+   "file": "Story, episode 3",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_1000_Doppelganger",
+   "text": "Um, the... Meriff... locked up in -- city. Could you... help me get out? Please?",
+   "file": "Story, episode 3",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP3_PT01_1032_Doppelganger",
+   "text": "Yeah, no, totally -- of course! I promise -- anything! Absolutely, anything for you, please just, GOD, marry me -- I mean, I didn't say that! What's up with you? How are you?",
+   "file": "Story, episode 3",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_0040_Doppelganger",
+   "text": "Oh jeez!",
+   "file": "Story, episode 4",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_0130_Doppelganger",
+   "text": "Uh huh. And how do I get inside?",
+   "file": "Story, episode 4",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_0191_Doppelganger",
+   "text": "Yeah, or I could just use this door right here.",
+   "file": "Story, episode 4",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_0210_Doppelganger",
+   "text": "''Arrrr''?",
+   "file": "Story, episode 4",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_0440_Doppelganger",
+   "text": "No more jamming signal.",
+   "file": "Story, episode 4",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_0454_Doppelganger",
+   "text": "That's the Meriff speaking!",
+   "file": "Story, episode 4",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_0460_Doppelganger",
+   "text": "Like -- kill him? Or actually... talk?",
+   "file": "Story, episode 4",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_0650_Doppelganger",
+   "text": "I'm liking it, but his elevator's still locked.",
+   "file": "Story, episode 4",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_0681_Doppelganger",
+   "text": "Well, remember that recording we got of the Meriff and the geisha bot-thingy? We could use that to blackmail our way in. Maybe.",
+   "file": "Story, episode 4",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_0872_Doppelganger",
+   "text": "Man, this guy just doesn't give up!",
+   "file": "Story, episode 4",
+   "status": "placed",
+   "spots": [
+    "M23"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP4_PT01_1350_Doppelganger",
+   "text": "Man, that laser just keeps on going!",
+   "file": "Story, episode 4",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_0415_Doppelganger",
+   "text": "Hey, what's up, kid?",
+   "file": "Story, episode 5",
+   "status": "placed",
+   "spots": [
+    "M16"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_0430_Doppelganger",
+   "text": "Ehhhhh, I don't know about that.",
+   "file": "Story, episode 5",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_0570_Doppelganger",
+   "text": "Great. Wonderful.",
+   "file": "Story, episode 5",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_0660_Doppelganger",
+   "text": "I'm only a little... deathly, completely afraid of them.",
+   "file": "Story, episode 5",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_0750_Doppelganger",
+   "text": "Stop giving them good advice!",
+   "file": "Story, episode 5",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_1020_Doppelganger",
+   "text": "I'm sorry, I'm here for the military AI.",
+   "file": "Story, episode 5",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_1050_Doppelganger",
+   "text": "Cool. This'll be fine. Surely.",
+   "file": "Story, episode 5",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_1340_Doppelganger",
+   "text": "Yeah! No problem! I'm Jack, I can handle it.",
+   "file": "Story, episode 5",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_1610_Doppelganger",
+   "text": "Wow and -- super cool. Hey, you don't happen to have a military AI around here, do you?",
+   "file": "Story, episode 5",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_1751_Doppelganger",
+   "text": "Hrkk -- oooh, that's a fart smell.",
+   "file": "Story, episode 5",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP5_PT01_1757_Doppelganger",
+   "text": "Oh my god, put a sock in it already!",
+   "file": "Story, episode 5",
+   "status": "placed",
+   "spots": [
+    "M3"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP6_PT01_0007_Doppelganger",
+   "text": "Yeah. Sure. Go for it.",
+   "file": "Story, episode 6",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP6_PT01_0170_Doppelganger",
+   "text": "Great! And thanks for this.",
+   "file": "Story, episode 6",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP6_PT01_0200_Doppelganger",
+   "text": "Yep, we're carving a path using the tried and tested system called violence.",
+   "file": "Story, episode 6",
+   "status": "placed",
+   "spots": [
+    "M27"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP6_PT01_0310_Doppelganger",
+   "text": "Aaand nauseous again...",
+   "file": "Story, episode 6",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP6_PT01_0422_Doppelganger",
+   "text": "Um, hey Jack? This guy for real?",
+   "file": "Story, episode 6",
+   "status": "placed",
+   "spots": [
+    "M29"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP6_PT01_0680_Doppelganger",
+   "text": "THIS is what we're building?",
+   "file": "Story, episode 6",
+   "status": "placed",
+   "spots": [
+    "M34"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP6_PT01_0770_Doppelganger",
+   "text": "Ohhhhh, cooool.",
+   "file": "Story, episode 6",
+   "status": "placed",
+   "spots": [
+    "M9"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP6_PT01_1191_Doppelganger",
+   "text": "Um. I guess it's for the best.",
+   "file": "Story, episode 6",
+   "status": "placed",
+   "spots": [
+    "M43"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP6_PT01_1235_Doppelganger",
+   "text": "AGH! Oh god -- okay, uh, fighting now! Fighting!",
+   "file": "Story, episode 6",
+   "status": "placed",
+   "spots": [
+    "M38"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP6_PT01_1330_Doppelganger",
+   "text": "Sorry about that, AI lady. Well, kind of.",
+   "file": "Story, episode 6",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0082_Doppelganger",
+   "text": "Yeah -- uh, feeling kinda bad about Felicity. I mean, not THAT bad. But, I dunno, yeah, kinda bad.",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0191_Doppelganger",
+   "text": "A claptrap shop?",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0210_Doppelganger",
+   "text": "Stop talking. I just need a door opened.",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "M8"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0290_Doppelganger",
+   "text": "Wrong door, moron!",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0330_Doppelganger",
+   "text": "GOD, YOU'RE SUPER STUPID!",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "M4"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0380_Doppelganger",
+   "text": "OF COURSE IT ISN'T!",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0405_Doppelganger",
+   "text": "That freon hurricane's gettin' kinda close.",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0410_Doppelganger",
+   "text": "JUST STOP SCREWING AROUND, YOU IDIOT!",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0550_Doppelganger",
+   "text": "DO IT OR I'LL KILL YOU.",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0600_Doppelganger",
+   "text": "I'm so sick of you.",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "M5"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0660_Doppelganger",
+   "text": "Awesome.",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0700_Doppelganger",
+   "text": "The claptrap died, sir. Me. I mean... whatever. Dead, sir.",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT01_0720_Doppelganger",
+   "text": "Great.",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT02_0011_Doppelganger",
+   "text": "Ugh, these things can go invisible? What?!",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "S53"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT02_0013_Doppelganger",
+   "text": "So, what's this section of the space station for?",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT02_0030_Doppelganger",
+   "text": "Stop saying you're sorry, kid. It's fine. Really.",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "S24"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT02_0192_Doppelganger",
+   "text": "Buhbye!",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT02_0230_Doppelganger",
+   "text": "Dropped your keys, huh? How's that doctorate working out for you?",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT02_0340_Doppelganger",
+   "text": "Do you know HOW hands work?",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "S15"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT02_0450_Doppelganger",
+   "text": "Got your teddy bear! Headin' back now.",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT02_0520_Doppelganger",
+   "text": "Woah. Nice cloaking device.",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT02_0550_Doppelganger",
+   "text": "No loot? Aw, that -- this place sucks.",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "S25",
+    "C6"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT03_0090_Doppelganger",
+   "text": "I'm legally forbidden to tell you, but, uh -- it rhymes with ''Jimothy''.",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT03_0120_Doppelganger",
+   "text": "Uh, that doctor wanted you to have this.",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT03_0320_Doppelganger",
+   "text": "Oh, no.",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "M26",
+    "M37"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT03_0410_Doppelganger",
+   "text": "Um... whatever! Yeah -- uh, whatever you say, sir.",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT04_0110_Doppelganger",
+   "text": "What Jack did to the scientists -- man, that did NOT feel right.",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "M35"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT04_0120_Doppelganger",
+   "text": "I dunno. I just work here.",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "M12"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT04_0124_Doppelganger",
+   "text": "Still feeling, uh, pretty good. Physically, if not morally.",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "M25",
+    "S45"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_0001_Doppelganger",
+   "text": "Oh, COME ON!",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "M17"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_0020_Doppelganger",
+   "text": "Ready whenever you are. (under breath) You psychopath.",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "M18"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_0052_Doppelganger",
+   "text": "Try telling it to the guy who DOESN'T have a bomb surgically implanted in his face, lady. Like it or not, I work for Jack.",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_0080_Doppelganger",
+   "text": "That's the thing that'll destroy the moon? What's powering it?",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_0260_Doppelganger",
+   "text": "Great.",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_0261_Doppelganger",
+   "text": "Dahl dudes -- they got power suits!",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_0310_Doppelganger",
+   "text": "Ow!",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_0360_Doppelganger",
+   "text": "Hate this space station!",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_0361_Doppelganger",
+   "text": "Oh, COME ON!",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_0440_Doppelganger",
+   "text": "Waitwaitwait, what's going on?!",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_1400_Doppelganger",
+   "text": "Never thought the Eye of Helios would be an actual eye.",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_1474_Doppelganger",
+   "text": "Ummmm...",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_1476_Doppelganger",
+   "text": "Welp, blew my chances with her. Great. Way to go, moron.",
+   "file": "Story, episode 7",
+   "status": "placed",
+   "spots": [
+    "S32"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_1480_Doppelganger",
+   "text": "Uhhh -- somethin' going on with the eye?",
+   "file": "Story, episode 7",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP7_PT05_1850_Doppelganger",
+   "text": "Ughhh... hffff... The hell?!",
+   "file": "Story, episode 7",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0101_Doppelganger",
+   "text": "The hell are these things?",
+   "file": "Story, episode 8",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0192_Doppelganger",
+   "text": "Yeah. Thanks. Just had to help kill a few innocent people and nearly got murdered by the girl of my dreams, but... yeah. Woo. Go me. \\n... I hate my life.",
+   "file": "Story, episode 8",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0210_Doppelganger",
+   "text": "I don't, uh... really wanna do this anymore, but you're my only ride off this moon, so... yeah, let's do this! I guess.",
+   "file": "Story, episode 8",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0340_Doppelganger",
+   "text": "Jack, the path to the Vault is open -- I could just avoid the gunship altogether.",
+   "file": "Story, episode 8",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0360_Doppelganger",
+   "text": "Why did I sign up to impersonate this guy?",
+   "file": "Story, episode 8",
+   "status": "placed",
+   "spots": [
+    "M32"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0400_Doppelganger",
+   "text": "Uh... okay. Sir.",
+   "file": "Story, episode 8",
+   "status": "placed",
+   "spots": [
+    "M7"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0524_Doppelganger",
+   "text": "These Eridians REALLY don't want us here.",
+   "file": "Story, episode 8",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0560_Doppelganger",
+   "text": "Shoot, hole, run -- got it.",
+   "file": "Story, episode 8",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0611_Doppelganger",
+   "text": "These creatures look just like that thing we saw back on Helios. What's the deal, Jack?",
+   "file": "Story, episode 8",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0613_Doppelganger",
+   "text": "So that thing that protected Zarpedon back on Helios was a... Guardian. Thing.",
+   "file": "Story, episode 8",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0631_Doppelganger",
+   "text": "Sorry! Sorry, sorry!",
+   "file": "Story, episode 8",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP8_PT01_0670_Doppelganger",
+   "text": "I'm not you, Jack.",
+   "file": "Story, episode 8",
+   "status": "placed",
+   "spots": [
+    "M41"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0060_Doppelganger",
+   "text": "That's what worries me.",
+   "file": "Story, episode 9",
+   "status": "placed",
+   "spots": [
+    "M24"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0080_Doppelganger",
+   "text": "Even though you got... fired?",
+   "file": "Story, episode 9",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0110_Doppelganger",
+   "text": "Something that'll let me go back in time and convince me not to wear your face.",
+   "file": "Story, episode 9",
+   "status": "placed",
+   "spots": [
+    "M42"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0200_Doppelganger",
+   "text": "Huh. That's... wow. Yeah. Huh.",
+   "file": "Story, episode 9",
+   "status": "placed",
+   "spots": [
+    "M36"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0272_Doppelganger",
+   "text": "H-How did -- where did the elevator take us?",
+   "file": "Story, episode 9",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0273_Doppelganger",
+   "text": "This is kinda weird. Where -- where am I?",
+   "file": "Story, episode 9",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0274_Doppelganger",
+   "text": "Hohhh, this is so weird.",
+   "file": "Story, episode 9",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0351_Doppelganger",
+   "text": "What... is this place?",
+   "file": "Story, episode 9",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0360_Doppelganger",
+   "text": "Didn't we see that thing on Helios? With Zarpedon?",
+   "file": "Story, episode 9",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0380_Doppelganger",
+   "text": "Woah.",
+   "file": "Story, episode 9",
+   "status": "placed",
+   "spots": [
+    "M39"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP9_PT01_0422_Doppelganger",
+   "text": "Yeah, it looks really... Ugh, I just really don't wanna be here anymore.",
+   "file": "Story, episode 9",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_AnOfficer_0010_Doppelganger",
+   "text": "Hehhehehehe -- what're you talking about?",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_AnOfficer_0060_Doppelganger",
+   "text": "Stupid insane computer, heh-heh-ehhh... This job is so weird!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S3"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_AnOfficer_0300_Doppelganger",
+   "text": "What're you talking about?!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S55"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_AnotherPickle_0111_Doppelganger",
+   "text": "Yeah, so, here's the thing -- I need that tracking frequency.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_AthenaEcho_0050_Doppelganger",
+   "text": "Jeez. Sorry to hear that, Athena.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_B4rBot_0011_Doppelganger",
+   "text": "What?",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_BoardingParty_0030_Doppelganger",
+   "text": "Your own sisters? God.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_BoardingParty_0100_Doppelganger",
+   "text": "Yeah, I'm a real charmer.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_BoardingParty_0180_Doppelganger",
+   "text": "I dislike Claptrap, and hope he dies.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_BoardingParty_0260_Doppelganger",
+   "text": "Addicted to surgeries. YOU'RE insane. Just getting my face changed was like being stabbed in the skull with a rusty screwdriver for eight hours.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Boomshakalaka_0120_Doppelganger",
+   "text": "Yeeeeah. So. He's gone.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalBook_0010_Doppelganger",
+   "text": "HA! Reading's for NERDS! -- I'm so sorry, books!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalCannibal_0010_Doppelganger",
+   "text": "Could go for a sandwich, or somethin'.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalCave_0010_Doppelganger",
+   "text": "Sweet cave.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "C3"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalDive_0010_Doppelganger",
+   "text": "Ah crap, they told me not to get this face wet!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "C2"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalFeed_0010_Doppelganger",
+   "text": "There ya go, fishy!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalFiler_0010_Doppelganger",
+   "text": "And THAT'S how JACK does PAPERWORK!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "C4"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalHill_0010_Doppelganger",
+   "text": "Okay, don't look down, don't look down, don't look down, don't look down -- \\n -- AUGHAUGRUGH I LOOKED DOWN I LOOKED DOWN I'M SCARED NOW!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "C1"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalHook_0010_Doppelganger",
+   "text": "And Jack with the three!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "C5"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalLoose_0010_Doppelganger",
+   "text": "Ohhh, that was dumb, that was dumb...",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S21"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalNimble_0010_Doppelganger",
+   "text": "Aaaand thank you, calf muscles!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalRace_0010_Doppelganger",
+   "text": "Jack be quick! -- Hehehehe, yeah, I said it.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S20"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalRobot_0010_Doppelganger",
+   "text": "Am I -- is this dancing? Is this counting as dancing? At all?",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S23"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ChalWhee_0010_Doppelganger",
+   "text": "Hee-hee-hee-hee!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "C8"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_CleanupCrew_0090_Doppelganger",
+   "text": "You're nuts!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "M6",
+    "S31"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_CleanupCrew_0160_Doppelganger",
+   "text": "DUDE!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_CleanupCrew_0240_Doppelganger",
+   "text": "Sure. Asshole.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S37"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Detention_0030_Doppelganger",
+   "text": "Uhmmmm...",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Detention_0050_Doppelganger",
+   "text": "Aw, whatever, screw this.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Detention_0180_Doppelganger",
+   "text": "No thank you.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_DontShootThe_0050_Doppelganger",
+   "text": "Ahhh... I'm sorry, but... uhh, she's dead.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S11"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_DontShootThe_0100_Doppelganger",
+   "text": "Heh, this is awkward... Byeeeeee, I totally didn't kill your mom, byeeeee...",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_EggBox_0020_Doppelganger",
+   "text": "Heh-heh, yeah! References! We're all in on it! Especially me!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S48"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Eradicate_0100_Doppelganger",
+   "text": "Woah, they're ATTACKING me!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S5"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Eradicate_0130_Doppelganger",
+   "text": "Feel like I've seen this robot before. On, like, a show.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Eradicate_0150_Doppelganger",
+   "text": "He's got one eye, and he says, ''ERADICATE!''",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Eradicate_0168_Doppelganger",
+   "text": "God, I hope Jack gets you fired, or like... yells at you, or something.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Eradicate_0310_Doppelganger",
+   "text": "You know what?! I'm sick of your crap!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FollowHeart_0060_Doppelganger",
+   "text": "Got a package for you, uh -- you wanna sign it?",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S19"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FollowHeart_0130_Doppelganger",
+   "text": "(shudders) She's scary.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FollowHeart_0140_Doppelganger",
+   "text": "This is the picture of a woman who would smile while she shot me in the scrote.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FollowHeart_0160_Doppelganger",
+   "text": "Awww, he looks so friendly!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S8"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FollowHeart_0170_Doppelganger",
+   "text": "This makes me wanna stab someone!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FollowHeart_0190_Doppelganger",
+   "text": "Wasn't that supposed to be a picture of me?",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "M31",
+    "S41"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FollowHeart_0200_Doppelganger",
+   "text": "That's a little more information than I needed.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S6"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FollowHeart_0220_Doppelganger",
+   "text": "Brugghh, it's the worst...",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S7"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FollowHeart_0240_Doppelganger",
+   "text": "Huh.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S54"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FollowHeart_0260_Doppelganger",
+   "text": "Ohhh, kitty! I ruv him!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FragtrapEcho_0270_Doppelganger",
+   "text": "Thank the Almighty Robot Policeman I wasn't born a machine.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S4"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FreshAir_0030_Doppelganger",
+   "text": "Guess I should prob'ly close that.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_FreshAir_0040_Doppelganger",
+   "text": "So... that was it?",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S51"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Grinders_0041a_Doppelganger",
+   "text": "Hey, buddy, can Springs use your Grinder for parts?",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Grinders_0110_Doppelganger",
+   "text": "Oh, that sounds kinda freaky! Like it! ...What'll happen?",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_HardPlace_0009_Doppelganger",
+   "text": "It's Jack! Basically.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_HardPlace_0080_Doppelganger",
+   "text": "Mmmmmm -- no.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_HomeDelivery_0030_Doppelganger",
+   "text": "Uhhh, lemme think... no. No problem.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_HomeDelivery_0170_Doppelganger",
+   "text": "And that would have an effect on me how?",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_HotHead_0150_Doppelganger",
+   "text": "Take it down a peg, maybe?",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_IceHoles_0014_Doppelganger",
+   "text": "Yeah, TOTALLY, lady, I'm all over this! Something Jack would say.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_IceScreams_0040_Doppelganger",
+   "text": "Great! Fun conversation.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "M11"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_IceScreams_0080_Doppelganger",
+   "text": "That sounds like a reaaaaally crappy band name.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S12"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_IllNeverJoinYou_0080_Doppelganger",
+   "text": "You've got this ALL WRONG, friend! Hyperion's the BEST! Take my WORD for it!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S38"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_InfiniteLoop_0060_Doppelganger",
+   "text": "Clap-things -- aren't you supposed to be makin' some guns for me?",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_JackDoubleEcho_0020_Doppelganger",
+   "text": "Uhhhh -- shouldn't that stuff be, like... hidden?",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S46"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_JackDoubleEcho_0490_Doppelganger",
+   "text": "STILL haven't gotten paid... uh, should probably talk to someone about that.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "M30",
+    "S35"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Lab19_0010_Doppelganger",
+   "text": "What the HELL is that -- is that a TENTACLE?!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Lab19_0021_Doppelganger",
+   "text": "Hmmmm... what's THAT curtain hiding?",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Lab19_0022_Doppelganger",
+   "text": "Sooooo, what goes on in this place?",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Lab19_0040_Doppelganger",
+   "text": "Great. This -- this sounds, just... great.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S27"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Lab19_0060_Doppelganger",
+   "text": "Yeah! Go me.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "M40"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Lab19_0120_Doppelganger",
+   "text": "He, um... SUPPOSED to be that small?",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LandAmongStars_0010_Doppelganger",
+   "text": "Um... what?",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LandAmongStars_0040_Doppelganger",
+   "text": "Uhmmm...",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LandAmongStars_0060_Doppelganger",
+   "text": "Hnngahh, I'm nauseous! Ngh...",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "C7"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LandAmongStars_0090_Doppelganger",
+   "text": "Oh god, I'm seriously scared of heights!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LandAmongStars_0120_Doppelganger",
+   "text": "BWRRPHHHTT! -- Urgggh, I wanna go home...",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LastRequests_0010_Doppelganger",
+   "text": "Ehhh, sure, what's the worst that could happen?",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S17"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LastRequests_0060_Doppelganger",
+   "text": "You're a dick. Sorry.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S36"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LawnmowerJack_0010_Doppelganger",
+   "text": "Uhhh, y--",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LawnmowerJack_0080_Doppelganger",
+   "text": "''Why are we the best?''",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S40"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LawnmowerJack_0110_Doppelganger",
+   "text": "''Do we have any family? A wife? Children?''",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S43"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LawnmowerJack_0130_Doppelganger",
+   "text": "''Describe our childhood.''",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S42"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_LawnmowerJack_0150_Doppelganger",
+   "text": "''How would we like to die?''",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Mementos_0020_Doppelganger",
+   "text": "Uhhh, just... draw Jack lookin' pretty or somethin'. This is all... REALLY weird to me.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S33"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Mementos_0180_Doppelganger",
+   "text": "H'okay, walking away now, in fear for my life...",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_NishaEcho_0010_Doppelganger",
+   "text": "Sounds like Jack likes you -- might as well learn what I can.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_NishaEcho_0050_Doppelganger",
+   "text": "Wow. That got dark.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "M21",
+    "S9",
+    "S44"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_NishaEcho_0080_Doppelganger",
+   "text": "So does desperation and a general thirst for violence, apparently.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_NovaNoProblem_0020_Doppelganger",
+   "text": "Uh-huh. Sure.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "M15"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_NovaNoProblem_0040_Doppelganger",
+   "text": "What, what'd the--",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_PickingPieces_0010_Doppelganger",
+   "text": "The iris is toast, sir -- this is a waste of time.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_PickingPieces_0040_Doppelganger",
+   "text": "Ehhh, it just SEEMS like we're--",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_PopRacing_0010_Doppelganger",
+   "text": "That's a lotta trousers for a little man.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_PopRacing_0081_Doppelganger",
+   "text": "This kid gets old real fast!",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RedThenDead_0010_Doppelganger",
+   "text": "What?! No, idiot! If Jack's out of a job, I got all this plastic surgery for nothing! No.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RedThenDead_0030_Doppelganger",
+   "text": "Okay. You have my attention.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RedThenDead_0144_Doppelganger",
+   "text": "Was that stuff supposed to be incriminating? It seemed kind of dull.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Rocketeering_0191_Doppelganger",
+   "text": "Yeah, well, kinda too late.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Rocketeering_0221_Doppelganger",
+   "text": "Yeah, yeah, everyone's a musician.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S34"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RocketSurgery_0070_Doppelganger",
+   "text": "I don't think these creatures HAVE wings.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RocketSurgery_0310_Doppelganger",
+   "text": "So you're not... ACTUALLY a scientist, are you?",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S1"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RoughLove_0020_Doppelganger",
+   "text": "Heh, heh! ''Syooters.''",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RoughLove_0050_Doppelganger",
+   "text": "Here! These are from Nurse Nina! -- If you can believe it.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RoughLove_0110_Doppelganger",
+   "text": "Uhh... these are from Nurse Nina... if you wanna... take that risk.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RoughLove_0160_Doppelganger",
+   "text": "Uh, just a thought: have you considered, y'know, NOT murdering these people? Hardly the... best start to a relationship -- I mean, I'm just... I'm no therapist, but...",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S30"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RoughLove_0200_Doppelganger",
+   "text": "Ugh, sorry man, these are from Nurse Nina. Condolences.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_RoughLove_0300_Doppelganger",
+   "text": "Sure, whatever. Diff'rent strokes and all that.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S16"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_SpaceBugs_0121_Doppelganger",
+   "text": "Hooookay, yeah, don't feel right -- urk... hng.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_SpaceSlam_0020_Doppelganger",
+   "text": "Nobody schools suckers on the court like Jack!",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_SpaceSlam_0050_Doppelganger",
+   "text": "Jack meant to do that.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_SpaceSlam_0060_Doppelganger",
+   "text": "Two points!",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_SpaceSlam_0100_Doppelganger",
+   "text": "Ah, y'know, it's all for the love of the game, man, all the -- all the crowds -- I mean, that's why I do it, for -- for these guys. Y'know, all the money -- none of it matters, y'know, if you don't love the game. And, uh... the game's been good to me, y'know, you just gotta go out there, you just gotta give it 110%, y'know, and that's... that's why I do it.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TalesFromElpis_0030_Doppelganger",
+   "text": "It was... nice!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S10"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TalesFromElpis_0110_Doppelganger",
+   "text": "Not -- not bad, as far as limmericks about death go.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S47"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TalesFromElpis_0130_Doppelganger",
+   "text": "Nice! Make me sound cool!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TheDon_0100_Doppelganger",
+   "text": "I don't really understand anything you just said? Mate?",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S14"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TheEmptyBillabong_0030_Doppelganger",
+   "text": "Ohhh, yeah, naw, definitely dead.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TheseAreTheBots_0031_Doppelganger",
+   "text": "Yeah, totally!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TheseAreTheBots_0105_Doppelganger",
+   "text": "Eh -- sure, whatever Sparky, let's just get to the part where you pay me.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TheSecretChamber_0024_Doppelganger",
+   "text": "Uhhhh... a handsome guy?",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ThingsBoom_0100_Doppelganger",
+   "text": "Crap, bot's takin' damage!",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ThingsBoom_0250_Doppelganger",
+   "text": "Weyo?",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TorgueoTorgueo_0040_Doppelganger",
+   "text": "Nah, it's cool. I was only half-listening, anyway.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TorgueoTorgueo_0060_Doppelganger",
+   "text": "Ugh, great. Buncha crap in the way.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ToTheMoon_0030_Doppelganger",
+   "text": "Hey, uh -- d'you wanna jump into a Moonshot Cannon and be fired at a planet?",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S50"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ToTheMoon_0060_Doppelganger",
+   "text": "Oh. Wonder what THIS does.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S49"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ToTheMoon_0071_Doppelganger",
+   "text": "Oh hey, a pizza party!",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S22",
+    "S26"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_ToTheMoon_0372_Doppelganger",
+   "text": "What the heck is that -- ohhh, right, that loader.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_TreasureOfTheEcho_0054_Doppelganger",
+   "text": "Uh, I guess, but you're paying the dry-cleaning bill.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_VoiceOver_0010_Doppelganger",
+   "text": "Sure. No problem, robot-lady.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_VoiceOver_0101_Doppelganger",
+   "text": "Okay, grab some books, right-o.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_VoiceOver_0102_Doppelganger",
+   "text": "This one doesn't have any pictures -- is that a mistake? That seems like that'd be a mistake.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_VoiceOver_0110_Doppelganger",
+   "text": "''Classic literature'' -- so, like... Detective Frog.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Wherefore_0031_Doppelganger",
+   "text": "Y'know, you could just... KILL Myron.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Wherefore_0033_Doppelganger",
+   "text": "Listen, if it gets that whack-job off your case, I'm all yours.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Wherefore_0038_Doppelganger",
+   "text": "Hey Myron, buddy -- Deirdre's totally dead, I'm lookin' at her corpse.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_WilhelmEcho_0060_Doppelganger",
+   "text": "So wise, that one. So very very wise.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_WipingTheSlate_0010_Doppelganger",
+   "text": "Destroy all evidence of the Meriff's existence... oooo-kay.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_WipingTheSlate_0110_Doppelganger",
+   "text": "Are you sure? I kinda wanna hear it.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_WipingTheSlate_0145_Doppelganger",
+   "text": "Yeah, okay -- am I insured for explosive damage?",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S28"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_WipingTheSlate_0160_Doppelganger",
+   "text": "Ah, you're -- you're serious.",
+   "file": "Side quests",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_YouAskHowHigh_0090_Doppelganger",
+   "text": "There better be a big fat pot of gold at the end of this blood rainbow.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S29"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_YouAskHowHigh_0170_Doppelganger",
+   "text": "Sucks to be you, Springs -- you got zip this time.",
+   "file": "Side quests",
+   "status": "tps",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VOSQ_Zapped3_0044_Doppelganger",
+   "text": "Do go on, loud guy.",
+   "file": "Side quests",
+   "status": "placed",
+   "spots": [
+    "S2"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_0022_Doppelganger",
+   "text": "My -- eughhh, guhh... my contract'll be up by then! I gotta talk like Jack for the next thirty years?!",
+   "file": "Contextual (intro)",
+   "status": "placed",
+   "spots": [
+    "M33"
+   ]
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_0024_Doppelganger",
+   "text": "Hi. I'm Jack. You're... um... pretty.",
+   "file": "Contextual (intro)",
+   "status": "reusable",
+   "spots": []
+  },
+  {
+   "key": "Dlc_Quince_VO_EP1_PT01_0026_Doppelganger",
+   "text": "Uh, what now?",
+   "file": "Contextual (intro)",
+   "status": "reusable",
+   "spots": []
+  }
+ ]
+}

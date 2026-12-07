@@ -371,7 +371,7 @@ def _sub_step(movie, root: str, what: str, arg: str | None) -> list:
 SLOT_ENABLED = True
 BOOSTS = ("Dahl", "Hyperion", "Jakobs", "Maliwan", "Scav", "Tediore", "Torgue", "Vladof")
 SLOT_POLL_SECONDS = 0.25
-SLOT_PRESENCE_SECONDS = 0.05
+SLOT_PRESENCE_SECONDS = 0.2     # a rebuilt HUD gets the slot back within a fifth of a second (20 Hz cost ~3 ms a second)
 _slot_ready = False
 _slot_shown = ""             # the boost on screen, "" when the slot is hidden
 _slot_next = 0.0
@@ -401,8 +401,12 @@ def on_jack_save_load() -> str:
     return note
 
 
-def _active_boost(pc) -> str:
+def _active_boost(pc, shown: str | None = None) -> str:
     from . import skills
+    shown = _slot_shown if shown is None else shown
+    # the one on show first: it is nearly always still the one, so one skill lookup instead of eight
+    if shown and skills.active_skill(f"SponsoredBy_WeaponBoost_{shown}", pc) is not None:
+        return shown
     for maker in BOOSTS:
         if skills.active_skill(f"SponsoredBy_WeaponBoost_{maker}", pc) is not None:
             return maker
@@ -449,12 +453,106 @@ def _hide(pc) -> None:
         _sub_step(movie, f"{path}.{SUB_CLIP}", "outro", None)
 
 
+_host_next = 0.0
+_pred_weapon = None                          # a joined Jack: the gun in hand when the boost was last predicted
+_pred_maker = ""
+_pred_until = 0.0
+PREDICT_SECONDS = 2.0                        # the host's word for a swap arrives well inside this
+MAKER_BOOST = {"Bandit": "Scav"}             # manufacturer name -> boost name where they differ
+
+
+def _client_boost(pc, pawn, now: float) -> str:
+    """A joined Jack's boost: the host's word (coopnet), which trails a swap by a poll and a network hop (the slot
+    lagged, co-op test 2026-10-06). On a swap the gun's maker shows at once, until the host's word catches up."""
+    global _pred_weapon, _pred_maker, _pred_until
+    from . import coopnet, skills
+    try:
+        w = pawn.Weapon
+        wpath = w._path_name() if w is not None else None
+    except Exception:  # noqa: BLE001
+        w, wpath = None, None
+    if wpath != _pred_weapon:
+        # the boost is the maker of the gun swapped AWAY from (skills fires OzOnOldWeaponSwapped with the old one);
+        # the first version showed the gun in hand (user, 2026-10-06)
+        old_path, _pred_weapon = _pred_weapon, wpath
+        maker = ""
+        try:
+            old = unrealsdk.find_object("WillowWeapon", old_path) if old_path else None
+            m = old.DefinitionData.ManufacturerDefinition.Name if old is not None else ""
+            maker = MAKER_BOOST.get(str(m), str(m))
+        except Exception:  # noqa: BLE001
+            pass
+        if maker in BOOSTS and skills.grade("SponsoredBy", pc) > 0:
+            _pred_maker, _pred_until = maker, now + PREDICT_SECONDS
+        else:
+            _pred_maker, _pred_until = "", 0.0
+    told = coopnet.remote_boost()
+    if _pred_maker and now < _pred_until and told != _pred_maker:
+        return _pred_maker
+    _pred_until = 0.0
+    return told
+
+
+def _host_boosts(pc, now: float) -> None:
+    """On the host, four times a second: each joined Jack's active boost to his copy (coopnet.tell_boost sends only
+    changes). His boost skills run here, so his own copy cannot see them."""
+    global _host_next
+    if now < _host_next:
+        return
+    _host_next = now + SLOT_POLL_SECONDS
+    try:
+        if int(pc.WorldInfo.NetMode) == 3 or len(list(pc.WorldInfo.GRI.PRIArray)) < 2:
+            return
+        from . import coopnet, skills
+        for other in skills._jack_controllers():
+            if other is None or other.IsLocalPlayerController():
+                continue
+            maker = _active_boost(other, shown="") if skills.grade("SponsoredBy", other) > 0 else ""
+            coopnet.tell_boost(other, maker)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_tray_next = 0.0
+_tray_fixed = 0
+
+
+def _client_tray(pc, now: float) -> None:
+    """A joined Jack's skill tray. WillowHUDGFxMovie.InitSkillIconsAvailability builds the tray's slots
+    (AvailableTrackedSkills: one per skill with points, each with its remapped place) from the skill tree when the HUD
+    loads. On a client the tree's grades have not come from the host by then, so the list stayed empty: no slot boxes,
+    and icons at their raw places, one under Sponsored By's slot (co-op test 2026-10-06; a menu later rebuilt it).
+    While it is empty, rebuild it every two seconds (a script function: callable)."""
+    global _tray_next, _tray_fixed
+    if now < _tray_next or _tray_fixed >= 20:
+        return
+    _tray_next = now + 2.0
+    try:
+        movie = pc.myHUD.HUDMovie
+        if movie is None or len(movie.AvailableTrackedSkills) > 0:
+            return
+        movie.InitSkillIconsAvailability()
+        n = len(movie.AvailableTrackedSkills)
+        if n:
+            _tray_fixed += 1
+            diag.info(f"{TAG} hud: joined Jack's skill tray rebuilt ({n} slot(s))")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def tick(pc, pawn, ours: bool) -> None:
     """From playertick, every frame; does its work four times a second."""
     global _slot_next, _slot_shown, _slot_check_next, _slot_logged
+    now = time.monotonic()
+    _host_boosts(pc, now)
+    if ours:
+        try:
+            if int(pc.WorldInfo.NetMode) == 3:
+                _client_tray(pc, now)
+        except Exception:  # noqa: BLE001
+            pass
     if not (_slot_ready and ours and pawn is not None):
         return
-    now = time.monotonic()
     if _slot_shown and now >= _slot_check_next:
         _slot_check_next = now + SLOT_PRESENCE_SECONDS
         movie = pc.myHUD.GetHUDMovie()
@@ -464,7 +562,15 @@ def tick(pc, pawn, ours: bool) -> None:
     if now < _slot_next:
         return
     _slot_next = now + SLOT_POLL_SECONDS
-    maker = _active_boost(pc)
+    from . import skills
+    if int(pc.WorldInfo.NetMode) == 3:       # a joined Jack: his boost skills run on the host, which says which is on
+        maker = _client_boost(pc, pawn, now)
+    elif skills.grade("SponsoredBy", pc) <= 0:
+        maker = ""                           # no points: no boost to look for (eight skill lookups four times a second)
+    else:
+        maker = _active_boost(pc)
+        if not maker:
+            _slot_next = now + 1.0           # none on yet (no swap since loading): look again in a second
     if maker == _slot_shown:
         return
     if maker:

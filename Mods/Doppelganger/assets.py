@@ -68,8 +68,16 @@ _state = {"phase": "idle", "done": 0, "total": 0, "current": "", "errors": [], "
 _lock = threading.Lock()
 
 
+_outside_log = None                   # build_outside_game's caller's line sink (a mod manager's progress window)
+
+
 def _log(msg: str) -> None:
-    if threading.current_thread() is threading.main_thread() and unrealsdk is not None:
+    if unrealsdk is None:                     # outside the game (build_outside_game, the dev tools): print as it goes
+        if _outside_log is not None:
+            _outside_log(msg)
+        else:
+            print(f"{TAG} {msg}", flush=True)
+    elif threading.current_thread() is threading.main_thread():
         unrealsdk.logging.info(f"{TAG} {msg}")
     else:
         with _lock:
@@ -654,11 +662,15 @@ def _voice_inputs(lang: str, tps_root: str | None) -> dict:
     out = {"source": "tps" if bank else "english", "inspire": inspire_language(), "inputs": {}}
     for group, paths in files.items():
         for f in paths:
+            # Jack's own English pair by its path below OUT_ROOT: a mod manager builds it in the mod's folder and
+            # the game sees the same file under the game folder (MO2, 2026-10-08); an absolute key re-mirrored
+            # every language on the first launch after an install-time build
+            key = os.path.relpath(f, OUT_ROOT).replace(os.sep, "/") if group == "english" else f
             try:
                 st = os.stat(f)
-                out["inputs"][f] = [st.st_size, int(st.st_mtime)]
+                out["inputs"][key] = [st.st_size, int(st.st_mtime)]
             except OSError:
-                out["inputs"][f] = None
+                out["inputs"][key] = None
     return out
 
 
@@ -1408,3 +1420,59 @@ def _command(line: str, cmd_len: int) -> None:
 
 if add_command is not None:
     add_command("doppelsetup", _command)
+
+
+# --- building before the game starts ---------------------------------------------------------------------------
+# The game lists its package files once, at startup, so files built while it runs need a restart before Jack can be
+# played (RESTART_TEXT). A mod manager can build them when it installs the mod instead (Mod Organizer 2's BL2 mod
+# builder plugin, 2026-10-08): the mod sits in its own folder laid out like the game root, so this module's
+# default OUT_ROOT is that folder and only the game's own files (GAME_ROOT) need pointing at the real install.
+def build_outside_game(game_root: str, out_root: str | None = None, tps_root: str | None = None, log=None) -> int:
+    """Build every missing target outside the game. 0: Jack is ready; 1: a file he needs failed or was skipped;
+    2: nothing could be built (no TPS, no manifest, not a BL2 folder). log: a callable taking one line (default
+    print)."""
+    global GAME_ROOT, OUT_ROOT, _outside_log
+    _outside_log = log
+    GAME_ROOT = os.path.abspath(game_root)
+    if out_root:
+        OUT_ROOT = os.path.abspath(out_root)
+    if not os.path.isfile(os.path.join(GAME_ROOT, "Binaries", "Win32", "Borderlands2.exe")):
+        _log(f"{GAME_ROOT} is not a Borderlands 2 folder (no Binaries/Win32/Borderlands2.exe)")
+        return 2
+    if not os.path.isfile(MANIFEST):
+        _log("no assets manifest beside this file: nothing to build")
+        return 2
+    tps = set_tps_path(tps_root) if tps_root else None
+    if tps and not tps.startswith("TPS folder set"):
+        _log(tps)
+        return 2
+    tps = find_tps()
+    if tps is None:
+        _log("Borderlands: The Pre-Sequel was not found; pass --tps <folder>")
+        return 2
+    _log(f"game {GAME_ROOT}; output {OUT_ROOT}; TPS {tps}")
+    ok, todo = plan()
+    todo = drop_unavailable_optional(todo, tps)
+    if not todo:
+        langs = ensure_voice_mirrors()
+        ensure_inspire_language()
+        _log(f"all {len(ok)} game files present" + (f"; voice mirrored for {', '.join(langs)}" if langs else ""))
+        return 0
+    st = build(todo, tps)
+    blocking = [p for p, _ in st["errors"]] + [p for p, _ in st["skipped"]]
+    blocking = [p for p in blocking if p in SLOT_NEEDS]
+    if blocking:
+        _log(f"files Jack needs were not built: {', '.join(blocking)}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    import argparse
+    _parser = argparse.ArgumentParser(description="Build the Doppelganger's game files outside the game.")
+    _parser.add_argument("command", choices=["build"])
+    _parser.add_argument("--game", required=True, help="the Borderlands 2 folder (read: its own packages)")
+    _parser.add_argument("--out", help="where the files go (default: two folders above this file, the mod's root)")
+    _parser.add_argument("--tps", help="the Pre-Sequel folder (default: found through Steam / Epic / GOG)")
+    _args = _parser.parse_args()
+    raise SystemExit(build_outside_game(_args.game, _args.out, _args.tps))

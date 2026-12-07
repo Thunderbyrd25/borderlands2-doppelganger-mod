@@ -364,7 +364,12 @@ ONE_CUSTOMIZATION = "GD_AllCustoms_Doppelganger.Doppel.Head_Ma_Jack08"
 _BOOST_TEMPLATE_NAME_ID = "GD_Level30Character.Mechromancer.Mechromancer30"
 _BOOST_TEMPLATE_PROFILE = "GD_Level30Character.Mechromancer.Profile_Mechromancer30"
 _BOOST_DLC_CHAR_DEF = "GD_Level30Character.AnemoneDLCCharacterDef"
-_BOOST_UI_SORT_ORDER = 12                 # after the six boosted vanilla entries (6..11)
+# Shared roster order (all our character mods, 2026-10-07): normal tiles 6..15 (Jack 6, Zane 7, Wilhelm 8, Aurelia 9,
+# Nisha 10); BL2's level 30 tiles (GD_Level30Character, 6..11) moved up by 100 to 106..111; ours at 112 + that order
+# (Jack 112, Zane 113, Wilhelm 114, Aurelia 115, Nisha 116). UISortOrder is an int: shared values interleaved them.
+_BOOST_UI_SORT_ORDER = 112
+_LEVEL30_PACKAGE = "GD_Level30Character"
+_LEVEL30_SHIFT = 100
 _BOOST_CLASS_MOD = {                      # the class mod entry's definition fields; the part slots stay Gaige's generic ones
     "ItemDefinition": ("ClassModDefinition", "GD_Quince_ClassMods.A_Item_Doppelganger.ClassMod_Doppelganger_CEO"),
     "BalanceDefinition": ("ClassModBalanceDefinition", "GD_Quince_ItemGrades.ClassMods.BalDef_ClassMod_Doppelganger_02_Uncommon"),
@@ -433,9 +438,29 @@ def _build_boosted_profile(template: UObject, class_def: UObject) -> UObject:
     return prof
 
 
+def _shift_vanilla_boosts(willow_globals) -> None:
+    """BL2's level 30 tiles after every normal tile (the shared order above); idempotent, at every registration (their
+    DLC objects can arrive late)."""
+    for n in willow_globals.PlayerNameIdentifiers:
+        try:
+            if n is None or n.UISortOrder >= _LEVEL30_SHIFT:
+                continue
+            top = n
+            while top.Outer is not None:
+                top = top.Outer
+            if top.Name == _LEVEL30_PACKAGE:
+                n.UISortOrder = n.UISortOrder + _LEVEL30_SHIFT
+        except Exception:  # noqa: BLE001
+            continue
+
+
 def _register_boosted_slot(willow_globals, name_id_def: UObject, class_id_def: UObject) -> None:
     global _boost_state
-    if any(c is not None and c.Name == _BOOST_NAME_ID_NAME for c in willow_globals.PlayerNameIdentifiers):
+    _shift_vanilla_boosts(willow_globals)
+    existing = next((c for c in willow_globals.PlayerNameIdentifiers
+                     if c is not None and c.Name == _BOOST_NAME_ID_NAME), None)
+    if existing is not None:
+        existing.UISortOrder = _BOOST_UI_SORT_ORDER
         return
     template_id = _quiet_find("PlayerNameIdentifierDefinition", _BOOST_TEMPLATE_NAME_ID)
     template_prof = _quiet_find("PlayerSaveGame", _BOOST_TEMPLATE_PROFILE)
@@ -1046,6 +1071,29 @@ def _force_licensed_to_save_game(
 _logged_mesh_lookup_failure = False
 _swapped_pawn_names: set[str] = set()
 
+# Jack's pawn is Gaige's (our streaming package's Pawn_Mechromancer is her archetype: BaseEyeHeight 62, EyeHeight 77),
+# so the first-person camera sat at her height (user, 2026-10-02). TPS's Quince_Doppel_Streaming.Pawn_Doppelganger has
+# 71 / 80. Set on the live pawn when his body goes on, re-checked every few seconds (a crouch or a vehicle ends on the
+# pawn's own values), and on other players' Jacks for a co-op host (the server aims their shots from the eye).
+JACK_BASE_EYE_HEIGHT = 71.0
+JACK_EYE_HEIGHT = 80.0
+_eye_check_next = 0.0
+
+
+def apply_eye_height(pawn) -> bool:
+    """Jack's eye height on a player pawn; True when something was changed."""
+    try:
+        if abs(float(pawn.BaseEyeHeight) - JACK_BASE_EYE_HEIGHT) < 0.01:
+            return False
+        before = float(pawn.BaseEyeHeight)
+        pawn.BaseEyeHeight = JACK_BASE_EYE_HEIGHT
+        if abs(float(pawn.EyeHeight) - before) < 0.01 or float(pawn.EyeHeight) < JACK_BASE_EYE_HEIGHT:
+            pawn.EyeHeight = JACK_EYE_HEIGHT
+        diag.info(f"[Doppelganger] eye height on {pawn.Name}: base {before:.0f} -> {JACK_BASE_EYE_HEIGHT:.0f}")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
 
 _jack_elsewhere_cache: tuple[float, bool] = (0.0, False)
 
@@ -1212,6 +1260,11 @@ def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
 
     if pawn.Name in _swapped_pawn_names:      # the common frame: swapped already, nothing to look up
         _anim_recache_tick(pawn)
+        global _eye_check_next
+        now = time.monotonic()
+        if now >= _eye_check_next:
+            _eye_check_next = now + 3.0
+            apply_eye_height(pawn)
         return
     jack_pawn = _safe_find_object("WillowPlayerPawn", f"{_STREAMING_PACKAGE_NAME}.Pawn_Mechromancer")
     if jack_pawn is None:
@@ -1226,6 +1279,7 @@ def mesh_tick(obj: UObject, pawn: UObject | None, ours: bool) -> None:
     if pawn.Name in _swapped_pawn_names:
         return
     _swapped_pawn_names.add(pawn.Name)
+    apply_eye_height(pawn)
 
     # Reuses Gaige's own real, already-correctly-compiled material object and just has its
     # texture parameters edited in place (in the .upk itself) to point at Jack's imported
@@ -1732,9 +1786,12 @@ def _fix_unloaded_dlc_load_result(
         )
         try:
             from . import progression          # the shared level gate follows the save being loaded
-            progression.set_gate_for(is_ours, "save load")
+            progression.set_gate_for(is_ours, "save load",
+                                     other_mod=not is_ours and progression.modded_class_def(class_def))
         except Exception:  # noqa: BLE001
             pass
+        global _menu_save_is_jack
+        _menu_save_is_jack = bool(is_ours)
         if is_ours:
             from . import customs
             diag.info("[Doppelganger] customs: Jack save load: " + customs.register(for_jack=True))
@@ -1998,7 +2055,10 @@ def _attach_wrist_lasers_to(mesh_comp: UObject, owner_name: str) -> list[UObject
 # never the live pawn, so the props above never reached them. Attach after the stand-in's
 # body composition is built; whether they show follows Merger's points; from the local
 # controller when the stand-in is the local player's, else from the stand-in's save game.
-_JACK_BODY_MESH_PREFIX = "Skel_Doppel_Body"
+# Jack's body skeletons: the player's (Quince_Char_Doppelganger.Mesh.Skel_Doppelganger_Body) and the Digi-Jacks'
+# (Char_Quince_Doppel.Mesh.Skel_Doppel_Body). This was "Skel_Doppel_Body" alone, which the player's never matched, so
+# a remote Jack never got his wrist lasers once they waited for his skeleton (2026-10-06). A tuple: str.startswith.
+_JACK_BODY_MESH_PREFIX = ("Skel_Doppelganger_Body", "Skel_Doppel_Body")
 _standin_wrist_components: dict[str, list[UObject]] = {}
 
 
@@ -2543,7 +2603,103 @@ def _register_on_frontend_start(obj: UObject, args: WrappedStruct, ret: None, fu
             unrealsdk.logging.error("[Doppelganger] Money Is Power menu reset: " + traceback.format_exc().splitlines()[-1])
 
 
+# Quick Startup (juso/mopioid, 2026-10-06 compat): its POST hook on FrontendGFxMovie:Start calls LaunchSaveGame on the
+# spot, so the save loads without the main menu ever settling. What normally happens at the menu must be done by then:
+# the bundle and the roster registration (done above, at the same Start, PRE), and the class mods' asset libraries,
+# which classmods sets up at the menu's NotifyDlcRefreshComplete (a save holding one of our COMs decodes through them).
+# Each step is once per session, so the normal Continue click goes straight through.
+# A Jack save launched before his files can be read crashed the game (a player with Quick Startup, 2026-10-09: "I/O
+# failure operating on 'CD_Doppelganger_Head_Jack002_SF'", and the same failure from inside our Python). His head and
+# skin packages sit in Gaige's DLC folder, which the engine indexes in BL2's compat pass 10-50 s after the main menu
+# appears when the Mechromancer DLC is not owned; after an update our build also rewrites files in the background for
+# a while. Quick Startup launches the save the moment the menu starts, and a fast Continue click can do the same. So a
+# Jack save's launch waits until the build is done, his DLC bundle is installed and his head packages load by name,
+# then goes ahead by itself (or after LAUNCH_HOLD_MAX seconds, whatever the state).
+LAUNCH_HOLD_MAX = 90.0
+_menu_save_is_jack = False
+_held_launch: dict | None = None          # {"movie": path, "playthrough": n, "since": t, "next": t}
+_releasing = False
+
+
+def _jack_files_ready() -> str:
+    """'' when a Jack save may launch, else what it is waiting for."""
+    from . import assets, customs
+    if assets.busy():
+        return "Jack's files are still being built"
+    if dlcbundle.installed_on_disk() and not dlcbundle._installed:
+        return "Jack's DLC bundle is not installed yet"
+    leaf = customs.DEFAULT_CD_PACKAGES[0]
+    if customs._find("CustomizationData_Head", f"{leaf[:-3]}.Default") is not None:
+        return ""
+    try:                                       # by name, the way the engine loads an equipped head
+        if unrealsdk.load_package(leaf) is not None:
+            return ""
+    except Exception:  # noqa: BLE001
+        pass
+    return "Jack's head packages are not indexed yet (BL2's DLC pass)"
+
+
+@hook("WillowGame.WillowGameViewportClient:Tick", Type.POST, hook_identifier="doppel_launch_hold_tick")
+def _launch_hold_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    global _held_launch, _releasing
+    if _held_launch is None:
+        return
+    now = time.monotonic()
+    if now < _held_launch["next"]:
+        return
+    _held_launch["next"] = now + 0.5
+    waiting = _jack_files_ready()
+    timed_out = now - _held_launch["since"] >= LAUNCH_HOLD_MAX
+    if waiting and not timed_out:
+        return
+    held, _held_launch = _held_launch, None
+    unrealsdk.logging.info(f"[Doppelganger] launching the held Jack save after {now - held['since']:.1f}s"
+                           + (f" (gave up waiting: {waiting})" if waiting else ""))
+    try:
+        movie = unrealsdk.find_object("FrontendGFxMovie", held["movie"])
+        if movie is None:
+            return
+        _releasing = True
+        try:
+            movie.LaunchSaveGame(PlayThrough=held["playthrough"])
+        finally:
+            _releasing = False
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.error("[Doppelganger] held launch failed: " + traceback.format_exc().splitlines()[-1])
+
+
+@hook("WillowGame.FrontendGFxMovie:LaunchSaveGame", Type.PRE, hook_identifier="doppel_launch_save_ready")
+def _ready_before_launch(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction):
+    diag.hcrumb("characterslot._ready_before_launch")
+    global _held_launch
+    if _menu_save_is_jack and not _releasing:
+        waiting = _jack_files_ready()
+        if waiting:
+            if _held_launch is None:
+                try:
+                    playthrough = int(args.PlayThrough)
+                except Exception:  # noqa: BLE001
+                    playthrough = 0
+                now = time.monotonic()
+                _held_launch = {"movie": obj._path_name(), "playthrough": playthrough, "since": now, "next": now + 0.5}
+                unrealsdk.logging.info(f"[Doppelganger] Jack save launch held: {waiting}; it goes ahead by itself")
+            return Block
+    _early_register("FrontendGFxMovie:LaunchSaveGame")
+    try:
+        from . import classmods, rooting
+        if not classmods._done:
+            if not rooting.sentinel_resident():
+                diag.info("[Doppelganger] at LaunchSaveGame: " + rooting.refresh("class mods", load=True))
+            diag.info("[Doppelganger] at LaunchSaveGame (before the menu's DLC refresh): class mods " + classmods.setup())
+        # before the save's items exist: an item works out its card lines once, at creation (UCP compat)
+        unrealsdk.logging.info("[Doppelganger] at LaunchSaveGame: class mod cards: " + classmods.presentations_before_launch())
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.error("[Doppelganger] class mods at LaunchSaveGame: " + traceback.format_exc().splitlines()[-1])
+
+
 ALL_HOOKS = (
+    _ready_before_launch,
+    _launch_hold_tick,
     _register_on_save_helper_init,
     _register_on_save_list,
     _register_on_frontend_start,
@@ -2581,3 +2737,32 @@ dlcbundle.on_installed(ensure_our_packages_loaded)
 # True while the mod's own import is running (set False by __init__ afterwards):
 # registration must not trigger a DLC install in that window.
 _import_phase = True
+
+
+# --- this machine's own controller -------------------------------------------------------------------------------
+# PlayerTick-driven upkeep is for this machine's player. On a co-op host the hook may also run for joined players'
+# controllers, and digijack's tick resets every cast global when the ticking controller has no pawn - a joined Jack
+# dying would wipe the running cast (co-op survey, 2026-10-06). The cast logic drives the caster through its own
+# stored controller, so nothing needs a remote controller's tick. The local controller's address is re-read once a
+# second, so the per-frame check is one address compare.
+_local_pc_addr = None
+_local_pc_until = 0.0
+
+
+def is_local_controller(pc) -> bool:
+    global _local_pc_addr, _local_pc_until
+    if pc is None:
+        return False
+    now = time.monotonic()
+    if now >= _local_pc_until:
+        _local_pc_until = now + 1.0
+        try:
+            from mods_base import get_pc
+            local = get_pc()
+            _local_pc_addr = local._get_address() if local is not None else None
+        except Exception:  # noqa: BLE001
+            _local_pc_addr = None
+    try:
+        return _local_pc_addr is None or pc._get_address() == _local_pc_addr
+    except Exception:  # noqa: BLE001
+        return True

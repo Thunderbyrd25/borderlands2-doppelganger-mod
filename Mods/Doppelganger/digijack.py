@@ -97,6 +97,7 @@ from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
 from .characterslot import is_doppelganger
 from . import characterslot
+from . import coopnet         # co-op: a joined caster's tap / hold, and his cast state (coopnet.py)
 from . import skills          # TPS-only skill events / attributes bridged from Python (Promote the Ranks, Leadership, ...)
 from . import dlcbundle
 from . import rooting        # keeps the streaming package's content resident (RF_RootSet ObjectReferencer)
@@ -766,7 +767,8 @@ def _diag_take_damage(obj: UObject, args: WrappedStruct, ret: None, func: BoundF
     if not _is_digijack_pawn(obj):
         return
     try:
-        skills.on_clone_damaged(obj, float(args.Damage), args.InstigatedBy)
+        with using_clone(obj):
+            skills.on_clone_damaged(obj, float(args.Damage), args.InstigatedBy)
     except Exception:
         unrealsdk.logging.error("[Doppelganger] skills.on_clone_damaged failed: " + traceback.format_exc().splitlines()[-1])
     if _damage_logged >= 40:
@@ -788,8 +790,21 @@ def _diag_died(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction
         try:
             killer = args.Killer
             kp = killer.Pawn if killer is not None else None
-            if kp is not None and _is_digijack_pawn(kp):
-                skills.on_clone_killed(obj, kp)
+            ours = kp is not None and _is_digijack_pawn(kp)
+            owner = None
+            if ours:
+                owner = key_for_clone(kp)
+                with _using(owner):
+                    skills.on_clone_killed(obj, kp)
+            elif _is_clone_controller(killer):
+                ours = True
+                owner = _clone_controller_owner(killer)
+                with _using(owner):
+                    skills.on_clone_killed(obj, None)
+            # the engine credits Jack itself while the killer still has a pet pawn with a master (WillowAIPawn.Died)
+            engine_credits = kp is not None and getattr(kp, "PlayerMasterPRI", None) is not None
+            if ours and not engine_credits:
+                _credit_orphan_kill(obj, owner)
         except Exception:
             unrealsdk.logging.error("[Doppelganger] clone-kill bridge failed: " + traceback.format_exc().splitlines()[-1])
         try:
@@ -997,14 +1012,7 @@ def _bind_jack_dialog(controller: UObject | None = None) -> bool:
             if name_tag is not None:
                 body.DialogName = name_tag
             if body_path.endswith("BodyClass_Mechromancer"):
-                start = _find_object_any(JACK_BREATHING[0], "AkEvent")
-                stop = _find_object_any(JACK_BREATHING[1], "AkEvent")
-                try:
-                    if start is not None and stop is not None and len(body.BreathingLoops):
-                        body.BreathingLoops[0].StartAkEvent = start
-                        body.BreathingLoops[0].StopAkEvent = stop
-                except Exception:
-                    unrealsdk.logging.error("[Doppelganger] dialog: breathing loop swap failed: " + traceback.format_exc())
+                _apply_breathing(body)
                 menu = _find_object_any(JACK_MENU_SELECT, "AkEvent")
                 if menu is not None:
                     try:
@@ -1132,7 +1140,8 @@ def _apply_coordinated_effect(pawn: UObject | None, effect_path: str, enable: bo
         return False
     effect = _find_object_any(effect_path, "CoordinatedEffectDefinition")
     if effect is None:
-        diag.info(f"[Doppelganger] coordinated effect {label or effect_path}: not found, skipped")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] coordinated effect {label or effect_path}: not found, skipped")
         return False
     coord = _effect_coordinator()
 
@@ -1155,13 +1164,16 @@ def _apply_coordinated_effect(pawn: UObject | None, effect_path: str, enable: bo
         unrealsdk.logging.error(f"[Doppelganger] coordinated effect {label or effect_path} behaviour failed:" + chr(10) + traceback.format_exc())
     state = running()
     if not enable:
-        diag.info(f"[Doppelganger] coordinated effect {label or effect_path} disable -> {pawn}")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] coordinated effect {label or effect_path} disable -> {pawn}")
         return True
     if state is None:
-        diag.info(f"[Doppelganger] coordinated effect {label or effect_path} -> {pawn} (coordinator {coord}: cannot verify)")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] coordinated effect {label or effect_path} -> {pawn} (coordinator {coord}: cannot verify)")
         return True
     if state:
-        diag.info(f"[Doppelganger] coordinated effect {label or effect_path} -> {pawn}: running (behaviour route)")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] coordinated effect {label or effect_path} -> {pawn}: running (behaviour route)")
         return True
     # behaviour route did nothing: push it on the coordinator ourselves
     try:
@@ -1171,7 +1183,8 @@ def _apply_coordinated_effect(pawn: UObject | None, effect_path: str, enable: bo
         unrealsdk.logging.error(f"[Doppelganger] coordinated effect {label or effect_path} PushEffect failed:" + chr(10) + traceback.format_exc())
         duration = None
     state = running()
-    diag.info(f"[Doppelganger] coordinated effect {label or effect_path} -> {pawn}: behaviour route NOT running; PushEffect -> {duration}, running={state}")
+    if diag.enabled:
+        diag.info(f"[Doppelganger] coordinated effect {label or effect_path} -> {pawn}: behaviour route NOT running; PushEffect -> {duration}, running={state}")
     return bool(state)
 
 
@@ -1186,7 +1199,8 @@ def _apply_digijack_materials(pawn: UObject) -> None:
         try:
             comp = getattr(pawn, comp_name, None)
             if comp is None or mic is None:
-                diag.info(f"[Doppelganger] digijack material skipped: {comp_name} comp={comp} mic={mic}")
+                if diag.enabled:
+                    diag.info(f"[Doppelganger] digijack material skipped: {comp_name} comp={comp} mic={mic}")
                 continue
             comp.SetMaterial(ElementIndex=0, Material=mic)
         except Exception:
@@ -1353,6 +1367,7 @@ _dumped_name_state = False
 
 _active = False
 _pc: UObject | None = None
+_pc_path: str | None = None    # the last caster's controller path (co-op: a joined Jack casts on the host)
 _live_pc: UObject | None = None    # the controller from the last PlayerTick; see _game_now
 _action_skill: UObject | None = None
 _bar_hidden_until = 0.0
@@ -1472,15 +1487,397 @@ def _game_now() -> float:
     # are the same object in play; they differ for the frames after a save and quit, where the
     # cached one has been freed with its world and reading through it is an access violation that
     # the except below cannot catch (2026-09-23).
+    global _gnow_memo
+    memo = _gnow_memo
+    if memo is not None and memo[0] == _frame_token and time.perf_counter() - memo[1] < 0.1:
+        return memo[2]
     try:
-        return float((_live_pc or _pc).WorldInfo.TimeSeconds)
+        value = float((_live_pc or _pc).WorldInfo.TimeSeconds)
     except Exception:
         return time.monotonic()
+    _gnow_memo = (_frame_token, time.perf_counter(), value)
+    return value
+
+
+# WorldInfo.TimeSeconds is two engine reads (~0.1 ms) and was read many times a frame (the tick, the lifecycle, the
+# duration bar three times per update): the first read of a frame is kept for the rest of it. _frame_token moves at
+# every PlayerTick; the 0.1 s wall-clock limit covers frames where it does not (menus, a paused game).
+_frame_token = 0
+_gnow_memo = None
+
+
+def _same(a, b) -> bool:
+    """Two UObjects are the same object (by address; never None == None)."""
+    try:
+        return a is not None and b is not None and a._get_address() == b._get_address()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _is_cast_skill(obj) -> bool:
+    """The ActionSkill of the cast this file is running. In co-op every player's action skill fires these hooks on
+    the host, and checking only `_active` let a joined player's skill end or tick the running cast (2026-10-06)."""
+    return _active and _same(obj, _action_skill)
+
+
+# --- one cast record per Jack (co-op phase 2, 2026-10-06) ----------------------------------------------------------
+# Every Jack's action skill runs on the host, and this file kept ONE set of globals for "the cast", so only one Jack
+# could cast at a time. Each Jack (keyed by his controller's path) now has his own record of the per-cast globals below
+# (and of skills.py's). The record of whoever an event belongs to is loaded into the module globals before the existing
+# code runs, and this machine's own player's record is loaded again after (_rest). Solo there is only one record, and
+# every switch is a no-op. Shared: caches, logging, the clone-path dicts and queues that are a union by nature.
+_CAST_DEFAULTS = {
+    "_active": False, "_pc": None, "_pc_path": None, "_action_skill": None,
+    "_last_tick_time": None, "_last_decay_apply_time": None, "_last_spawn_attempt_time": None, "_started_time": None,
+    "_clones": list, "_skill_duration": None, "_duration_expired": False, "_set_action_skill_time_failed": False,
+    "_skill_has_deathtrap": False, "_cast_yaw": None, "_repositioned_native": False,
+    "_initial_spawns": 0, "_spawn_serial": 0, "_start_time_logged": False, "_last_live_start": 0.0,
+    "_logged_deferred_time": False, "_hud_bar_enabled": False, "_hud_tick_failed": False, "_bar_hidden_until": 0.0,
+    "_live_start_next": 0.0, "_live_start_value": 0.0, "_duration_next": 0.0, "_last_end_facts": dict,
+    "_bar_clip": None, "_bar_last_frame": None, "_bar_failed": False, "_bar_disable_at": None,
+    "_bar_ended_early": False, "_bar_disable_skill": None,
+    "_end_deadline": None, "_early_end_refund": 0.0, "_end_began_at": None, "_end_sound_played": False,
+    "_retire_paths": list, "_retire_started": None,
+    "_refund_last_time": None, "_refund_window_part": 0.0, "_refund_window_start": None, "_refund_instant": 0.0,
+    "_refund_paid": 0.0, "_refund_direction": 0, "_refund_rate_value": 0.0,
+    "_coop_sent_at": 0.0,           # when this cast's clock last went to its (joined) caster
+    # cached off the cast's own native DeathTrap (templates for its clones; nulled at its end)
+    "_cached_mesh_component": None, "_cached_max_health": None, "_cached_pool_manager": None,
+    "_cached_ai_class": None, "_cached_actor_class": None,
+}
+_SKILLS_CAST_DEFAULTS = {
+    "_bolster_grade_at_start": 0, "_clone_deaths_this_cast": 0, "_clone_slot": 0,
+    "_omm_used": False, "_omm_queue": list, "_omm_shot": dict, "_omm_notes": list,
+    "_leadership_used": False, "_leadership_was_down": False,
+    "_kill_skills_until": 0.0, "_kill_skill_probe_at": 0.0, "_kill_timer_seen": None,
+    "_collab_pushed": None, "_collab_due": 0.0, "_collab_next": 0.0,
+}
+_coop_sent_at = 0.0
+_casts: dict = {}               # controller path -> saved record (every Jack's but the loaded one)
+_loaded_key: str | None = None  # whose record is in the globals now
+_secondary = False              # the tick's per-cast pass for a record that is not this machine's player's
+
+
+def _fresh(defaults: dict) -> dict:
+    return {k: (v() if callable(v) else v) for k, v in defaults.items()}
+
+
+def _capture() -> dict:
+    g = globals()
+    rec = {k: g[k] for k in _CAST_DEFAULTS}
+    rec["__skills__"] = {k: getattr(skills, k) for k in _SKILLS_CAST_DEFAULTS}
+    return rec
+
+
+def _install(rec: dict) -> None:
+    g = globals()
+    for k in _CAST_DEFAULTS:
+        g[k] = rec[k]
+    for k, v in rec["__skills__"].items():
+        setattr(skills, k, v)
+
+
+def _record_live(rec: dict) -> bool:
+    """Work left: the cast, its clones, its end and its refund (paid after the skill ends), its bar, a volley."""
+    return bool(rec["_active"] or rec["_clones"] or rec["_end_deadline"] is not None or rec["_early_end_refund"]
+                or rec["_refund_window_start"] is not None or rec["_bar_disable_at"] is not None or rec["_retire_paths"]
+                or rec["__skills__"]["_omm_queue"])
+
+
+def _switch(key: str | None) -> None:
+    global _loaded_key
+    if key == _loaded_key:
+        return
+    cur = _capture()
+    if _record_live(cur):
+        owner = _loaded_key or cur["_pc_path"]
+        if owner:
+            _casts[owner] = cur
+    rec = _casts.pop(key, None) if key else None
+    if rec is None:
+        rec = _fresh(_CAST_DEFAULTS)
+        rec["__skills__"] = _fresh(_SKILLS_CAST_DEFAULTS)
+    _install(rec)
+    _loaded_key = key
+
+
+def _local_key() -> str | None:
+    try:
+        from mods_base import get_pc
+        pc = get_pc()
+        return pc._path_name() if pc is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rest() -> None:
+    """This machine's player's record back in the globals (what input, the HUD and the console act on)."""
+    _switch(_local_key())
+
+
+class _using:
+    """with _using(key): the record of `key` loaded for the block, this machine's player's after."""
+
+    def __init__(self, key):
+        self.key = key
+
+    def __enter__(self):
+        if self.key:
+            _switch(self.key)
+        return self
+
+    def __exit__(self, *exc):
+        if self.key:
+            _rest()
+        return False
+
+
+def using_key(key):
+    return _using(key)
+
+
+def _all_records() -> list:
+    """(key, record) for every record, the loaded one as a live view."""
+    out = [(_loaded_key, None)]
+    out += list(_casts.items())
+    return out
+
+
+def _key_for_skill(obj) -> str | None:
+    if _same(obj, _action_skill):
+        return _loaded_key or _pc_path
+    for k, rec in _casts.items():
+        if _same(obj, rec["_action_skill"]):
+            return k
+    return None
+
+
+def _key_for_clone_path(path: str) -> str | None:
+    if not path:
+        return None
+    if any(e.get("path") == path for e in _clones):
+        return _loaded_key or _pc_path
+    for k, rec in _casts.items():
+        if any(e.get("path") == path for e in rec["_clones"]):
+            return k
+    return None
+
+
+def key_for_clone(pawn) -> str | None:
+    try:
+        return _key_for_clone_path(pawn._path_name()) if pawn is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def using_clone(pawn):
+    return _using(key_for_clone(pawn))
+
+
+def all_clone_entries() -> list:
+    """Every cast's clone entries (the shared watchdogs, projectile suppression and address sets)."""
+    out = list(_clones)
+    for rec in _casts.values():
+        out.extend(rec["_clones"])
+    return out
+
+
+def any_cast_active() -> bool:
+    return _active or any(rec["_active"] for rec in _casts.values())
+
+
+def _other_casts_live() -> bool:
+    return any(_record_live(rec) for rec in _casts.values())
+
+
+def _cast_controller():
+    """The loaded cast's controller, found by path (never a held object)."""
+    if not _pc_path:
+        return None
+    try:
+        return unrealsdk.find_object("WillowPlayerController", _pc_path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _cast_is_local() -> bool:
+    """The loaded cast is this machine's player's: only that one drives this machine's HUD bar."""
+    return not _pc_path or _pc_path == _local_key()
+
+
+def _prune_departed() -> None:
+    """A Jack who left took his controller with him: his record's clones are dropped untouched, the record goes."""
+    for k in list(_casts):
+        try:
+            gone = unrealsdk.find_object("WillowPlayerController", k) is None
+        except Exception:  # noqa: BLE001
+            gone = True
+        if gone:
+            rec = _casts.pop(k)
+            n = len(rec["_clones"])
+            unrealsdk.logging.info(f"[Doppelganger] co-op: {k.split('.')[-1]} left; {n} Digi-Jack reference(s) of his dropped")
+
+
+# --- a client's own HUD bar, from the host's clock -----------------------------------------------------------------
+_client_skill_path: str | None = None
+_client_bar_on = False
+
+
+def _on_client(pc) -> bool:
+    try:
+        return int(pc.WorldInfo.NetMode) == 3
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _same_path(obj, path: str) -> bool:
+    try:
+        return obj is not None and obj._path_name() == path
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _client_bar_begin(skill) -> None:
+    global _client_skill_path
+    try:
+        _client_skill_path = skill._path_name()
+    except Exception:  # noqa: BLE001
+        _client_skill_path = None
+
+
+def _client_bar_end(why: str) -> None:
+    global _client_bar_on, _client_skill_path
+    if _client_bar_on or _client_skill_path:
+        try:
+            from mods_base import get_pc
+            if SKILL_END_SOUND and get_pc().Pawn is not None:
+                _play_sound(get_pc().Pawn, SKILL_END_SOUND, "skill end", not_replicated=True)
+        except Exception:  # noqa: BLE001
+            pass
+    if _client_bar_on:
+        try:
+            from mods_base import get_pc
+            pc = get_pc()
+            skill = unrealsdk.find_object("ActionSkill", _client_skill_path) if _client_skill_path else None
+            body = _player_body(pc)
+            if body is not None and skill is not None:
+                body.NotifyHUDOfEnableActionSkill(Skill=skill, bEnable=False)
+        except Exception:  # noqa: BLE001
+            pass
+    _client_bar_on = False
+    _client_skill_path = None
+
+
+def _client_bar_tick(pc) -> None:
+    """On a client: the HUD bar of this player's cast, which runs on the host (coopnet.remote_clock)."""
+    global _client_bar_on
+    clock = coopnet.remote_clock()
+    if clock is None:
+        if _client_bar_on or _client_skill_path:
+            if not coopnet.remote_cast_active():
+                _client_bar_end("cast over")
+        return
+    total, remaining = clock
+    fraction = max(0.0, min(0.99, (total - remaining) / total))
+    try:
+        pc.ActionSkillTime = fraction              # the native bar reads the fraction elapsed (see _drive_duration)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        skill = unrealsdk.find_object("ActionSkill", _client_skill_path) if _client_skill_path else None
+    except Exception:  # noqa: BLE001
+        skill = None
+    if not _client_bar_on and skill is not None:
+        try:
+            body = _player_body(pc)
+            if body is not None:
+                body.NotifyHUDOfEnableActionSkill(Skill=skill, bEnable=True)
+                _client_bar_on = True
+        except Exception:  # noqa: BLE001
+            pass
+    try:                                           # Jack's own bar clip, as _seek_bar_clip draws it for the host
+        movie = pc.myHUD.HUDMovie
+        clip = movie.GetVariableObject(Path=BAR_CLIP_PATH, Type=unrealsdk.find_class("GFxObject")) if movie is not None else None
+        if clip is not None and clip.GetFloat(Member="_totalframes") >= 100:
+            frame = 1 + int(round(min(1.0, (total - remaining) / total) * (BAR_DRAIN_FRAMES - 1)))
+            if int(clip.GetFloat(Member="_currentframe")) != frame:
+                clip.GotoAndStopI(frame=frame)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _coop_clock_tick() -> None:
+    """On the host, for a joined Jack's running cast: his clock to his copy about once a second."""
+    global _coop_sent_at
+    if not _active or _pc is None or _cast_is_local():
+        return
+    now = time.monotonic()
+    if now - _coop_sent_at < 1.0:
+        return
+    _coop_sent_at = now
+    total = (_skill_duration if _skill_duration is not None else ACTION_SKILL_DURATION_FALLBACK) - SKILL_END_MARGIN
+    coopnet.tell_cast(_cast_controller(), True, total, remaining_duration())
+
+
+def _secondary_passes(obj, args) -> None:
+    """The per-cast part of the tick for every other Jack's live record (co-op)."""
+    global _secondary
+    if not _casts:
+        return
+    _prune_departed()
+    for key in list(_casts):
+        if not _record_live(_casts.get(key) or {"_active": False, "_clones": [], "_end_deadline": None,
+                                                "_early_end_refund": 0, "_refund_window_start": None,
+                                                "_bar_disable_at": None, "_retire_paths": [],
+                                                "__skills__": {"_omm_queue": []}}):
+            _casts.pop(key, None)
+            continue
+        with _using(key):
+            _secondary = True
+            try:
+                _on_tick_body(obj, args)
+                try:
+                    skills.cast_tick()
+                except Exception:  # noqa: BLE001
+                    unrealsdk.logging.error("[Doppelganger] co-op cast tick failed: " + traceback.format_exc().splitlines()[-1])
+            finally:
+                _secondary = False
+
+
+def _on_server_start_skill(obj: UObject, args: WrappedStruct, ret, func: BoundFunction):     # retired with phase 2 (not hooked)
+    """One Jack's cast at a time until each Jack has his own cast state (co-op phase 2). Refused at the press - the
+    call every player's action-skill key reaches the host with - like a skill on cooldown: no cooldown spent, nothing
+    started. The guard in _on_started alone let the second Jack's skill start natively with nothing to run or end it,
+    and it sat 'active' with a full bar for good (co-op test, 2026-10-06)."""
+    return None
 
 
 @hook("WillowGame.ActionSkill:OnActionSkillStarted")
 def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     diag.hcrumb("digijack._on_started")
+    try:
+        key = args.TheController._path_name() if is_doppelganger(args.TheController) else None
+    except Exception:  # noqa: BLE001
+        key = None
+    if key is None:
+        return                              # another character's skill: not ours to touch
+    if _on_client(args.TheController):
+        # A joined Jack's cast runs on the host, which spawns his Digi-Jacks and replicates them. His own copy ran it
+        # too and spawned a second pair only he could see (4 on his screen, 2 on the host's; co-op test 2026-10-06).
+        # Here only the skill object is noted: his HUD bar runs from the host's clock (_client_bar_tick).
+        _client_bar_begin(obj)
+        _coop_look_tick(args.TheController, force=True)
+        try:                                # the wrist-tap foley: the host's copy plays on his pawn and skips its owner
+            if SKILL_START_SOUND and args.TheController.Pawn is not None:
+                _play_sound(args.TheController.Pawn, SKILL_START_SOUND, "skill start", not_replicated=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return
+    with _using(key):                       # the caster's own record (co-op phase 2)
+        _on_started_body(obj, args)
+
+
+def _on_started_body(obj: UObject, args: WrappedStruct) -> None:
     global _active, _pc, _action_skill, _started_call_count
     global _started_time, _last_decay_apply_time
     global _last_spawn_attempt_time
@@ -1488,14 +1885,14 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     global _cast_yaw, _repositioned_native
     # Hard gate: everything this file does is scoped to our own character.
     # Without this, every hook here also drove a real Gaige save's Deathtrap.
+    # Another character's cast is not ours to touch: in co-op a joined Gaige's Deathtrap used to switch the running
+    # Jack cast off here (2026-10-06).
     if not is_doppelganger(args.TheController):
-        if _active:
-            _restore_shared_data()
-        _active = False
         return
 
     was_active = _active
     _active = True
+    _refund_reset()
     diag.info("[Doppelganger] cast: OnActionSkillStarted entered")
     try:
         characterslot.refresh_cooldown_pool()
@@ -1508,8 +1905,16 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     # PRE-hook time. The controller is already handed to us directly as a
     # function argument though, so use that instead.
     _pc = args.TheController
+    global _pc_path
+    try:
+        _pc_path = _pc._path_name()     # the caster, found again by path (skills._cast_pc): never a held object
+    except Exception:  # noqa: BLE001
+        _pc_path = None
     _action_skill = obj
     _started_time = _game_now()
+    coopnet.tell_cast(_pc, True)        # a joined caster's copy: his cast runs here, on the host (the clock follows)
+    global _coop_sent_at
+    _coop_sent_at = 0.0
     _t0 = time.perf_counter()
     _bind_jack_dialog()
     _silence_deathtrap_sounds()
@@ -1523,7 +1928,7 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     try:
         if _pc.Pawn is not None:
             if SKILL_START_SOUND:
-                _play_sound(_pc.Pawn, SKILL_START_SOUND, "skill start", not_replicated=True)
+                _play_sound(_pc.Pawn, SKILL_START_SOUND, "skill start", not_replicated=_cast_is_local())
             _t = _lap("start sound", _t)
             if SKILL_START_LINE_TAG:
                 _trigger_dialog(_pc.Pawn, SKILL_START_LINE_TAG, "skill start line")
@@ -1593,9 +1998,10 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
     _hud_bar_enabled = False
     _hud_tick_failed = False
     _bar_reset()
-    _spawn_in_done.clear()
-    _spawn_in_started.clear()
-    _zero_applied.clear()
+    if not _other_casts_live():             # another Jack's clones may be mid spawn-in (keyed by path: a union)
+        _spawn_in_done.clear()
+        _spawn_in_started.clear()
+        _zero_applied.clear()
     _cast_yaw = None
     # Jack's own summon animation (arms + body, 1.0s) is played by the skill's
     # behaviour graph itself: ActionSkill_DeathTrap.BehaviorProviderDefinition_15
@@ -1632,20 +2038,32 @@ def _on_started(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunctio
 @hook("WillowGame.ActionSkill:OnActionSkillEnded")
 def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     diag.hcrumb("digijack._on_ended")
+    if _client_skill_path and _same_path(obj, _client_skill_path):
+        _client_bar_end("skill ended")
+    key = _key_for_skill(obj)
+    if key is None:
+        return
+    with _using(key):
+        _on_ended_body(obj, args)
+
+
+def _on_ended_body(obj: UObject, args: WrappedStruct) -> None:
     global _active, _action_skill
     global _cached_mesh_component, _cached_ai_class, _cached_actor_class, _cached_pool_manager
-    if not _active:
-        # Not our skill; e.g. a real Gaige save's Deathtrap ending. Touching
+    if not _is_cast_skill(obj):
+        # Not our skill; e.g. a real Gaige save's Deathtrap ending, or another co-op player's action skill. Touching
         # anything here would clean up pawns we never spawned.
         return
     _active = False
     _action_skill = None
+    coopnet.tell_cast(_pc, False)
     try:
         skills.on_skill_end(_pc)            # Leadership listens for TPS's OzOnActionSkillEnd
     except Exception:
         unrealsdk.logging.error("[Doppelganger] skills.on_skill_end failed: " + traceback.format_exc())
     _clear_clone_masters("skill ended")     # PRE hook: before the engine's own end handling sees pet pawns
-    _restore_shared_data()
+    if not any_cast_active():               # another Jack's clones still need the Digi-Jack values (co-op)
+        _restore_shared_data()
     global _end_sound_played
     if SKILL_END_SOUND and _pc is not None and not _end_sound_played:
         try:
@@ -1659,7 +2077,7 @@ def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction)
     # once it has had BAR_END_FLOURISH_SECONDS (immediately if no clip).
     if not _bar_ended_early:
         _bar_finish(obj)
-    if _hud_bar_enabled and _bar_disable_at is None and _pc is not None and not _bar_ended_early:
+    if _hud_bar_enabled and _bar_disable_at is None and _pc is not None and not _bar_ended_early and _cast_is_local():
         try:
             body = _player_body(_pc)
             if body is not None:
@@ -1675,8 +2093,9 @@ def _on_ended(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction)
     # confirmed in-game that a plain bHidden=True alone left a permanent,
     # undestroyed pawn that crashed the next activation's spawn attempt.
     _queue_cleanup_all("skill ended")
-    _reskinned_pawns.clear()
-    _dropped_pawns.clear()
+    if not _other_casts_live():
+        _reskinned_pawns.clear()
+        _dropped_pawns.clear()
 
     # The NATIVE pawn needs cleaning up here too. Vanilla Deathtrap despawns
     # itself on skill end, but ours is now configured as a stationary turret
@@ -1842,7 +2261,8 @@ def _ground_watchdog(now: float) -> None:
     half-second samples (doppelclone watch, 2026-09-25). The stationary clone beside it read
     PHYS_None, the state the turret behaviour leaves them in, so that is where a walker goes."""
     global _ground_watch_next, _ground_pinned
-    if not _clones:
+    entries = all_clone_entries()          # every Jack's clones (co-op)
+    if not entries:
         return
     if now < _ground_watch_next:
         return
@@ -1850,11 +2270,8 @@ def _ground_watchdog(now: float) -> None:
     # each clone is looked up once per pass and shared with the head heal: three lookups per clone, four times a
     # second, were a real share of the tick with a crowd of Digi-Jacks out (doppelperf, 9 clones, 2026-09-30)
     pawns = []
-    for e in list(_clones):
-        try:
-            pawn = unrealsdk.find_object("WillowAIPawn", e["path"])
-        except Exception:  # noqa: BLE001
-            pawn = None
+    for e in entries:
+        pawn = _resolve_pawn(e["path"])
         if pawn is not None:
             pawns.append((e, pawn))
     _heal_heads(pawns)
@@ -1949,6 +2366,11 @@ def _clone_watch_tick(now: float) -> None:
 def _clone_command(arg: str) -> None:
     global _clone_watch_until, _clone_watch_next
     arg = arg.strip().lower()
+    if arg == "kill":
+        # every live Digi-Jack through its own death path (nova, Optimism, Leadership...), for testing the death effects
+        killed = [e["path"].rsplit(".", 1)[-1] for e in list(_clones) if kill_clone(e["path"], "doppelclone kill")]
+        unrealsdk.logging.info(f"[Doppelganger] clones: killed {len(killed)} ({', '.join(killed) or 'none alive'})")
+        return
     if arg.startswith("headmode"):
         global CLONE_HEAD_MODE
         bits = arg.split()
@@ -1998,7 +2420,8 @@ def _on_remote_clone_begin(obj: UObject, args: WrappedStruct, ret: None, func: B
             if name.startswith("Default__"):          # an archetype the package map could not deliver
                 diag.info(f"[Doppelganger] remote AI pawn without archetype: {obj._path_name()} body={obj.BodyClass}")
             return
-        _remote_clones[obj._path_name()] = {"badass": name.endswith("Badass"), "dressed": False, "gone": False}
+        _remote_clones[obj._path_name()] = {"badass": name.endswith("Badass"), "dressed": False, "gone": False,
+                                            "seen": time.monotonic(), "ramp_start": None}
         diag.info(f"[Doppelganger] remote clone: {obj._path_name()} ({name})")
     except Exception:  # noqa: BLE001
         pass
@@ -2017,17 +2440,26 @@ def _tend_remote_clones() -> None:
             except Exception:  # noqa: BLE001
                 hidden = bool(pawn.bHidden)
         if pawn is not None and not st["dressed"]:
-            st["dressed"] = True
+            # its owner, side and look come in the host's tag (see _tag_clone); without one in time (an older host,
+            # no networking) the default look. The spawn-in ramp is driven here below: a per-pawn instance left at the
+            # curve's start draws nothing (the badass was invisible on the client before there was a driver, 2026-09-17)
+            tag = _take_clone_tag(pawn)
+            if tag is not None or time.monotonic() - st.get("seen", 0.0) >= CLONE_TAG_WAIT:
+                st["dressed"] = True
+                try:
+                    _dress_remote_clone(pawn, st, tag)
+                except Exception:  # noqa: BLE001
+                    unrealsdk.logging.error("[Doppelganger] remote clone dressing failed: " + traceback.format_exc().splitlines()[-1])
+                    st["ramp_start"] = None
+                    try:
+                        _effect_off(_holo_materials(pawn))
+                    except Exception:  # noqa: BLE001
+                        pass
+        if pawn is not None and st.get("ramp_start") is not None and not st["gone"] and not hidden:
             try:
-                _apply_digijack_materials(pawn)
-                if st["badass"]:
-                    _apply_badass_tint(pawn)
-                # straight to the resting hologram state: the host ramps its clones in over the spawn
-                # curve; a client has no driver for that, and a per-pawn instance left at the curve's
-                # start draws nothing (the badass was invisible on the client, 2026-09-17)
-                _effect_off(_holo_materials(pawn))
+                _drive_remote_spawn_in(pawn, st)
             except Exception:  # noqa: BLE001
-                unrealsdk.logging.error("[Doppelganger] remote clone dressing failed: " + traceback.format_exc().splitlines()[-1])
+                st["ramp_start"] = None
         if pawn is not None and not st["gone"]:
             try:
                 fade = pawn.MatScalarFadeInfo
@@ -2038,6 +2470,7 @@ def _tend_remote_clones() -> None:
                 # the host started its ramp: the death burst for the short dissolve, the de-summon
                 # particles for the long one; its death sound comes replicated with it
                 st["gone"] = True
+                st["ramp_start"] = None
                 st["fade"] = (time.monotonic(), float(fade.StartValue), float(fade.EndValue), max(0.05, float(fade.FadeTime)))
                 try:
                     if float(fade.FadeTime) <= DEATH_DISSOLVE_SECONDS + 0.05:
@@ -2097,6 +2530,22 @@ def _tick_lap(name: str, t0: float) -> float:
 
 @hook("WillowGame.WillowPlayerController:PlayerTick")
 def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
+    if not characterslot.is_local_controller(obj):
+        return                         # a joined player's controller on the host: the cast is driven through _pc
+    pawn_cache_begin()                 # see _resolve_pawn: for this call only
+    try:
+        _rest()                        # this machine's player's record
+        if _client_skill_path or coopnet.remote_cast_active():
+            _client_bar_tick(obj)      # a client: this player's cast runs on the host
+        if _on_client(obj):
+            _coop_look_tick(obj)       # a client: my Digi-Jack look, for the host's copies of my clones
+        _on_tick_body(obj, args)
+        _secondary_passes(obj, args)   # every other Jack's live cast (co-op)
+    finally:
+        pawn_cache_end()
+
+
+def _on_tick_body(obj: UObject, args: WrappedStruct) -> None:
     diag.hcrumb("digijack._on_tick")
     global _last_tick_time, _heartbeat_accum, _active, _pc, _action_skill, _live_pc
     global _cached_mesh_component, _cached_max_health, _cached_pool_manager, _cached_ai_class, _cached_actor_class
@@ -2120,7 +2569,8 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     _step("tick in")
     _ts = time.perf_counter()          # doppelperf: each _lap names the block that just ran
     _live_pc = obj                # see _game_now: the one controller that is certainly not stale
-    assets.poll()                 # the background asset build's log lines, and the DLC install once it is done
+    if not _secondary:
+        assets.poll()             # the background asset build's log lines, and the DLC install once it is done
     # Whether this is really gameplay, settled before anything below can reach a cached object.
     # The steps in this prelude deliberately run outside the _active check, and the reset that
     # clears every cache is further down, so each of them used to run once more after a save and
@@ -2137,7 +2587,8 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # freed controller or pawn is an access violation, not an exception (crash in
     # enum_as_py_enum on quitting after a Pumpkin-head cast, 2026-09-25).
     _now_tick = time.monotonic()
-    if obj.Pawn is not None:
+    _tick_pawn = obj.Pawn                  # read once: an engine read costs ~50 us and this was three a frame
+    if _tick_pawn is not None and not _secondary:
         _ground_watchdog(_now_tick)
         _sync_head_slot(_now_tick)
         _prewarm_head(_now_tick)
@@ -2145,33 +2596,41 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         _arrival_watch(_now_tick, obj)
         _clone_watch_tick(_now_tick)
         _head_watch_tick(_now_tick)
-    _ts = _tick_lap("assets poll", _ts)
-    in_play = obj.Pawn is not None
-    if _remote_clones:
+    _ts = _tick_lap("assets+watchdogs", _ts)
+    in_play = _tick_pawn is not None
+    if _remote_clones and not _secondary:
         _tend_remote_clones()
     _ts = _tick_lap("remote clones", _ts)
-    remotejack.tick(obj)          # other players' Jacks: their Merger beams and wrist-laser props (co-op only, returns at once otherwise)
+    if not _secondary:
+        remotejack.tick(obj)      # other players' Jacks: their Merger beams and wrist-laser props (co-op only, returns at once otherwise)
     _ts = _tick_lap("remote jack", _ts)
-    if _pending_cleanup and in_play:
+    if _pending_cleanup and in_play and not _secondary:
         try:
             _drain_pending_cleanup()
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] drain failed:\n{traceback.format_exc()}")
     # Jack's voice from the first line, not the first cast (cheap: returns at once when bound / throttled).
-    _ts = _tick_lap("deferred end", _ts)
+    _ts = _tick_lap("pending cleanup", _ts)
     if in_play:
-        _refresh_clone_addrs()  # which pawns' attack loops are tracked (cheap: one lookup per clone)
+        if not _secondary:
+            _refresh_clone_addrs()  # which pawns' attack loops are tracked (every cast's clones)
         _retire_tick()          # a recall ends the skill as soon as no clone has an attack callback queued
         _finish_deferred_end()  # runs even when nothing was queued, so the deferred deactivation cannot get stuck
         _retire_watch_tick()
-        _forget_retired()
-        _apply_cooldown_refund_tick(obj)
+        if not _secondary:
+            _forget_retired()
+        _apply_cooldown_refund_tick(_cast_controller() or obj)   # the caster's cooldown (co-op: not the host's)
+    _ts = _tick_lap("addrs+retire+refund", _ts)
+    if not _secondary:
+        _reap_zombies()
     _ts = _tick_lap("reap", _ts)
-    _reap_zombies()
+    if not _secondary:
+        _bind_jack_dialog(obj)
     _ts = _tick_lap("dialog bind", _ts)
-    _bind_jack_dialog(obj)
 
-    if obj.Pawn is None:
+    if _tick_pawn is None and _secondary:
+        return                     # this machine's player is not in the world: the primary pass decides
+    if _tick_pawn is None:
         # Unpossessed but still in the same world: the SDK photo mode (Unpossess + ServerSpectate +
         # bPlayersOnly on P, Possess on the way out) and spectating. The clones are still there, so
         # nothing is stale; they are just not driven until the pawn is back. Resetting here left
@@ -2188,11 +2647,14 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
             _active = False
             _pc = None
             _action_skill = None
+            coopnet.reset()
+            _casts.clear()                  # every Jack's record goes with the world
             _last_tick_time = None
             _clones.clear()
+            _clone_controllers.clear()      # controller paths start over with the next world
             _duration_expired = False
             _skill_duration = None
-            _early_end_refund = 0.0
+            _refund_reset()
             _end_began_at = None
             _retiring_addrs.clear()         # addresses are reused after a map change: never starve a stranger's attack
             _retire_paths.clear()
@@ -2253,7 +2715,7 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
         # A recall now ends the skill while the clones are still digistructing out, and everything below is the
         # active skill's; the fade froze at its first value and the clones stood unfaded until removed (user,
         # 2026-09-29). Their fade runs on real time from its own list, so it keeps going here.
-        if _ending_derez and in_play:
+        if _ending_derez and in_play and not _secondary:
             try:
                 _drive_derez(0.0)
             except Exception:
@@ -2271,58 +2733,57 @@ def _on_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) 
     # (see README). Singleplayer only has one real ticking player controller
     # anyway, so this isn't needed.
     now = time.monotonic()
-    _pt = time.perf_counter()
-    _ts = _tick_lap("bar disable", _ts)
+    _ts = _tick_lap("spike check", _ts)
     if _bar_disable_at is not None:
         try:
             _bar_pending_disable()
         except Exception:
             unrealsdk.logging.error("[Doppelganger] _bar_pending_disable crashed: " + traceback.format_exc())
-    _ts = _tick_lap("tracked fx", _ts)
-    if _tracked_fx:
+    _ts = _tick_lap("bar disable", _ts)
+    if _tracked_fx and not _secondary:
         try:
             _drive_tracked_fx()
         except Exception:
             unrealsdk.logging.error("[Doppelganger] _drive_tracked_fx() crashed: " + traceback.format_exc())
-    _ts = _tick_lap("health sample", _ts)
+    _ts = _tick_lap("tracked fx", _ts)
     gnow = _game_now() if (_active or _ending_derez) else 0.0      # one WorldInfo read per tick, not six
     if _active and LOG_HEALTH_SAMPLES and diag.enabled:
         try:
             _diag_sample_health(gnow)
         except Exception:
             pass
+    _ts = _tick_lap("health sample", _ts)
     if _active or _ending_derez:
         try:
             if _active:
-                _ts = _tick_lap("spawn in", _ts)
                 _drive_spawn_in(gnow)
-                _ts = _tick_lap("spawn lines", _ts)
+                _ts = _tick_lap("spawn in", _ts)
                 _drive_spawn_lines(gnow)
-                _ts = _tick_lap("idle chat", _ts)
+                _ts = _tick_lap("spawn lines", _ts)
                 _drive_idle_chat(gnow)
-            _ts = _tick_lap("derez", _ts)
+                _ts = _tick_lap("idle chat", _ts)
             _drive_derez(gnow if _active else 0.0)
+            _ts = _tick_lap("derez", _ts)
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] _drive_spawn_in() crashed:\n{traceback.format_exc()}")
-    _pt = diag.section("digijack.tick fx+lines+derez", _pt)
-    _ts = _tick_lap("holo", _ts)
     if _active and HOLO_ENABLED:
         try:
             _drive_holo(gnow)
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] _drive_holo() crashed:\n{traceback.format_exc()}")
-    _pt = diag.section("digijack.tick holo", _pt)
+        _ts = _tick_lap("holo", _ts)
     if _last_tick_time is not None and now - _last_tick_time < TICK_INTERVAL:
         return
     _last_tick_time = now
-    _ts = _tick_lap("lifecycle", _ts)
+    _coop_clock_tick()
+    _step("lifecycle")
     try:
         _tick_lifecycle()
     except Exception:
         # Hook callback exceptions appear to be swallowed silently by the
         # dispatcher with no console output; surface them explicitly.
         unrealsdk.logging.error(f"[Doppelganger] _tick_lifecycle() crashed:\n{traceback.format_exc()}")
-    diag.section("digijack.tick lifecycle", _pt)
+    diag.section("digijack.tick lifecycle", _ts)
 
 
 # ---------------------------------------------------------------------------
@@ -2664,11 +3125,32 @@ _head_heals = 0
 _head_refused: set = set()     # clones kept on Jack's default head because the tree would not come off
 
 
+_head_owner_override = None     # a client dressing a replicated clone: its owner's pawn, for that call only
+
+
+def _head_owner_pawn():
+    """The pawn whose head the Digi-Jacks wear: the caster's (found by path), else this machine's player. In co-op a
+    joined Jack's clones are spawned on the host, and read the host's head through _live_pc (2026-10-06)."""
+    if _head_owner_override is not None:
+        return _head_owner_override
+    pc = None
+    if _pc_path:
+        try:
+            pc = unrealsdk.find_object("WillowPlayerController", _pc_path)
+        except Exception:  # noqa: BLE001
+            pc = None
+    pc = pc or _live_pc
+    try:
+        return pc.Pawn if pc is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _head_is_right(pawn: UObject) -> bool:
     """The clone's head is the player's mesh and element 0 draws through a hologram head instance
     (ours, or a per-clone child of it: the spawn ramp and the badass tint make those)."""
     try:
-        src = _live_pc.Pawn.HeadMesh
+        src = _head_owner_pawn().HeadMesh
         head = pawn.HeadMesh
         if src is None or head is None or src.SkeletalMesh is None or head.SkeletalMesh is None:
             return True                           # nothing to compare: leave it alone
@@ -2696,7 +3178,7 @@ def _heal_heads(pawns: list) -> None:
     The race is at the spawn, so a clone is checked for its first HEAD_HEAL_WINDOW seconds only (every clone,
     every pass, for its whole life was a cost that grew with the crowd; perf pass 2026-09-30)."""
     global _head_heals
-    if not pawns or not CLONE_WEARS_PLAYER_HEAD or _live_pc is None or _live_pc.Pawn is None:
+    if not pawns or not CLONE_WEARS_PLAYER_HEAD or _head_owner_pawn() is None:
         return
     gnow = _game_now()
     for e, pawn in pawns:
@@ -2712,7 +3194,7 @@ def _heal_heads(pawns: list) -> None:
             # a live clone keeps the mesh it spawned with: every crash so far came after a head was
             # (re)applied to a clone that was already animating, so a head change takes effect with
             # the next clone and this only repairs the hologram material
-            if pawn.HeadMesh.SkeletalMesh._path_name() != _live_pc.Pawn.HeadMesh.SkeletalMesh._path_name():
+            if pawn.HeadMesh.SkeletalMesh._path_name() != _head_owner_pawn().HeadMesh.SkeletalMesh._path_name():
                 continue
         except Exception:  # noqa: BLE001
             continue
@@ -2790,10 +3272,10 @@ def _apply_player_head(pawn: UObject) -> None:
     Runs before the badass tint and the spawn ramp, which derive their per-clone children from
     whatever sits in element 0."""
     global _head_mic_logged
-    if not CLONE_WEARS_PLAYER_HEAD or _live_pc is None or _live_pc.Pawn is None:
+    if not CLONE_WEARS_PLAYER_HEAD or _head_owner_pawn() is None:
         return
     try:
-        src = _live_pc.Pawn.HeadMesh
+        src = _head_owner_pawn().HeadMesh
         head = pawn.HeadMesh
         if src is None or head is None or src.SkeletalMesh is None:
             return
@@ -2801,7 +3283,7 @@ def _apply_player_head(pawn: UObject) -> None:
             return
         if CLONE_HEAD_MODE == "apply" and (head.SkeletalMesh is None
                                            or head.SkeletalMesh._path_name() != src.SkeletalMesh._path_name()):
-            data = _live_pc.Pawn.HeadCustomizationData
+            data = _head_owner_pawn().HeadCustomizationData
             if data is None:
                 return
             diag.crumb(f"head: ApplyCustomization {data.Name} on {pawn.Name}")
@@ -2884,7 +3366,8 @@ def _apply_badass_tint(pawn: UObject) -> None:
             applied += 1
         except Exception:
             unrealsdk.logging.error("[Doppelganger] badass tint failed: " + traceback.format_exc().splitlines()[-1])
-    diag.info(f"[Doppelganger] badass tint applied to {applied} material instance(s)")
+    if diag.enabled:
+        diag.info(f"[Doppelganger] badass tint applied to {applied} material instance(s)")
 
 
 def _holo_materials(pawn: UObject, lasers_only: bool = False) -> list[UObject]:
@@ -3179,6 +3662,61 @@ def _chatter_changed(value) -> None:
     _chatter_forced = str(value)
 
 
+# Jack's oxygen gasps (setting, off by default; the Enforcer session's request, 2026-11-01): the breathing loop BL2 plays
+# when the shield breaks is the Pre-Sequel's Oz-kit breathing, a loud gasp players found distracting. Off: the loop's
+# start is the same "break" event as its stop, which stops nothing that plays, so the gasp never starts; no empty slot
+# for the engine to meet, and not Gaige's breathing either (the body class is Jack's own copy).
+# The same setting drops the Oz-kit exertion dialog lines (VOBD_PL_* with Jump, Land or Breathing), blocked in
+# skills._on_dialog_chatter for the local Jack (the Enforcer session's second request, 2026-11-01).
+_breathing_option = None
+JACK_BODY_PATH = "GD_Doppelganger_Streaming.BodyClass_Mechromancer"
+EXERTION_PREFIX = "VOBD_PL_"
+EXERTION_WORDS = ("Jump", "Land", "Breathing")
+
+
+def make_breathing_option():
+    global _breathing_option
+    from mods_base import BoolOption
+    _breathing_option = BoolOption(
+        "Jack's oxygen-kit lines", False, "On", "Off",
+        description="Jack's oxygen-kit gasps and grunts: when his shield breaks, and when he jumps and lands.",
+        **diag.on_change(lambda option, value: _breathing_changed(value)))
+    return _breathing_option
+
+
+def exertion_dropped(name: str) -> bool:
+    """A dialog event that the setting drops while off."""
+    return (not _breathing_on() and name.startswith(EXERTION_PREFIX)
+            and any(w in name for w in EXERTION_WORDS))
+
+
+def _breathing_on(value=None) -> bool:
+    if value is not None:
+        return bool(value)
+    return bool(_breathing_option.value) if _breathing_option is not None else False
+
+
+def _apply_breathing(body, value=None) -> None:
+    start = _find_object_any(JACK_BREATHING[0], "AkEvent")
+    stop = _find_object_any(JACK_BREATHING[1], "AkEvent")
+    try:
+        if start is not None and stop is not None and len(body.BreathingLoops):
+            body.BreathingLoops[0].StartAkEvent = start if _breathing_on(value) else stop
+            body.BreathingLoops[0].StopAkEvent = stop
+    except Exception:
+        unrealsdk.logging.error("[Doppelganger] dialog: breathing loop swap failed: " + traceback.format_exc())
+
+
+def _breathing_changed(value) -> None:
+    """Applied with the value handed over (the option's own value is set after this returns)."""
+    try:
+        body = unrealsdk.find_object("BodyClassDefinition", JACK_BODY_PATH)
+    except Exception:  # noqa: BLE001
+        body = None
+    if body is not None:
+        _apply_breathing(body, value)
+
+
 def make_chatter_option():
     global _chatter_option
     from mods_base import SpinnerOption
@@ -3277,7 +3815,8 @@ def _play_death_burst(pawn: UObject, sound: bool = True) -> None:
             unrealsdk.logging.error("[Doppelganger] death burst particle failed: " + traceback.format_exc())
     if DEATH_SOUND and sound:
         _play_sound(pawn, DEATH_SOUND, "death", fallback=DEATH_SOUND_FALLBACK)
-    diag.info(f"[Doppelganger] death burst on {pawn}: {spawned} particle system(s)")
+    if diag.enabled:
+        diag.info(f"[Doppelganger] death burst on {pawn}: {spawned} particle system(s)")
 
 
 def _replicate_fade(pawn: UObject, seconds: float, label: str) -> None:
@@ -3303,10 +3842,12 @@ def _begin_death(entry: dict, pawn: UObject, now: float) -> None:
         pawn.SetHealth(max(1.0, pawn.GetHealth()))
     except Exception:
         pass
+    _dt = time.perf_counter()
     try:
-        skills.on_clone_died(pawn, entry.get("badass", False))
+        skills.on_clone_died(pawn, entry.get("badass", False), leadership=not entry.get("no_leadership"))
     except Exception:
         unrealsdk.logging.error("[Doppelganger] skills.on_clone_died failed: " + traceback.format_exc().splitlines()[-1])
+    _dt = diag.section("digijack.death skills (this frame)", _dt)
     _stop_sounds(pawn, "death")
     _replicate_fade(pawn, DEATH_DISSOLVE_SECONDS, "death")
     if CLONE_DEATH_TAG:
@@ -3315,6 +3856,7 @@ def _begin_death(entry: dict, pawn: UObject, now: float) -> None:
         _apply_coordinated_effect(pawn, DEATH_EFFECT, label="death burst")
     else:
         _play_death_burst(pawn)
+    diag.section("digijack.death sound+fade+line+burst", _dt)
 
 
 # --- for other mods (Extra Skill Trees' Divide and Conquer: Lateral Transfer) ------------------------------
@@ -3454,7 +3996,7 @@ def _reap_zombies() -> None:
 
 def _retiring_clone_paths() -> set[str]:
     """Paths of clones that are de-rezzing, dying or already hidden; their new projectiles are dropped."""
-    paths = {entry["path"] for entry in _clones if entry.get("derez_start") is not None or entry.get("death_start") is not None}
+    paths = {entry["path"] for entry in all_clone_entries() if entry.get("derez_start") is not None or entry.get("death_start") is not None}
     paths |= _dead_paths
     for d in _ending_derez:
         if d.get("path"):
@@ -3597,6 +4139,8 @@ def _has_target(pawn: UObject) -> bool:
 
 
 _last_line_release = 0.0
+_party_check_next = 0.0
+PARTY_CHECK_SECONDS = 0.25     # every clone's IsTalking() each frame while a line waited (crowd perf, 2026-10-01)
 
 
 def _is_talking(actor: UObject | None) -> bool:
@@ -3632,8 +4176,13 @@ def _drive_spawn_lines(now: float) -> None:
         if entry.get("derez_start") is not None or entry.get("death_start") is not None:
             entry["spawn_line_due"] = None
             continue
-        if now < entry.get("spawn_line_deadline", now) and _party_talking():
-            return
+        if now < entry.get("spawn_line_deadline", now):
+            global _party_check_next
+            if now < _party_check_next:
+                return
+            _party_check_next = now + PARTY_CHECK_SECONDS
+            if _party_talking():
+                return
         entry["spawn_line_due"] = None
         pawn = _resolve_pawn(entry["path"])
         if pawn is not None:
@@ -3724,8 +4273,9 @@ def _drive_spawn_in(now: float) -> None:
                 landed = True
             if landed or now - entry.get("spawned", now) >= SUMMON_LAND_TIMEOUT:
                 entry["fx_start"] = now
-                diag.info(f"[Doppelganger] summon effect start {'(landed)' if landed else '(timeout)'} "
-                                       f"{now - entry.get('spawned', now):.2f}s after spawn: {pawn}")
+                if diag.enabled:
+                    diag.info(f"[Doppelganger] summon effect start {'(landed)' if landed else '(timeout)'} "
+                                           f"{now - entry.get('spawned', now):.2f}s after spawn: {pawn}")
                 for sound in SUMMON_SOUNDS:
                     _play_sound(pawn, sound, "summon")
                 if PLAY_HOLOGRAM_HUM:
@@ -4124,9 +4674,10 @@ def _apply_chosen_head(pawn: UObject, data) -> bool:
     return True
 
 
-def _apply_clone_head(pawn: UObject, side: float) -> None:
-    """The head for a new clone: the menu's choice for its side, or the player's."""
-    name = _head_choice(side)
+def _apply_clone_head(pawn: UObject, side: float, name: str | None = None) -> None:
+    """The head for a new clone: the menu's choice for its side (the caster's own, in co-op), or the player's."""
+    if name is None:
+        name = _cast_look(side)[1]
     path = _pawn_path(pawn) or ""
     _clone_heads.pop(path, None)
     if name != HEAD_SAME:
@@ -4135,7 +4686,8 @@ def _apply_clone_head(pawn: UObject, side: float) -> None:
             try:
                 if _apply_chosen_head(pawn, data):
                     _clone_heads[path] = data._path_name()
-                    diag.detail(f"[Doppelganger] clone {pawn.Name} wears {name}")
+                    if diag.enabled:
+                        diag.detail(f"[Doppelganger] clone {pawn.Name} wears {name}")
                     return
             except Exception:  # noqa: BLE001
                 unrealsdk.logging.error(f"[Doppelganger] clone head {name}: " + traceback.format_exc().splitlines()[-1])
@@ -4161,16 +4713,218 @@ def _apply_clone_colour(pawn: UObject, colour: tuple) -> None:
             pass
 
 
-def _apply_clone_appearance(pawn: UObject, side: float) -> None:
+def _apply_clone_appearance(pawn: UObject, side: float, name: str | None = None) -> None:
     path = _pawn_path(pawn) or ""
-    name = _appearance_colour(side)
+    if name is None:
+        name = _cast_look(side)[0]
     colour = COLOURS.get(name)
     if colour is None:
         _clone_colours.pop(path, None)
         return
     _clone_colours[path] = colour
     _apply_clone_colour(pawn, colour)
-    diag.detail(f"[Doppelganger] clone {pawn.Name}: color {name}")
+    if diag.enabled:
+        diag.detail(f"[Doppelganger] clone {pawn.Name}: color {name}")
+
+
+# --- co-op: each Jack's look on every machine (2026-10-06) --------------------------------------------------------
+# A joined Jack's Digi-Jacks are spawned on the host, which dressed them in the HOST's menu colours and heads; and the
+# look, the head swap and the spawn-in ramp are all Python on local actors, so nothing of them replicated: his own
+# copy showed his clones in the archetype look, popping in with no summon effect (co-op test). Now:
+#   - every joined Jack sends the host his look (colour + head per side) when it changes, every 15 s and at each cast;
+#   - the host dresses his clones by it, and tags every clone it spawns (owner, side, spawn point, look) to everyone;
+#   - each client dresses a replicated clone by its tag (its own player's clones by its live settings) and runs the
+#     spawn-in ramp and summon particles itself (the summon sounds replicate from the host's pawn).
+_remote_looks: dict = {}        # host: PlayerID -> {"c": [left, right], "h": [left, right]}
+_look_sent = ("", 0.0)
+_look_checked = 0.0
+_clone_tags: list = []          # client: tags from the host, matched to replicated pawns by spawn point
+CLONE_TAG_MATCH_DISTANCE = 600.0
+CLONE_TAG_WAIT = 0.6            # a client waits this long for a clone's tag before dressing it in the default look
+
+
+def _local_look() -> dict:
+    return {"c": [_appearance_colour(-1.0), _appearance_colour(1.0)], "h": [_head_choice(-1.0), _head_choice(1.0)]}
+
+
+def _cast_look(side: float) -> tuple:
+    """(colour, head) for a new clone of the loaded cast: this machine's settings for its own player, else the look
+    the caster's copy sent (the default look when none came: an older mod version, or no networking)."""
+    i = 0 if side < 0 else 1
+    if _cast_is_local():
+        return _appearance_colour(side), _head_choice(side)
+    try:
+        look = _remote_looks.get(int(_cast_controller().PlayerReplicationInfo.PlayerID))
+    except Exception:  # noqa: BLE001
+        look = None
+    if not look:
+        return "Default", HEAD_SAME
+    try:
+        return str(look["c"][i]), str(look["h"][i])
+    except Exception:  # noqa: BLE001
+        return "Default", HEAD_SAME
+
+
+def remote_look_received(pid, look: str) -> None:
+    """Host: a joined Jack's look; his chosen heads are loaded now (a network message in play, never an engine load
+    or the spawn path), so they are resident by his next cast."""
+    import json
+    if pid is None:
+        return
+    try:
+        data = json.loads(look)
+        new = {"c": [str(data["c"][0]), str(data["c"][1])], "h": [str(data["h"][0]), str(data["h"][1])]}
+    except Exception:  # noqa: BLE001
+        return
+    if _remote_looks.get(pid) == new:
+        return
+    _remote_looks[pid] = new
+    remotejack.coop_log(f"[Doppelganger] co-op: player {pid}'s Digi-Jack look: {new}")
+    try:
+        if _live_pc is not None and _live_pc.Pawn is not None:
+            for name in set(new["h"]):
+                if name != HEAD_SAME and name in _head_table() and _head_data(name) is None:
+                    remotejack.coop_log("[Doppelganger] co-op: Digi-Jack head for player " + str(pid) + ": " + _load_head(name))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _coop_look_tick(pc, force: bool = False) -> None:
+    """A joined Jack's copy: his look to the host when it changed, every 15 s, and (force) at his cast."""
+    global _look_sent, _look_checked
+    import json
+    now = time.monotonic()
+    if not force and now - _look_checked < 1.0:
+        return
+    _look_checked = now
+    try:
+        s = json.dumps(_local_look(), separators=(",", ":"))
+    except Exception:  # noqa: BLE001
+        return
+    if not force and s == _look_sent[0] and now - _look_sent[1] < 15.0:
+        return
+    if coopnet.send_look(s):
+        _look_sent = (s, now)
+
+
+def _tag_clone(pawn: UObject, side: float) -> None:
+    """Host: everyone learns this clone's owner, side and look (nothing when no one has joined)."""
+    try:
+        if len(list(pawn.WorldInfo.GRI.PRIArray)) < 2:
+            return
+        pc = _cast_controller() or _pc
+        pid = int(pc.PlayerReplicationInfo.PlayerID)
+        colour, head = _cast_look(side)
+        coopnet.tell_clone(pid, side, pawn.Location, colour, head)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def clone_tag_received(pid: int, side: float, loc: tuple, colour: str, head: str) -> None:
+    now = time.monotonic()
+    _clone_tags[:] = [t for t in _clone_tags if now - t["t"] < 10.0]
+    _clone_tags.append({"t": now, "pid": pid, "side": side, "loc": loc, "colour": colour, "head": head})
+
+
+def _take_clone_tag(pawn: UObject):
+    """The unclaimed tag nearest this replicated clone, if one is close enough."""
+    try:
+        loc = pawn.Location
+        here = (loc.X, loc.Y, loc.Z)
+    except Exception:  # noqa: BLE001
+        return None
+    best, best_d = None, CLONE_TAG_MATCH_DISTANCE
+    for t in _clone_tags:
+        d = math.dist(here, t["loc"])
+        if d < best_d:
+            best, best_d = t, d
+    if best is not None:
+        _clone_tags.remove(best)
+    return best
+
+
+def _local_pid():
+    try:
+        from mods_base import get_pc
+        return int(get_pc().PlayerReplicationInfo.PlayerID)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _pawn_of_pid(pid):
+    try:
+        for pawn in unrealsdk.find_all("WillowPlayerPawn", exact=False):
+            try:
+                pri = pawn.PlayerReplicationInfo
+                if pri is not None and int(pri.PlayerID) == pid and not pawn.Name.startswith("Default__"):
+                    return pawn
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _dress_remote_clone(pawn: UObject, st: dict, tag) -> None:
+    """Client: a replicated clone in its owner's look, primed at the invisible start of the spawn-in curve."""
+    global _head_owner_override
+    colour, head = "Default", HEAD_SAME
+    owner = None
+    if tag is not None:
+        colour, head = tag["colour"], tag["head"]
+        if tag["pid"] == _local_pid():                # my own clone: my settings as they are now
+            colour, head = _local_look()["c"][0 if tag["side"] < 0 else 1], _local_look()["h"][0 if tag["side"] < 0 else 1]
+        owner = _pawn_of_pid(tag["pid"])
+    _apply_digijack_materials(pawn)
+    if owner is not None:
+        _head_owner_override = owner
+        try:
+            _apply_clone_head(pawn, tag["side"], name=head)
+        except Exception:  # noqa: BLE001
+            unrealsdk.logging.error("[Doppelganger] remote clone head: " + traceback.format_exc().splitlines()[-1])
+        finally:
+            _head_owner_override = None
+    if st["badass"]:
+        _apply_badass_tint(pawn)
+    _apply_clone_appearance(pawn, tag["side"] if tag is not None else -1.0, name=colour)
+    r, g, b, a = BADASS_TINT if st["badass"] else HOLO_COLOR
+    for mat in _holo_materials(pawn):
+        try:
+            mat.SetScalarParameterValue(ParameterName="p_DigistructToggle", Value=1.0)
+            mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=SPAWN_IN_START)
+            mat.SetVectorParameterValue(ParameterName="p_DigiStructColor", Value=unrealsdk.make_struct("LinearColor", R=r, G=g, B=b, A=a))
+        except Exception:  # noqa: BLE001
+            pass
+    st["ramp_start"] = time.monotonic()
+    if SPAWN_IN_PARTICLE:
+        try:
+            template = unrealsdk.find_object("ParticleSystem", SPAWN_IN_PARTICLE)
+            pawn.WorldInfo.MyEmitterPool.SpawnEmitter(EmitterTemplate=template, SpawnLocation=pawn.Location)
+        except Exception:  # noqa: BLE001
+            pass
+    remotejack.coop_log(f"[Doppelganger] co-op: remote clone {pawn.Name} dressed: "
+                        + (f"player {tag['pid']} side {tag['side']:+.0f}, {colour}, {head}" if tag else "no tag (default look)")
+                        + f", after {time.monotonic() - st['seen']:.2f}s")
+
+
+def _drive_remote_spawn_in(pawn: UObject, st: dict) -> None:
+    """Client: the spawn-in ramp and summon particles the host plays on its own copy of the clone."""
+    age = time.monotonic() - st["ramp_start"]
+    _drive_fx_schedule(st, pawn, age, SUMMON_PARTICLES, "summon_fx", "remote summon")
+    mats = st.get("mats")
+    if mats is None:
+        mats = st["mats"] = _holo_materials(pawn)
+    if age < SPAWN_IN_RAMP_SECONDS:
+        amount = SPAWN_IN_START + (5.0 - SPAWN_IN_START) * min(1.0, age / SPAWN_IN_RAMP_SECONDS)
+        for mat in mats:
+            try:
+                mat.SetScalarParameterValue(ParameterName="p_DigiStructEnable", Value=amount)
+            except Exception:  # noqa: BLE001
+                pass
+        return
+    _effect_off(_holo_materials(pawn))
+    st["ramp_start"] = None
+    st.pop("mats", None)
 
 
 def holo_zero(enable_value: float | None = None) -> None:
@@ -4455,14 +5209,125 @@ def _dump_physics_state(pawn: UObject, label: str) -> None:
 _last_spawn_wall: float | None = None
 
 
+# An enemy's death credits its killer's master only while the killer's controller still has its pet pawn
+# (WillowAIPawn.Died: Killer.Pawn with PlayerMasterPRI -> master pawn.KilledEnemy, which in Fight For Your Life is the
+# Second Wind). A Digi-Jack's nova sets enemies burning/corroding after it, and by the time the DoT kills, the clone is
+# gone: no Second Wind (user, 2026-10-02). So every clone's controller is remembered by path, and a kill by one whose
+# pawn the engine no longer counts is handed to Jack the way the engine does it (_credit_orphan_kill).
+_clone_controllers: dict[str, tuple] = {}      # controller path -> (when the clone spawned, its Jack's controller path)
+CLONE_CONTROLLER_KEEP = 180.0                  # seconds: a clone's life plus its longest DoT, with room to spare
+
+
+def _remember_controller(pawn) -> None:
+    try:
+        ctrl = pawn.Controller
+        if ctrl is None:
+            return
+        now = time.monotonic()
+        for k in [k for k, t in _clone_controllers.items() if now - t[0] > CLONE_CONTROLLER_KEEP]:
+            del _clone_controllers[k]
+        _clone_controllers[ctrl._path_name()] = (now, _pc_path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _clone_controller_owner(ctrl) -> str | None:
+    try:
+        return _clone_controllers.get(ctrl._path_name(), (0.0, None))[1]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _is_clone_controller(ctrl) -> bool:
+    if ctrl is None or not _clone_controllers:
+        return False
+    try:
+        return ctrl._path_name() in _clone_controllers
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_orphan_logged = 0
+_injured_fn_path: str | None = None        # "" once looked for and not found
+
+
+def _injured_killed_enemy():
+    """WillowPlayerPawn's `injured` state KilledEnemy (the Second Wind), by path; the lookup result is logged once."""
+    global _injured_fn_path
+    if _injured_fn_path == "":
+        return None
+    for path in ([_injured_fn_path] if _injured_fn_path else
+                 ["WillowGame.WillowPlayerPawn:injured.KilledEnemy", "WillowGame.WillowPlayerPawn.injured.KilledEnemy"]):
+        try:
+            fn = unrealsdk.find_object("Function", path)
+        except Exception:  # noqa: BLE001
+            fn = None
+        if fn is not None:
+            if _injured_fn_path is None:
+                unrealsdk.logging.info(f"[Doppelganger] Second Wind for late Digi-Jack kills: {fn._path_name()} found")
+            _injured_fn_path = path
+            return fn
+    _injured_fn_path = ""
+    unrealsdk.logging.error("[Doppelganger] Second Wind for late Digi-Jack kills: WillowPlayerPawn's injured KilledEnemy not found")
+    return None
+
+
+def _credit_orphan_kill(victim, owner: str | None = None) -> None:
+    """What WillowAIPawn.Died does for a pet's kill: the master's pawn hears KilledEnemy (in Fight For Your Life, the
+    injured state's version: the Second Wind). The clone's own Jack (co-op), else this machine's player."""
+    global _orphan_logged
+    pc = None
+    if owner:
+        try:
+            pc = unrealsdk.find_object("WillowPlayerController", owner)
+        except Exception:  # noqa: BLE001
+            pc = None
+    pc = pc or _live_pc or _pc
+    pawn = pc.Pawn if pc is not None else None
+    if pawn is None or "PlayerPawn" not in str(pawn.Class.Name):
+        return
+    try:
+        injured = int(pawn.InjuredState) != 0
+    except Exception:  # noqa: BLE001
+        injured = bool(getattr(pawn, "bIsInjured", False))
+    try:
+        fn = _injured_killed_enemy()             # looked up on every first late kill, downed or not, so the log shows it
+        if injured:
+            if fn is None:
+                raise LookupError("WillowPlayerPawn's injured KilledEnemy not found")
+            BoundFunction(fn, pawn)(aTargetPawn=victim)
+        else:
+            pawn.KilledEnemy(aTargetPawn=victim)
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.error("[Doppelganger] crediting a Digi-Jack's late kill failed: " + traceback.format_exc().splitlines()[-1])
+        return
+    if _orphan_logged < 4 or injured:
+        _orphan_logged += 1
+        unrealsdk.logging.info(f"[Doppelganger] {victim.Name} died to a Digi-Jack that is gone (its DoT); counted as Jack's"
+                               + (" (Second Wind)" if injured else ""))
+
+
 def _spawn_clone(reference_pawn: UObject | None, side: float = -1.0, badass: bool = False, at=None) -> UObject | None:
     global _last_spawn_wall
     t0 = time.perf_counter()
+    pawn = None
     try:
-        return _spawn_clone_inner(reference_pawn, side, badass, at)
+        pawn = _spawn_clone_inner(reference_pawn, side, badass, at)
+        return pawn
     finally:
+        if pawn is not None:
+            _remember_controller(pawn)
         _last_spawn_wall = _game_now()
         _lap(f"spawn clone side={side} badass={badass}", t0)
+
+
+_spawn_t = 0.0
+
+
+def _spl(name: str) -> None:
+    """doppelperf: book the spawn step that just ended (a no-op unless `doppelperf on`)."""
+    global _spawn_t
+    _spawn_t = diag.section("digijack.spawn " + name, _spawn_t)
 
 
 def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badass: bool = False, at=None) -> UObject | None:
@@ -4484,6 +5349,8 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     """
     if _pc is None or _pc.Pawn is None:
         return None
+    global _spawn_t
+    _spawn_t = time.perf_counter()
 
     # Everything needed to build a clone now has two sources: values cached
     # off a live native pawn (preferred, proven), and the permanent
@@ -4507,10 +5374,11 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     if badass:
         reference_pawn = None                 # never template a badass off a plain clone: its own archetype carries the badass body/class
     if ai_class is None or turret_class is None:
-        diag.info(
-            "[Doppelganger] no AIClass/actor class from either a live pawn or the archetype "
-            "-- skipping clone spawn this attempt"
-        )
+        if diag.enabled:
+            diag.info(
+                "[Doppelganger] no AIClass/actor class from either a live pawn or the archetype "
+                "-- skipping clone spawn this attempt"
+            )
         return None
 
     player = _pc.Pawn
@@ -4555,10 +5423,11 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # yaw, which lags the view; clones spawned after turning came out
     # facing sideways (user report).
     spawn_rot = unrealsdk.make_struct("Rotator", Pitch=0, Yaw=int(view_rot.Yaw), Roll=0)
-    diag.info(
-        f"[Doppelganger] spawn rotation: controller_yaw={view_rot.Yaw}, "
-        f"pawn_yaw={player.Rotation.Yaw}, side={side}"
-    )
+    if diag.enabled:
+        diag.info(
+            f"[Doppelganger] spawn rotation: controller_yaw={view_rot.Yaw}, "
+            f"pawn_yaw={player.Rotation.Yaw}, side={side}"
+        )
     lateral = SPAWN_OFFSET_RIGHT * side
     candidate_loc = unrealsdk.make_struct(
         "Vector",
@@ -4617,7 +5486,8 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
             # than mutating candidate_loc in place; the real found
             # location is the tuple's second element, not candidate_loc.
             found, found_loc = player.FindSpot(extent, candidate_loc)
-            diag.info(f"[Doppelganger] FindSpot({extent}, {candidate_loc}) -> found={found}, Location={found_loc}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] FindSpot({extent}, {candidate_loc}) -> found={found}, Location={found_loc}")
             if found:
                 spawn_loc = found_loc
         except Exception:
@@ -4644,10 +5514,11 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
         template = archetype
     if template is None:
         template = _get_mesh_template(turret_class, player) or turret_class.ClassDefaultObject
-    diag.info(
-        f"[Doppelganger] spawn template = {template} "
-        f"({'live native pawn' if template is reference_pawn else 'Pawn_DeathTrap archetype' if template is archetype else 'constructed fallback'})"
-    )
+    if diag.enabled:
+        diag.info(
+            f"[Doppelganger] spawn template = {template} "
+            f"({'live native pawn' if template is reference_pawn else 'Pawn_DeathTrap archetype' if template is archetype else 'constructed fallback'})"
+        )
     reference_health_before = None
     if reference_pawn is not None:
         try:
@@ -4692,17 +5563,20 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
         if placed_at_rest is not None:
             spawn_loc = unrealsdk.make_struct("Vector", X=spawn_loc.X, Y=spawn_loc.Y, Z=placed_at_rest)
         new_pawn = spawner.Spawn(turret_class, None, "None", spawn_loc, spawn_rot, template, True)
+        _spl("place+Spawn")
         if placed_at_rest is not None and new_pawn is not None:
             try:
                 _no_drop_paths.add(new_pawn._path_name())
-                diag.info(f"[Doppelganger] replacement placed at a remembered resting height ({placed_at_rest:.0f}); no drop")
+                if diag.enabled:
+                    diag.info(f"[Doppelganger] replacement placed at a remembered resting height ({placed_at_rest:.0f}); no drop")
             except Exception:  # noqa: BLE001
                 pass
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] Spawn() failed:\n{traceback.format_exc()}")
         return None
     if new_pawn is None:
-        diag.info("[Doppelganger] Spawn() returned None")
+        if diag.enabled:
+            diag.info("[Doppelganger] Spawn() returned None")
         return None
 
     # Ground correction, the one query that has always worked: the freshly
@@ -4723,9 +5597,10 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
         nearest, feet_above, horiz = None, 0.0, 0.0
     if GROUND_RELATIVE_SPAWN and nearest is not None and horiz <= 120.0 and feet_above > SPAWN_LIFT + 30.0:
         corrected = unrealsdk.make_struct("Vector", X=spawn_loc.X, Y=spawn_loc.Y, Z=nearest.Z + half_height + SPAWN_LIFT)
-        diag.info(
-            f"[Doppelganger] spawn was {feet_above:.0f} above the navmesh; respawning at z={corrected.Z:.0f}"
-        )
+        if diag.enabled:
+            diag.info(
+                f"[Doppelganger] spawn was {feet_above:.0f} above the navmesh; respawning at z={corrected.Z:.0f}"
+            )
         # A bare Destroy() left the high pawn standing (it dropped onto its
         # replacement; "clones on top of clones"). Hide it the way the
         # regular cleanup does, then destroy, and log what Destroy() returns.
@@ -4737,7 +5612,8 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
                 new_pawn.HeadMesh.SetHidden(True)
             new_pawn.SetCollision(False, False, False)
             destroyed = new_pawn.Destroy()
-            diag.info(f"[Doppelganger] high spawn hidden; Destroy() -> {destroyed}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] high spawn hidden; Destroy() -> {destroyed}")
         except Exception:
             unrealsdk.logging.error("[Doppelganger] destroying the high spawn failed: " + traceback.format_exc())
         try:
@@ -4746,7 +5622,8 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
             unrealsdk.logging.error(f"[Doppelganger] corrected Spawn() failed:\n{traceback.format_exc()}")
             respawned = None
         if respawned is None:
-            diag.info("[Doppelganger] corrected Spawn() returned None; spawning at the original spot")
+            if diag.enabled:
+                diag.info("[Doppelganger] corrected Spawn() returned None; spawning at the original spot")
             try:
                 respawned = spawner.Spawn(turret_class, None, "None", spawn_loc, spawn_rot, template, True)
             except Exception:
@@ -4755,7 +5632,8 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
                 return None
         new_pawn = respawned
         spawn_loc = corrected
-    diag.info(f"[Doppelganger] Spawn() succeeded: {new_pawn} (Mesh={new_pawn.Mesh})")
+    if diag.enabled:
+        diag.info(f"[Doppelganger] Spawn() succeeded: {new_pawn} (Mesh={new_pawn.Mesh})")
 
     # (Reference health is restored at the very END of this function, not
     # here; see _restore_reference_health() call below for why.)
@@ -4780,7 +5658,8 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # above), so a real CylinderComponent may already have come through;
     # only build a fallback one if it's still missing.
     if new_pawn.CylinderComponent is not None:
-        diag.info(f"[Doppelganger] CylinderComponent already present from template: {new_pawn.CylinderComponent}")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] CylinderComponent already present from template: {new_pawn.CylinderComponent}")
     else:
         try:
             new_cylinder = unrealsdk.construct_object(
@@ -4794,7 +5673,8 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
                 for prop_name, value in _cached_collision_values.items():
                     setattr(new_cylinder, prop_name, value)
             new_pawn.CylinderComponent = new_cylinder
-            diag.info(f"[Doppelganger] assigned fallback CylinderComponent: {new_pawn.CylinderComponent}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] assigned fallback CylinderComponent: {new_pawn.CylinderComponent}")
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] building/assigning CylinderComponent failed:\n{traceback.format_exc()}")
 
@@ -4811,7 +5691,9 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # further guessing.
     try:
         new_pawn.ForceUpdateComponents(True, False)
-        diag.info("[Doppelganger] ForceUpdateComponents(True, False) called without error")
+        _spl("respawn+components")
+        if diag.enabled:
+            diag.info("[Doppelganger] ForceUpdateComponents(True, False) called without error")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] ForceUpdateComponents failed:\n{traceback.format_exc()}")
 
@@ -4828,11 +5710,12 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
                 setattr(new_pawn, flag_name, getattr(flag_source, flag_name))
             except Exception:
                 unrealsdk.logging.error(f"[Doppelganger] copying {flag_name} failed:\n{traceback.format_exc()}")
-        diag.info(
-            f"[Doppelganger] copied actor-level collision flags: "
-            f"bCollideWorld={new_pawn.bCollideWorld}, bBlockActors={new_pawn.bBlockActors}, "
-            f"bPathColliding={new_pawn.bPathColliding}, bCollideActors={new_pawn.bCollideActors}"
-        )
+        if diag.enabled:
+            diag.info(
+                f"[Doppelganger] copied actor-level collision flags: "
+                f"bCollideWorld={new_pawn.bCollideWorld}, bBlockActors={new_pawn.bBlockActors}, "
+                f"bPathColliding={new_pawn.bPathColliding}, bCollideActors={new_pawn.bCollideActors}"
+            )
 
     # The reskin has to happen BEFORE the pawn initializes, not after it. A
     # SkeletalMeshComponent instances its AnimTree during initialization, and
@@ -4842,6 +5725,7 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # every clone built from the archetype came out contorted.
     if not SKIP_VISUALS:
         _apply_digijack_look(new_pawn)
+        _spl("look")
 
     # Head attaches BEFORE the pawn initialises; where it used to be, and
     # where it did not crash. Moving it after InitializeCharacterClass()/
@@ -4852,6 +5736,7 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     if ATTACH_DIGIJACK_HEAD and not SKIP_VISUALS:
         try:
             _attach_digijack_head(new_pawn)
+            _spl("head attach")
         except Exception:
             unrealsdk.logging.error("[Doppelganger] head attach failed: " + traceback.format_exc())
 
@@ -4875,16 +5760,19 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
         archetype_body = None
     already_clone_body = archetype_body is not None and "DigiJack" in str(archetype_body)
     if already_clone_body:
-        diag.info(f"[Doppelganger] archetype BodyClass kept: {archetype_body}")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] archetype BodyClass kept: {archetype_body}")
     elif APPLY_DIGIJACK_LOOK and not SKIP_VISUALS and jack_archetype is not None and jack_archetype.BodyClass is not None:
         try:
             new_pawn.BodyClass = jack_archetype.BodyClass
-            diag.info(f"[Doppelganger] pre-init BodyClass -> {new_pawn.BodyClass}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] pre-init BodyClass -> {new_pawn.BodyClass}")
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] pre-init BodyClass failed:\n{traceback.format_exc()}")
 
     if not SKIP_STATE:
         _apply_balance_state(new_pawn, reference_pawn, badass)
+        _spl("body class+balance")
     _apply_clone_level(new_pawn, badass)        # before the controller / health pool init so the pool scales with it
 
     try:
@@ -4906,13 +5794,16 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
             new_pawn.PlayerMaster = _pc
         if CLEAR_PLAYER_MASTER and not SKIP_STATE:
             new_pawn.PlayerMaster = None
-        diag.info(f"[Doppelganger] set PlayerMasterPRI directly: {new_pawn.PlayerMasterPRI}")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] set PlayerMasterPRI directly: {new_pawn.PlayerMasterPRI}")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] setting PlayerMasterPRI failed:\n{traceback.format_exc()}")
 
     try:
         new_pawn.SpawnDefaultController()
-        diag.info(f"[Doppelganger] after SpawnDefaultController(): Controller={new_pawn.Controller}")
+        _spl("level+AI class+controller")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] after SpawnDefaultController(): Controller={new_pawn.Controller}")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] SpawnDefaultController() failed:\n{traceback.format_exc()}")
 
@@ -4927,13 +5818,16 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # the one remaining documented gap.
     try:
         new_pawn.MyWillowMind = new_pawn.Controller
-        diag.info(f"[Doppelganger] set MyWillowMind = {new_pawn.MyWillowMind}")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] set MyWillowMind = {new_pawn.MyWillowMind}")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] setting MyWillowMind failed:\n{traceback.format_exc()}")
 
     try:
         new_pawn.Controller.InitializeCharacterClass()
-        diag.info("[Doppelganger] Controller.InitializeCharacterClass() called without error")
+        _spl("InitializeCharacterClass")
+        if diag.enabled:
+            diag.info("[Doppelganger] Controller.InitializeCharacterClass() called without error")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] Controller.InitializeCharacterClass() failed:\n{traceback.format_exc()}")
 
@@ -4941,13 +5835,17 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # InitializeBehaviorProviders(), whose sequence-enabled conditionals read them.
     try:
         skills.set_attr("GD_Quince_JackClone.Misc.Att_DigiJack_HealthScale", new_pawn, skills.clone_health_multiplier(badass) - 1.0)
+        skills.prime_clone_collaborate(new_pawn)   # before the damage-bonus skill is applied: it reads them then
         skills.activate_clone_side_skills(new_pawn)
+        _spl("clone skills")
     except Exception:
         unrealsdk.logging.error("[Doppelganger] clone-side skills failed: " + traceback.format_exc().splitlines()[-1])
 
     try:
         new_pawn.InitializeBehaviorProviders()
-        diag.info("[Doppelganger] InitializeBehaviorProviders() called without error")
+        _spl("behavior providers")
+        if diag.enabled:
+            diag.info("[Doppelganger] InitializeBehaviorProviders() called without error")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] InitializeBehaviorProviders() failed:\n{traceback.format_exc()}")
     try:
@@ -4957,7 +5855,9 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
 
     try:
         new_pawn.PostSpawn()
-        diag.info("[Doppelganger] PostSpawn() called without error")
+        _spl("flags+PostSpawn")
+        if diag.enabled:
+            diag.info("[Doppelganger] PostSpawn() called without error")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] PostSpawn() failed:\n{traceback.format_exc()}")
 
@@ -4974,11 +5874,13 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
         pool_manager = _live_pool_manager()
         if pool_manager is not None:
             new_pawn.SetHealthResourcePoolDefinition(pool_manager, health_pool_def)
-            diag.info(
-                f"[Doppelganger] SetHealthResourcePoolDefinition({pool_manager}, {health_pool_def}) ok"
-            )
+            if diag.enabled:
+                diag.info(
+                    f"[Doppelganger] SetHealthResourcePoolDefinition({pool_manager}, {health_pool_def}) ok"
+                )
         else:
-            diag.info("[Doppelganger] no live ResourcePoolManager; skipping health pool setup")
+            if diag.enabled:
+                diag.info("[Doppelganger] no live ResourcePoolManager; skipping health pool setup")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] SetHealthResourcePoolDefinition failed:\n{traceback.format_exc()}")
 
@@ -4989,12 +5891,14 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
         try:
             new_pawn.SetMaxHealth(_cached_max_health)
             new_pawn.SetHealth(_cached_max_health)
-            diag.info(f"[Doppelganger] SetMaxHealth({_cached_max_health:.0f}) -> GetMaxHealth {new_pawn.GetMaxHealth():.0f}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] SetMaxHealth({_cached_max_health:.0f}) -> GetMaxHealth {new_pawn.GetMaxHealth():.0f}")
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] setting max health failed:\n{traceback.format_exc()}")
 
     if not SKIP_STATE:
         _hide_nameplate(new_pawn)
+        _spl("health pool+nameplate")
 
     # Cheap insurance: never explicitly confirmed non-hidden before. Every
     # setup call has succeeded and the pawn sits at a valid, correct-looking
@@ -5036,6 +5940,7 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # unchanged; so the sweep is off and only the navmesh numbers are logged.
     try:
         _snap_to_navmesh(new_pawn, probe_only=not SNAP_TO_NAVMESH)
+        _spl("visibility+drop+navmesh")
     except Exception:
         unrealsdk.logging.error("[Doppelganger] navmesh snap crashed (clone kept): " + traceback.format_exc())
 
@@ -5051,10 +5956,11 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
         new_pawn.bSimulateGravity = True
         new_pawn.bAllowLedgeOverhang = True
         new_pawn.bCanWalkOffLedges = True
-        diag.info(
-            f"[Doppelganger] gravity flags (simGrav, ledgeOverhang, walkOffLedges, physics) {before} -> "
-            f"({new_pawn.bSimulateGravity}, {new_pawn.bAllowLedgeOverhang}, {new_pawn.bCanWalkOffLedges}, {new_pawn.Physics})"
-        )
+        if diag.enabled:
+            diag.info(
+                f"[Doppelganger] gravity flags (simGrav, ledgeOverhang, walkOffLedges, physics) {before} -> "
+                f"({new_pawn.bSimulateGravity}, {new_pawn.bAllowLedgeOverhang}, {new_pawn.bCanWalkOffLedges}, {new_pawn.Physics})"
+            )
     except Exception:
         unrealsdk.logging.error("[Doppelganger] gravity flags failed: " + traceback.format_exc())
 
@@ -5064,6 +5970,7 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
     # against TPS's 440 / 2048 / 1.0. Write the pawn directly and read back.
     try:
         _apply_pawn_movement(new_pawn)
+        _spl("gravity+movement")
     except Exception:
         unrealsdk.logging.error("[Doppelganger] pawn movement crashed (clone kept): " + traceback.format_exc())
 
@@ -5082,9 +5989,10 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
             current = reference_pawn.GetHealth()
             if current != ref_health:
                 reference_pawn.SetHealth(ref_health)
-                diag.info(
-                    f"[Doppelganger] restored reference DeathTrap health: {current} -> {ref_health}"
-                )
+                if diag.enabled:
+                    diag.info(
+                        f"[Doppelganger] restored reference DeathTrap health: {current} -> {ref_health}"
+                    )
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] restoring reference health failed:\n{traceback.format_exc()}")
 
@@ -5097,12 +6005,14 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
                 except Exception:
                     unrealsdk.logging.error("[Doppelganger] archetype head: SetParentAnimComponent failed: " + traceback.format_exc())
                 new_pawn.AttachComponent(head)
-                diag.info(f"[Doppelganger] archetype head attached: {head}")
+                if diag.enabled:
+                    diag.info(f"[Doppelganger] archetype head attached: {head}")
         except Exception:
             unrealsdk.logging.error("[Doppelganger] archetype head attach failed: " + traceback.format_exc())
 
     if not SKIP_VISUALS:
         _apply_digijack_materials(new_pawn)
+        _spl("materials")
         _apply_clone_head(new_pawn, side)             # the menu's head for this side, or the player's
         if badass:
             _apply_badass_tint(new_pawn)
@@ -5113,6 +6023,8 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
         # it ends); the lasers are always ours.
         cfx_ok = USE_TPS_EFFECTS and _apply_coordinated_effect(new_pawn, SUMMON_EFFECT, label="summon effect")
         _prime_spawn_in(new_pawn, lasers_only=cfx_ok)
+        _tag_clone(new_pawn, side)                    # co-op: every client dresses its copy of this clone the same
+        _spl("head+appearance+prime")
         _pending_cfx[_pawn_path(new_pawn) or ""] = cfx_ok
 
     # Drop it AGAIN now that every init step has run: the early _drop_pawn()
@@ -5140,7 +6052,8 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
         try:
             head = new_pawn.HeadMesh
             if head is None:
-                diag.info("[Doppelganger] archetype head: pawn.HeadMesh is None; the property did not instance")
+                if diag.enabled:
+                    diag.info("[Doppelganger] archetype head: pawn.HeadMesh is None; the property did not instance")
             else:
                 fields = {}
                 for f in ("SkeletalMesh", "HiddenGame", "bOwnerNoSee", "bOnlyOwnerSee", "ParentAnimComponent",
@@ -5153,7 +6066,8 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
                     attached = any(c is not None and c._path_name() == head._path_name() for c in new_pawn.AllComponents)
                 except Exception:
                     attached = "?"
-                diag.info(f"[Doppelganger] archetype head: {head} attached={attached} {fields}")
+                if diag.enabled:
+                    diag.info(f"[Doppelganger] archetype head: {head} attached={attached} {fields}")
         except Exception:
             unrealsdk.logging.error("[Doppelganger] archetype head probe failed: " + traceback.format_exc())
 
@@ -5164,20 +6078,23 @@ def _spawn_clone_inner(reference_pawn: UObject | None, side: float = -1.0, badas
             _dump_name_state(reference_pawn, "native (titled)")
         _dump_name_state(new_pawn, "ours")
 
-    diag.info(
-        f"[Doppelganger] custom-spawned Digi-Jack clone: {new_pawn} (side={side}, badass={badass}, "
-        f"level={new_pawn.GetExpLevel()} maxhp={new_pawn.GetMaxHealth():.0f}, "
-        f"requested spawn_loc={spawn_loc}, actual post-setup Location={new_pawn.Location})"
-    )
+    if diag.enabled:
+        diag.info(
+            f"[Doppelganger] custom-spawned Digi-Jack clone: {new_pawn} (side={side}, badass={badass}, "
+            f"level={new_pawn.GetExpLevel()} maxhp={new_pawn.GetMaxHealth():.0f}, "
+            f"requested spawn_loc={spawn_loc}, actual post-setup Location={new_pawn.Location})"
+        )
     try:        # what a client will be sent: the archetype by (package, NetIndex), and the roles (co-op, 2026-09-17)
-        diag.info(f"[Doppelganger] clone net state: archetype={new_pawn.ObjectArchetype._path_name() if new_pawn.ObjectArchetype else None} "
-                               f"role={int(new_pawn.Role)}/{int(new_pawn.RemoteRole)} hidden={bool(new_pawn.bHidden)} class={new_pawn.Class.Name}")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] clone net state: archetype={new_pawn.ObjectArchetype._path_name() if new_pawn.ObjectArchetype else None} "
+                                   f"role={int(new_pawn.Role)}/{int(new_pawn.RemoteRole)} hidden={bool(new_pawn.bHidden)} class={new_pawn.Class.Name}")
     except Exception:  # noqa: BLE001
         pass
     # Skill_DigiJack_DamageBonuses (Kill -> Take Their Freedom's custom event) was activated on each
     # clone by TPS's native action skill; do it from here.
     try:
         skills.on_clone_spawned(new_pawn, badass, _action_skill, side)
+        _spl("on_clone_spawned")
     except Exception:
         unrealsdk.logging.error("[Doppelganger] skills.on_clone_spawned failed: " + traceback.format_exc())
     return new_pawn
@@ -5364,7 +6281,8 @@ def _attach_digijack_head(pawn: UObject) -> None:
         return
     source = _pc.Pawn.HeadMesh
     if source is None or pawn.Mesh is None:
-        diag.info("[Doppelganger] head: no source HeadMesh on the player pawn")
+        if diag.enabled:
+            diag.info("[Doppelganger] head: no source HeadMesh on the player pawn")
         return
     real_head = _digijack_asset("head_mesh")
     head_material = _digijack_asset("head_material")
@@ -5417,21 +6335,24 @@ def _attach_digijack_head(pawn: UObject) -> None:
 
     try:
         pawn.AttachComponent(head)
-        diag.info(f"[Doppelganger] head attached: {head} (SkeletalMesh={head.SkeletalMesh})")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] head attached: {head} (SkeletalMesh={head.SkeletalMesh})")
         # The head is created and attached without error every single time, yet
         # never renders; so the interesting question is what state it is in
         # afterwards, not whether the calls succeeded.
         for field in ("HiddenGame", "bOwnerNoSee", "Translation", "Scale", "ParentAnimComponent", "Materials"):
             try:
-                diag.info(f"[Doppelganger]   head.{field} = {getattr(head, field)}")
+                if diag.enabled:
+                    diag.info(f"[Doppelganger]   head.{field} = {getattr(head, field)}")
             except Exception:
                 pass
         try:
             attached = [c._path_name() for c in pawn.AllComponents]
-            diag.info(
-                f"[Doppelganger]   head in AllComponents = {head._path_name() in attached} "
-                f"({len(attached)} components)"
-            )
+            if diag.enabled:
+                diag.info(
+                    f"[Doppelganger]   head in AllComponents = {head._path_name() in attached} "
+                    f"({len(attached)} components)"
+                )
         except Exception:
             pass
     except Exception:
@@ -5947,9 +6868,10 @@ def _hide_nameplate(pawn: UObject | None) -> None:
         try:
             before = pawn.MasteredDisplayName
             pawn.MasteredDisplayName = CLONE_MASTERED_DISPLAY_NAME
-            diag.info(
-                f"[Doppelganger] MasteredDisplayName {before!r} -> {pawn.MasteredDisplayName!r}"
-            )
+            if diag.enabled:
+                diag.info(
+                    f"[Doppelganger] MasteredDisplayName {before!r} -> {pawn.MasteredDisplayName!r}"
+                )
         except Exception:
             unrealsdk.logging.error("[Doppelganger] MasteredDisplayName failed:\n" + traceback.format_exc())
     try:
@@ -5982,19 +6904,47 @@ def _hide_nameplate(pawn: UObject | None) -> None:
                     continue
                 if not callable(v):
                     values[n] = v
-            diag.info(f"[Doppelganger] pawn HUD flags: {values}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] pawn HUD flags: {values}")
         except Exception:
             pass
+
+
+# With a crowd out, the same clones were looked up by path over and over in one frame (the watchdogs, the spawn-in,
+# the lifecycle, skills' amp and Collaborate passes: twelve Digi-Jacks under Hostile Takeover, 2026-10-01). Inside one
+# PlayerTick hook call the answer cannot change (objects are only freed by the garbage collector, between frames), so
+# lookups are remembered for that call alone and dropped when it returns; outside it every call looks up afresh.
+_pawn_cache: dict | None = None
+_MISS = object()
 
 
 def _resolve_pawn(path: str | None) -> UObject | None:
     """A pawn by path, or None if it no longer exists. See _clones."""
     if not path:
         return None
+    cache = _pawn_cache
+    if cache is not None:
+        hit = cache.get(path, _MISS)
+        if hit is not _MISS:
+            return hit
     try:
-        return unrealsdk.find_object("WillowAIPawn", path)
+        pawn = unrealsdk.find_object("WillowAIPawn", path)
     except Exception:
-        return None
+        pawn = None
+    if cache is not None:
+        cache[path] = pawn
+    return pawn
+
+
+def pawn_cache_begin() -> None:
+    global _pawn_cache, _frame_token
+    _pawn_cache = {}
+    _frame_token += 1
+
+
+def pawn_cache_end() -> None:
+    global _pawn_cache
+    _pawn_cache = None
 
 
 def _pawn_path(pawn: UObject) -> str | None:
@@ -6058,6 +7008,16 @@ DIGIJACK_PAWN_MOVEMENT = {
 
 
 def _apply_pawn_movement(pawn: UObject) -> None:
+    # The before/after reads are for the log only: three engine reads and a write per value cost ~2.5 ms a spawn
+    # (doppelperf, 2026-10-01), so without diagnostic logging the values are only written.
+    if not diag.enabled:
+        for key, value in DIGIJACK_PAWN_MOVEMENT.items():
+            for name in _MOVEMENT_FIELDS.setdefault(key, [key, key + "BaseValue"]):
+                try:
+                    setattr(pawn, name, value)
+                except Exception:
+                    _MOVEMENT_FIELDS[key] = [n for n in _MOVEMENT_FIELDS[key] if n != name]   # not on this class: skip it next time
+        return
     before, after = {}, {}
     for key, value in DIGIJACK_PAWN_MOVEMENT.items():
         for name in (key, key + "BaseValue"):
@@ -6072,15 +7032,18 @@ def _apply_pawn_movement(pawn: UObject) -> None:
                 after[name] = "FAILED"
     if diag.enabled:
         diag.info(f"[Doppelganger] pawn movement before: {before}")
-        diag.info(f"[Doppelganger] pawn movement after:  {after}")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] pawn movement after:  {after}")
     try:
-        diag.info(
-            f"[Doppelganger] pawn GetGravityZ() = {pawn.GetGravityZ()} (TPS clone: -400; unscaled BL2: -500)"
-        )
+        if diag.enabled:
+            diag.info(
+                f"[Doppelganger] pawn GetGravityZ() = {pawn.GetGravityZ()} (TPS clone: -400; unscaled BL2: -500)"
+            )
     except Exception:
         pass
 
 
+_MOVEMENT_FIELDS: dict = {}       # movement value -> the pawn fields it is written to (a missing one is dropped)
 SNAP_TO_NAVMESH = False
 
 
@@ -6118,9 +7081,10 @@ def _snap_to_navmesh(pawn: UObject, probe_only: bool = False) -> None:
     except Exception:
         unrealsdk.logging.error("[Doppelganger] GetNearestPositionOnNavMesh failed: " + traceback.format_exc())
         nearest = None
-    diag.info(
-        f"[Doppelganger] navmesh probe: loc z={before.Z:.1f} above={above} vertDist={vert} nearest={nearest}"
-    )
+    if diag.enabled:
+        diag.info(
+            f"[Doppelganger] navmesh probe: loc z={before.Z:.1f} above={above} vertDist={vert} nearest={nearest}"
+        )
     # It returns a BasedPosition struct, not a Vector: {Base, Position,
     # CachedBaseLocation, ...}. Reading .X off it raised, which aborted
     # _spawn_clone AFTER Spawn() and before the pawn was registered; so the
@@ -6135,10 +7099,12 @@ def _snap_to_navmesh(pawn: UObject, probe_only: bool = False) -> None:
     except Exception:
         pass
     if nearest is None or (abs(nearest.X) < 1.0 and abs(nearest.Y) < 1.0 and abs(nearest.Z) < 1.0):
-        diag.info("[Doppelganger] navmesh probe: no usable point; leaving the clone where it is")
+        if diag.enabled:
+            diag.info("[Doppelganger] navmesh probe: no usable point; leaving the clone where it is")
         return
     if abs(nearest.Z - before.Z) < 2.0 and abs(nearest.X - before.X) < 2.0 and abs(nearest.Y - before.Y) < 2.0:
-        diag.info("[Doppelganger] navmesh probe: already on the mesh")
+        if diag.enabled:
+            diag.info("[Doppelganger] navmesh probe: already on the mesh")
         return
     if probe_only:
         return
@@ -6165,10 +7131,11 @@ def _snap_to_navmesh(pawn: UObject, probe_only: bool = False) -> None:
         after_above = pawn.IsAboveNavMesh()
     except Exception:
         after_z, after_vert, after_above = "?", "?", "?"
-    diag.info(
-        f"[Doppelganger] navmesh snap: Move(z {-(drop + 20.0):.1f}) -> {moved}; "
-        f"z {before.Z:.1f} -> {after_z} vertDist {vert} -> {after_vert} above={after_above}"
-    )
+    if diag.enabled:
+        diag.info(
+            f"[Doppelganger] navmesh snap: Move(z {-(drop + 20.0):.1f}) -> {moved}; "
+            f"z {before.Z:.1f} -> {after_z} vertDist {vert} -> {after_vert} above={after_above}"
+        )
     # If the sweep left it well above the mesh, try the teleport a little
     # above the floor so the cylinder is not touching anything.
     try:
@@ -6182,7 +7149,8 @@ def _snap_to_navmesh(pawn: UObject, probe_only: bool = False) -> None:
                 ok = pawn.SetLocation(dest)
             except Exception:
                 ok = False
-            diag.info(f"[Doppelganger] navmesh snap: SetLocation(floor+{half_height:.0f}+{lift:.0f}) -> {ok}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] navmesh snap: SetLocation(floor+{half_height:.0f}+{lift:.0f}) -> {ok}")
             if ok:
                 break
 
@@ -6210,7 +7178,8 @@ def _drop_pawn(pawn: UObject | None) -> None:
         global _drops_logged
         if _drops_logged < 12:
             _drops_logged += 1
-            diag.info(f"[Doppelganger] drop: {pawn.Name} physics {int(before)} -> {int(pawn.Physics)}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] drop: {pawn.Name} physics {int(before)} -> {int(pawn.Physics)}")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] fall method {FALL_METHOD!r} failed:\n{traceback.format_exc()}")
 
@@ -6354,7 +7323,8 @@ def _apply_clone_level(pawn: UObject, badass: bool = False) -> None:
     try:
         pawn.SetGameStage(NewGameStage=level)
         pawn.SetExpLevel(NewExpLevel=level)
-        diag.info(f"[Doppelganger] clone level set to {level}: GetExpLevel()={pawn.GetExpLevel()} GameStage={pawn.GameStage}")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] clone level set to {level}: GetExpLevel()={pawn.GetExpLevel()} GameStage={pawn.GameStage}")
     except Exception:
         unrealsdk.logging.error("[Doppelganger] setting clone level failed: " + traceback.format_exc().splitlines()[-1])
 
@@ -6382,14 +7352,16 @@ def _apply_balance_state(pawn: UObject, reference_pawn: UObject | None, badass: 
                 if "BalanceDefinition" in key and not isinstance(fields[key], (int, float)):
                     fields[key] = balance
             pawn.BalanceDefinitionState = unrealsdk.make_struct("BalanceDefSpawnedActorState", **fields)
-            diag.info(f"[Doppelganger] badass BalanceDefinitionState -> {pawn.BalanceDefinitionState}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] badass BalanceDefinitionState -> {pawn.BalanceDefinitionState}")
             return
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] badass BalanceDefinitionState failed:\n{traceback.format_exc()}")
     if reference_pawn is not None:
         try:
             pawn.BalanceDefinitionState = reference_pawn.BalanceDefinitionState
-            diag.info("[Doppelganger] copied BalanceDefinitionState from the live native pawn")
+            if diag.enabled:
+                diag.info("[Doppelganger] copied BalanceDefinitionState from the live native pawn")
             return
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] copying BalanceDefinitionState failed:\n{traceback.format_exc()}")
@@ -6414,9 +7386,10 @@ def _apply_balance_state(pawn: UObject, reference_pawn: UObject | None, badass: 
             pawn.BalanceDefinitionState = unrealsdk.make_struct(
                 "BalanceDefSpawnedActorState", **fields
             )
-            diag.info(
-                f"[Doppelganger] rebuilt BalanceDefinitionState -> {pawn.BalanceDefinitionState}"
-            )
+            if diag.enabled:
+                diag.info(
+                    f"[Doppelganger] rebuilt BalanceDefinitionState -> {pawn.BalanceDefinitionState}"
+                )
             return
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] rebuilding BalanceDefinitionState failed:\n{traceback.format_exc()}")
@@ -6619,9 +7592,10 @@ def _apply_digijack_look(pawn: UObject | None) -> None:
     except Exception:
         jack = None
     if jack is None or jack.Mesh is None or jack.Mesh.SkeletalMesh is None:
-        diag.info(
-            f"[Doppelganger] reskin skipped: {JACK_PAWN_ARCHETYPE_PATH} not resolvable"
-        )
+        if diag.enabled:
+            diag.info(
+                f"[Doppelganger] reskin skipped: {JACK_PAWN_ARCHETYPE_PATH} not resolvable"
+            )
         return
 
     _report_digijack_assets()
@@ -6636,13 +7610,15 @@ def _apply_digijack_look(pawn: UObject | None) -> None:
     # HeadMesh that is parented to it. Leave a pawn that is born correct alone.
     try:
         if pawn.Mesh.SkeletalMesh is not None and pawn.Mesh.SkeletalMesh == body_mesh:
-            diag.detail("[Doppelganger] archetype already carries Jack's body; reskin skipped")
+            if diag.enabled:
+                diag.detail("[Doppelganger] archetype already carries Jack's body; reskin skipped")
             return
     except Exception:
         pass
     try:
         pawn.Mesh.SetSkeletalMesh(body_mesh)
-        diag.info(f"[Doppelganger] reskin: SetSkeletalMesh({body_mesh})")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] reskin: SetSkeletalMesh({body_mesh})")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] reskin SetSkeletalMesh failed:\n{traceback.format_exc()}")
         return
@@ -6710,7 +7686,8 @@ def _apply_digijack_look(pawn: UObject | None) -> None:
                 pawn.Mesh.SetAnimTreeTemplate(real_tree)
             except Exception:
                 pawn.Mesh.AnimTreeTemplate = real_tree
-            diag.info(f"[Doppelganger] reskin: real Digi-Jack anim tree {real_tree}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] reskin: real Digi-Jack anim tree {real_tree}")
             _finish_reskin(pawn, jack)
             return
         except Exception:
@@ -6727,16 +7704,18 @@ def _apply_digijack_look(pawn: UObject | None) -> None:
                 pawn.Mesh.AnimTreeTemplate = jack.Mesh.AnimTreeTemplate
                 setter = "property assignment (SetAnimTreeTemplate unavailable)"
             copied_anims = True
-            diag.info(
-                f"[Doppelganger] reskin: anim tree via {setter} -> {pawn.Mesh.AnimTreeTemplate}"
-            )
+            if diag.enabled:
+                diag.info(
+                    f"[Doppelganger] reskin: anim tree via {setter} -> {pawn.Mesh.AnimTreeTemplate}"
+                )
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] reskin anim copy failed:\n{traceback.format_exc()}")
     if not copied_anims:
         try:
             pawn.Mesh.AnimSets = []
             pawn.Mesh.AnimTreeTemplate = None
-            diag.info("[Doppelganger] reskin: cleared Deathtrap anim data (bind pose)")
+            if diag.enabled:
+                diag.info("[Doppelganger] reskin: cleared Deathtrap anim data (bind pose)")
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] reskin anim clear failed:\n{traceback.format_exc()}")
 
@@ -6749,7 +7728,8 @@ def _apply_digijack_look(pawn: UObject | None) -> None:
     try:
         if jack.BodyClass is not None:
             pawn.BodyClass = jack.BodyClass
-            diag.info(f"[Doppelganger] reskin: BodyClass -> {pawn.BodyClass}")
+            if diag.enabled:
+                diag.info(f"[Doppelganger] reskin: BodyClass -> {pawn.BodyClass}")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] reskin BodyClass failed:\n{traceback.format_exc()}")
 
@@ -6761,7 +7741,8 @@ def _apply_digijack_look(pawn: UObject | None) -> None:
     try:
         pawn.DetachComponent(pawn.Mesh)
         pawn.AttachComponent(pawn.Mesh)
-        diag.info(f"[Doppelganger] reskin applied to {pawn}")
+        if diag.enabled:
+            diag.info(f"[Doppelganger] reskin applied to {pawn}")
     except Exception:
         unrealsdk.logging.error(f"[Doppelganger] reskin detach/reattach failed:\n{traceback.format_exc()}")
 
@@ -6963,6 +7944,9 @@ def _queue_cleanup_all(reason: str) -> None:
             pawn = _resolve_pawn(path)
             if pawn is not None:
                 _stop_sounds(pawn, "de-rez")
+                # the replicated fade tells clients to play the de-summon (see _tend_remote_clones); only deaths and
+                # _begin_derez sent it, so a recall's or a timed end's clones just vanished on a client (2026-10-06)
+                _replicate_fade(pawn, DEREZ_RAMP_SECONDS, "end de-rez")
                 # no de-rez special move here either; see _begin_derez
                 if DEREZ_SOUND:
                     _play_sound(pawn, DEREZ_SOUND, "de-rez")
@@ -7027,6 +8011,14 @@ def retire_for_map_change() -> tuple[int, int]:
 
 
 def abandon_clones(reason: str) -> int:
+    for k in list(_casts):                  # every other Jack's record too (co-op): their clones go with the world
+        with _using(k):
+            _abandon_loaded(reason)
+        _casts.pop(k, None)
+    return _abandon_loaded(reason)
+
+
+def _abandon_loaded(reason: str) -> int:
     n = len(_clones) + len(_pending_cleanup) + len(_ending_derez)
     _clones.clear()
     _pending_cleanup.clear()
@@ -7064,6 +8056,7 @@ def _on_pre_client_travel(obj: UObject, args: WrappedStruct, ret, func: BoundFun
 @hook("Engine.GameInfo:PreCommitMapChange", Type.PRE)
 def _on_pre_commit_map_change(obj: UObject, args: WrappedStruct, ret, func: BoundFunction) -> None:
     diag.hcrumb("digijack._on_pre_commit_map_change")
+    _clone_controllers.clear()                 # the next world reuses controller paths
     try:
         skills.merger_end_infinite("map change")         # TPS lost them at a zone transition; BL2 keeps the pawn
     except Exception:  # noqa: BLE001
@@ -7072,6 +8065,12 @@ def _on_pre_commit_map_change(obj: UObject, args: WrappedStruct, ret, func: Boun
         skills.release_all_shield_copies("map change")
     except Exception:  # noqa: BLE001
         unrealsdk.logging.error("[Doppelganger] shield copies at map change: " + traceback.format_exc().splitlines()[-1])
+    for k in list(_casts):                  # every other Jack's Digi-Jacks retire with the old map too (co-op)
+        with _using(k):
+            if _clones:
+                n, removed = retire_for_map_change()
+                unrealsdk.logging.info(f"[Doppelganger] map change: {k.split('.')[-1]}'s {n} clone(s) retired, {removed} removed")
+        _casts.pop(k, None)
     if _clones or _pending_cleanup or _ending_derez:
         n, removed = retire_for_map_change()
         unrealsdk.logging.info(f"[Doppelganger] map change: {n} clone(s) retired before the old map went, {removed} removed")
@@ -7109,7 +8108,7 @@ def _drain_pending_cleanup() -> None:
     # Every clone is gone now, so it is finally safe to hand Gaige her AI
     # class values back; see the note in _on_ended for why this cannot
     # happen while any clone is still alive.
-    if drained_last and not _active:
+    if drained_last and not any_cast_active():
         _restore_shared_data()
 
 
@@ -7148,6 +8147,8 @@ def _cleanup_all_clones(reason: str) -> None:
     _clones.clear()
 
 
+_live_start_next = 0.0
+_live_start_value = 0.0
 DURATION_DRIVE_INTERVAL = 0.05      # the bar and the end check at 20 Hz (per frame it cost ~0.45 ms: a skill lookup + reads; perf pass 2026-09-15)
 _duration_next = 0.0
 
@@ -7179,13 +8180,18 @@ def _drive_duration() -> None:
     # Skill's StartTime forward on every kill (Att_DigiJack_StartTime, an
     # ObjectProperty resolver on the action skill's StartTime). Count from that
     # value, so the extension reaches the bar, the de-rez and the engine alike.
-    global _last_live_start
+    global _last_live_start, _live_start_next, _live_start_value
     start = _started_time
     try:
         # StartTime lives on the runtime Skill object for the action skill's definition
         # (what Att_DigiJack_StartTime's SkillAttributeContextResolver reads), not on
         # the ActionSkill actor; the first attempt read the wrong object.
-        live_start = skills.action_skill_start_time(_pc)
+        # Read four times a second (a skill-manager lookup each, ~0.2 ms): Best Foot Forward's push
+        # reaches the bar within a quarter second; the bar itself still moves at 20 Hz.
+        if _now_mono >= _live_start_next:
+            _live_start_next = _now_mono + 0.25
+            _live_start_value = skills.action_skill_start_time(_pc)
+        live_start = _live_start_value
         # Only garbage is rejected (unset, or from before this cast). This used to demand
         # |live_start - cast time| < duration, so once Best Foot Forward's pushes added up to more
         # than the skill's own 40 s - easy with Leadership counting every clone death as a kill -
@@ -7256,7 +8262,7 @@ def _drive_duration() -> None:
 
     global _hud_bar_enabled, _hud_tick_failed
     skill = _action_skill
-    if skill is not None and not _hud_bar_enabled and not _hud_tick_failed and _game_now() >= _bar_hidden_until:
+    if skill is not None and not _hud_bar_enabled and not _hud_tick_failed and _game_now() >= _bar_hidden_until and _cast_is_local():
         _hud_bar_enabled = True
         try:
             pawn = _player_body(_pc)
@@ -7306,7 +8312,7 @@ def _bar_reset() -> None:
 
 def _seek_bar_clip(duration: float, remaining: float) -> None:
     global _bar_clip, _bar_last_frame, _bar_failed
-    if _bar_failed or _pc is None or duration <= 0:
+    if _bar_failed or _pc is None or duration <= 0 or not _cast_is_local():
         return
     try:
         # Resolve the clip EVERY time: opening the inventory makes the HUD
@@ -7355,7 +8361,7 @@ def _bar_finish(skill: UObject | None) -> None:
     global _bar_clip, _bar_disable_at, _bar_disable_skill
     played = False
     try:
-        if _bar_clip is not None and _pc is not None:
+        if _bar_clip is not None and _pc is not None and _cast_is_local():
             movie = _pc.myHUD.HUDMovie
             clip = movie.GetVariableObject(Path=BAR_CLIP_PATH, Type=unrealsdk.find_class("GFxObject"))
             if clip is not None:
@@ -7383,6 +8389,8 @@ def _bar_pending_disable() -> None:
     _bar_disable_at, _bar_disable_skill = None, None
     if _active and not _bar_ended_early:
         return  # a new activation started; it owns the HUD now
+    if not _cast_is_local():
+        return  # another Jack's cast (co-op): this machine's HUD is not his
     try:
         body = _player_body(_pc)
         if body is not None and skill is not None:
@@ -7507,7 +8515,7 @@ def _refresh_clone_addrs() -> None:
     frame, perf pass 2026-09-30)."""
     global _clone_addrs_checked
     now = time.monotonic()
-    paths = {entry["path"] for entry in _clones}
+    paths = {entry["path"] for entry in all_clone_entries()}
     full = now - _clone_addrs_checked >= 0.25
     if not full and paths == _clone_addr_by_path.keys():
         return
@@ -7533,7 +8541,8 @@ def _refresh_clone_addrs() -> None:
 def _start_retire() -> None:
     """The end begins: every clone about to be queued for de-rez is starved of new attack animations."""
     global _retire_started
-    _retiring_addrs.clear()
+    if not _other_casts_live():             # another Jack's retiring clones keep their entries (co-op)
+        _retiring_addrs.clear()
     _retire_paths.clear()
     if not RECALL_FAST_END:
         return
@@ -7653,7 +8662,8 @@ def _credit_end_gap() -> None:
     if gap <= 0.0:
         return
     _early_end_refund += gap
-    _refund_rate_value = _early_end_refund / END_EARLY_REFUND_SECONDS
+    global _refund_instant
+    _refund_instant += gap                              # time the cooldown should already have run: all of it at once
     _refund_last_time = None
     diag.info(f"[Doppelganger] cooldown: {gap:.1f}s between the end and the deactivation credited back "
               f"({_early_end_refund:.1f}s to refund in all)")
@@ -7686,8 +8696,12 @@ def end_action_skill_early(reason: str) -> bool:
     if not _active or _duration_expired or _pc is None:
         return False
     remaining = remaining_duration()
+    _refund_reset()
     _early_end_refund = remaining * END_EARLY_REFUND_FRACTION
     _refund_rate_value = _early_end_refund / END_EARLY_REFUND_SECONDS      # seconds of cooldown per second, TPS's 3 s window
+    global _refund_window_part, _refund_window_start
+    _refund_window_part = _early_end_refund
+    _refund_window_start = _game_now()                 # TPS's Retract Drones starts with the recall, not the deactivation
     _refund_last_time = None
     _duration_expired = True
     _bar_ended_early = True
@@ -7696,7 +8710,8 @@ def end_action_skill_early(reason: str) -> bool:
         _bar_finish(_action_skill)
     except Exception:
         unrealsdk.logging.error("[Doppelganger] early end: bar finish failed: " + traceback.format_exc())
-    recalled = [p for p in (_resolve_pawn(e["path"]) for e in _clones if e.get("death_start") is None and e.get("derez_until") is None)
+    recalled = [p for p in (_resolve_pawn(e["path"]) for e in _clones if e.get("death_start") is None and e.get("derez_until") is None
+                                and not e.get("no_leadership"))      # Hostile Takeover's: not Leadership's on a recall either
                 if p is not None]
     _begin_end(_pc)
     try:
@@ -7710,6 +8725,34 @@ def end_action_skill_early(reason: str) -> bool:
 
 END_EARLY_REFUND_SECONDS = 3.0           # TPS's Retract Drones lasts 3 s: the refund drains the cooldown fast over that window, then it cools normally
 _refund_last_time: float | None = None
+# The refund is paid on TPS's clock (a player, 2026-10-03: it started later than TPS's). TPS's Retract Drones boosts the
+# cooldown for 3 s from the recall; ours can only touch the cooldown once the skill has deactivated, a moment after
+# the recall (an attack callback may still be queued). So what is owed by now is worked out from the recall: the
+# window's share by elapsed time, plus the end-to-deactivation gap at once, less what has been paid; the first
+# cooldown frame pays what the late start held back.
+_refund_window_part = 0.0                # the 82% of the unused time, paid over END_EARLY_REFUND_SECONDS from the recall
+_refund_window_start: float | None = None
+_refund_instant = 0.0                    # paid on the first cooldown frame
+_refund_paid = 0.0
+
+
+def _refund_reset() -> None:
+    global _early_end_refund, _refund_window_part, _refund_window_start, _refund_instant, _refund_paid, _refund_last_time
+    _early_end_refund = 0.0
+    _refund_window_part = 0.0
+    _refund_window_start = None
+    _refund_instant = 0.0
+    _refund_paid = 0.0
+    _refund_last_time = None
+
+
+def _refund_due(now: float) -> float:
+    """Seconds of cooldown owed by `now`, less what has been paid."""
+    if _refund_window_start is None:
+        share = _refund_window_part
+    else:
+        share = _refund_window_part * min(1.0, max(0.0, now - _refund_window_start) / END_EARLY_REFUND_SECONDS)
+    return max(0.0, share + _refund_instant - _refund_paid)
 _refund_direction = 0                    # +1: the pool counts down (subtract), -1: counts up (add); 0: not measured yet
 
 
@@ -7735,16 +8778,16 @@ def _apply_cooldown_refund_tick(pc: UObject) -> None:
         if pool is None:
             return
         now = _game_now()
+        global _refund_paid
         if _refund_last_time is None:
             _refund_last_time = now
-            diag.info(f"[Doppelganger] cooldown refund: {_early_end_refund:.1f}s over {END_EARLY_REFUND_SECONDS:.0f}s "
-                                   f"(remaining {float(pc.GetSkillCooldownTimeRemaining()):.1f}s, pool {float(pool.GetCurrentValue()):.1f} of {float(pool.GetMaxValue()):.1f})")
-            return
-        dt = max(0.0, min(0.5, now - _refund_last_time))
+            since = (now - _refund_window_start) if _refund_window_start is not None else 0.0
+            diag.info(f"[Doppelganger] cooldown refund: {_early_end_refund:.1f}s, the cooldown started {since:.2f}s after the recall "
+                      f"(remaining {float(pc.GetSkillCooldownTimeRemaining()):.1f}s, pool {float(pool.GetCurrentValue()):.1f} of {float(pool.GetMaxValue()):.1f})")
         _refund_last_time = now
-        if dt <= 0.0:
+        slice_ = min(_early_end_refund, _refund_due(now))
+        if slice_ <= 0.0:
             return
-        slice_ = min(_early_end_refund, _early_end_refund_rate() * dt)
         current = float(pool.GetCurrentValue())
         before = float(pc.GetSkillCooldownTimeRemaining())
         if _refund_direction == 0:
@@ -7761,13 +8804,13 @@ def _apply_cooldown_refund_tick(pc: UObject) -> None:
         else:
             pool.SetCurrentValue(Value=min(float(pool.GetMaxValue()), current + slice_))
         _early_end_refund -= slice_
+        _refund_paid += slice_
         if _early_end_refund <= 0.001:
-            _early_end_refund = 0.0
-            _refund_last_time = None
-            diag.info(f"[Doppelganger] cooldown refund done: remaining {float(pc.GetSkillCooldownTimeRemaining()):.1f}s")
+            since = (now - _refund_window_start) if _refund_window_start is not None else 0.0
+            _refund_reset()
+            diag.info(f"[Doppelganger] cooldown refund done {since:.2f}s after the recall: remaining {float(pc.GetSkillCooldownTimeRemaining()):.1f}s")
     except Exception:
-        _early_end_refund = 0.0
-        _refund_last_time = None
+        _refund_reset()
         unrealsdk.logging.error("[Doppelganger] cooldown refund failed: " + traceback.format_exc())
 
 
@@ -7867,6 +8910,14 @@ def _on_deferred_skill_time(
     func: BoundFunction,
 ) -> tuple[type[Block], float] | None:
     diag.hcrumb("digijack._on_deferred_skill_time")
+    key = _key_for_skill(obj)
+    if key is None:
+        return None
+    with _using(key):
+        return _on_deferred_skill_time_body(obj, args)
+
+
+def _on_deferred_skill_time_body(obj: UObject, args: WrappedStruct) -> tuple[type[Block], float] | None:
     """
     Report our remaining duration when the HUD asks the skill for it.
 
@@ -7889,7 +8940,7 @@ def _on_deferred_skill_time(
     # her bar works, so feeding it seconds was at best ignored and at worst
     # the thing pushing ActionSkillTime off-scale. Left in place only to log
     # that the engine still asks, once.
-    if not _active or _started_time is None:
+    if not _is_cast_skill(obj) or _started_time is None:
         return None
     global _logged_deferred_time
     if not _logged_deferred_time:
@@ -7901,6 +8952,14 @@ def _on_deferred_skill_time(
 @hook("WillowGame.ActionSkill:OnActionSkillTick")
 def _on_skill_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunction) -> None:
     diag.hcrumb("digijack._on_skill_tick")
+    key = _key_for_skill(obj)
+    if key is None:
+        return
+    with _using(key):
+        _on_skill_tick_body(obj, args)
+
+
+def _on_skill_tick_body(obj: UObject, args: WrappedStruct) -> None:
     """
     Per-frame guard that runs BEFORE DeathtrapActionSkill's own tick body.
 
@@ -7909,7 +8968,7 @@ def _on_skill_tick(obj: UObject, args: WrappedStruct, ret: None, func: BoundFunc
     code can see it and end the whole skill (see _retire_native), and keep the
     duration bar moving smoothly (see _drive_duration).
     """
-    if not _active:
+    if not _is_cast_skill(obj):
         return
     global _last_frame_delta
     try:
@@ -8059,6 +9118,7 @@ def _tick_lifecycle() -> None:
     # per-clone leash asked for: walking away from one no longer has any
     # bearing on the other, and neither one leaving ends the skill.
     _phase("clone upkeep")
+    _lt = diag.section("digijack.life native+reference", _tc)
     try:
         player_loc = _pc.Pawn.Location        # once per tick, not once per clone
     except Exception:  # noqa: BLE001
@@ -8153,12 +9213,15 @@ def _tick_lifecycle() -> None:
                 diag.info(
                     f"[Doppelganger] clone {reason} (side={entry['side']}); death burst on {pawn}"
                 )
+                _lt = diag.section("digijack.life upkeep", _lt)
                 _begin_death(entry, pawn, now)
+                _lt = diag.section("digijack.life death", _lt)
         except Exception:
             unrealsdk.logging.error(f"[Doppelganger] clone upkeep failed, dropping it:\n{traceback.format_exc()}")
             if entry in _clones:
                 _clones.remove(entry)
 
+    _lt = diag.section("digijack.life upkeep", _lt)
     # --- top back up to MAX_CLONES ----------------------------------------
     # Real Digi-Jacks are replaced whenever one dies, for as long as the skill
     # runs (confirmed in the live TPS dump: clone health snapped straight back
@@ -8228,6 +9291,8 @@ def _tick_lifecycle() -> None:
                                 "health_mult": skills.clone_health_multiplier(badass),
                                 "spawn_health_fraction": skills.optimism_spawn_health_fraction()})
 
+    _lt = diag.section("digijack.life spawn", _lt)
     _phase("duration")
     _drive_duration()
     _probe_sound_residency(now)
+    diag.section("digijack.life duration", _lt)

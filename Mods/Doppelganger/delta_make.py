@@ -103,8 +103,26 @@ SUBTITLE_LANGS = (("INT", "int"), ("DEU", "DEU"), ("ESN", "ESN"), ("FRA", "FRA")
 # ... and the speaker's name those subtitles carry (WillowDialogNameTag.CallerName of DialogName_PL_Doppel, TPS's
 # GD_Quince_Dialog_Player localization; GD_Quince_DialogName's with it): the lines had no text in game even with the
 # subtitle file in place (user, 2026-09-29), and a nameless caller is the one piece of the subtitle still missing
-SUBTITLE_FILES = tuple(f"Localization/{lang}/{name}.{ext}" for lang, ext in SUBTITLE_LANGS
-                       for name in ("Ake_Quince_VOBD", "GD_Quince_Dialog_Player", "GD_Quince_DialogName"))
+# ... and the story lines' (2026-10-02, storylines.py, dev-only): the AkEvents it makes live in a package named after
+# the TPS one. They are described only while the live English voice bank carries the story events (story_audio.py
+# --deploy / --remove), so the manifest follows whichever state the install is in and a release leaves them out.
+def _story_in_live() -> bool:
+    from wwise_bank_tool import Bank, Pck, fnv1_32
+    pck = os.path.join(GAME, "DLC", "Doppelganger", "Compat", "Audio", "English(US)", "Audio_Banks_doppelganger.pck")
+    try:
+        with open(pck, "rb") as fh:
+            bank = Bank(Pck(fh.read()).bank(fnv1_32("GD_Doppelganger_Streaming_SF_Voice")))
+    except OSError:
+        return False
+    probe = fnv1_32("play_dlc_quince_vo_ep1_pt01_0520_doppelganger")
+    return any(t == 4 and oid == probe for t, oid, _ in bank.objects)
+
+
+STORY_IN_LIVE = _story_in_live()
+# every TPS story package a line in storylines.LINES is filed under (2026-10-05: the user's chosen spots)
+STORY_SUBTITLE_PACKAGES = tuple(f"Ake_Quince_VO_Episode_{n:02d}" for n in range(1, 10)) + ("Ake_Quince_VOSQ_Sidequests", "Ake_Quince_VOCT_Contextuals")
+SUBTITLE_PACKAGES = ("Ake_Quince_VOBD", "GD_Quince_Dialog_Player", "GD_Quince_DialogName") + (STORY_SUBTITLE_PACKAGES if STORY_IN_LIVE else ())
+SUBTITLE_FILES = tuple(f"Localization/{lang}/{name}.{ext}" for lang, ext in SUBTITLE_LANGS for name in SUBTITLE_PACKAGES)
 for _rel in SUBTITLE_FILES:
     COPIES[f"DLC/Doppelganger/Compat/{_rel}"] = f"tps:DLC/Quince/Compat/{_rel}"
 

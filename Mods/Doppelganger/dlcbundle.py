@@ -79,7 +79,7 @@ def content_files() -> list:
 # The native scan lists everything in the folder, but the bundle we install in its place listed only the audio,
 # so the files were on disk and the game never read them (players: Inspire's lines have no subtitles, 2026-09-29).
 # Our WillowGame.int stays out: customs.py names the usage class at runtime.
-LOCALIZATION_PACKAGES = ("Ake_Quince_VOBD", "GD_Quince_Dialog_Player", "GD_Quince_DialogName")
+LOCALIZATION_PACKAGES = ("Ake_Quince_VOBD", "GD_Quince_Dialog_Player", "GD_Quince_DialogName")   # storylines.py adds its own
 
 
 def localization_files() -> list:

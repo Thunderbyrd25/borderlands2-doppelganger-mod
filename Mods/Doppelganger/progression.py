@@ -30,6 +30,16 @@ LEVEL_CHOICES = ("3 (TPS)", "5 (BL2)")
 
 _tier_option = None
 _level_option = None
+# mods_base loads the saved settings by assigning option.value, which runs on_change_anytime BEFORE the value
+# updates: a saved "5 points (BL2)" arrived as a change from the default "1 point (TPS)", owed a refund, and the first
+# Jack load of every launch reset the whole tree (a player, 2026-10-05: "skill points reset on every save quit").
+# Until __init__ calls settings_ready() after build_mod, a callback only applies the value, never refunds.
+_settings_ready = False
+
+
+def settings_ready() -> None:
+    global _settings_ready
+    _settings_ready = True
 _total_option = None
 _tiers_applied: str | None = None       # the choice the resident branches carry, None after a level change
 _points_before: dict[str, int] = {}     # controller path -> GeneralSkillPoints when the level-up began
@@ -93,12 +103,50 @@ GATE_INITS = ("GD_Globals.Skills.INI_SkillPointsPerLevelUp",
               "GD_Globals.Skills.INI_TotalSkillPointsForCurrentLevel")
 GATE_FORMULA = "GD_Globals.Skills.INI_TotalSkillPointsForCurrentLevelFormula"
 _gate_applied: int | None = None
+# What the three objects held before we touched them, or what another mod last put there (compat review,
+# 2026-10-06): Limitless rewrites them for 1/2/5/10 points a level from level 1, and putting BL2's hard-coded
+# gate 5 / offset -4 back for the other characters took that away from every one of them; UCP and Reborn leave
+# them alone. Other characters get exactly the baseline back; Jack gets his first-point level on it, keeping its
+# points-per-level multiplier: total = multiplier x (level - first + 1).
+_baseline: tuple | None = None          # (condition level, formula multiplier, formula offset)
+_last_written: tuple | None = None      # what _write_gate left there, to notice another mod's write
+_baseline_checked = 0.0
+# Other character mods write the same three objects for their own character (the Nisha mod: level 3, offset
+# -2 x multiplier, 2026-10-07). Agreed rule, both mods: write the gate only while your character is played; for anyone
+# else put the baseline back only when the live values are still what you wrote (otherwise another character mod owns
+# them right now); adopt a changed value as the baseline (Limitless and other text mods) only while a stock character
+# is played. A modded character: our mods' name ids are PlayerNameId_<X> (stock: GD_PlayerNameId.<Class>); at a save
+# load only the class definition is known, so stock = BL2's six CharClass_ names.
+MODDED_NAME_ID_PREFIX = "PlayerNameId_"
+STOCK_CLASS_DEFS = frozenset(("CharClass_Soldier", "CharClass_Siren", "CharClass_Mercenary", "CharClass_Assassin",
+                              "CharClass_Mechromancer", "CharClass_LilacPlayerClass"))
 
 
-def _write_gate(level: int) -> str:
+def _read_gate() -> tuple | None:
+    """(condition level of INI_SkillPointsPerLevelUp, formula multiplier, formula offset), or None."""
+    try:
+        init = _find("AttributeInitializationDefinition", GATE_INITS[0])
+        formula = _find("AttributeInitializationDefinition", GATE_FORMULA)
+        if init is None or formula is None:
+            return None
+        cond = int(init.ConditionalInitialization.ConditionalExpressionList[0].Expressions[0].ConstantOperand2)
+        vf = formula.ValueFormula
+        return cond, float(vf.Multiplier.BaseValueConstant), float(vf.Offset.BaseValueConstant)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def points_per_level() -> float:
+    """The baseline's multiplier: 1 in BL2, 10 under Limitless' default."""
+    return _baseline[1] if _baseline is not None and _baseline[1] > 0 else 1.0
+
+
+def _write_gate(level: int, offset: float | None = None) -> str:
     """Both conditions and the formula's offset. Read-modify-write at every step: a struct read out
     of an array comes back as a copy, as the tier code below already has to allow for."""
-    offset = -(level - 1)
+    global _last_written
+    if offset is None:
+        offset = -points_per_level() * (level - 1)
     done = []
     for path in GATE_INITS:
         init = _find("AttributeInitializationDefinition", path)
@@ -125,33 +173,94 @@ def _write_gate(level: int) -> str:
         try:
             vf = formula.ValueFormula
             off = vf.Offset
-            if int(off.BaseValueConstant) != offset:
-                off.BaseValueConstant = offset
+            if float(off.BaseValueConstant) != float(offset):
+                off.BaseValueConstant = float(offset)
                 vf.Offset = off
                 formula.ValueFormula = vf
             done.append("Formula")
         except Exception:  # noqa: BLE001
             unrealsdk.logging.error(f"{TAG} {GATE_FORMULA}: " + traceback.format_exc().splitlines()[-1])
-    return f"first point at {level} (formula offset {offset}) on {len(done)} of 3 objects"
+    _last_written = _read_gate()
+    return f"first point at {level} (formula offset {offset:g}) on {len(done)} of 3 objects"
 
 
 def apply_gate(pc: UObject) -> None:
     """Jack's rule while Jack is the one playing, Borderlands 2's the rest of the time. From every
     character's tick; skills.player_tick calls it for the others before its Jack-only return."""
-    set_gate_for(_ours(pc), "tick")
+    set_gate_for(_ours(pc), "tick", other_mod=lambda: _modded_name_id(pc))
 
 
-def set_gate_for(is_jack: bool, why: str) -> None:
+def _modded_name_id(pc: UObject) -> bool:
+    """The played character is another mod's (its name id is one of ours, not BL2's)."""
+    try:
+        name_id = pc.PlayerReplicationInfo.CharacterNameIdDef
+        return name_id is not None and name_id.Name.startswith(MODDED_NAME_ID_PREFIX)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def modded_class_def(class_def) -> bool:
+    """A save's class definition is another character mod's (not one of BL2's six)."""
+    try:
+        return class_def is not None and class_def.Name not in STOCK_CLASS_DEFS
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def set_gate_for(is_jack: bool, why: str, other_mod=False) -> None:
     """The gate for the character being played or loaded. Also from FinishSaveGameLoad, before the
     engine counts the loaded character's points: the per-tick call alone left a window at the first
-    frames of another character's load where Jack's gate still stood."""
-    global _gate_applied
-    want = first_point_level() if is_jack else BL2_FIRST_POINT_LEVEL
+    frames of another character's load where Jack's gate still stood. `other_mod`: another character mod's
+    character is played (a bool, or a callable read only when needed)."""
+    global _gate_applied, _baseline, _baseline_checked
+    now = time.monotonic()
+    foreign = False                          # the live values are not ours and not to be adopted
+    if _baseline is None or now >= _baseline_checked:
+        _baseline_checked = now + 1.0
+        live = _read_gate()
+        if live is not None and _baseline is None:
+            # first sight. Under another character mod's save (its FinishSaveGameLoad already wrote its own gate)
+            # the live values are that gate: BL2's level 5 on the live multiplier instead (the Nisha session's
+            # report, 2026-10-07). Jack's first sight is clean: we have not written yet, and the others write only
+            # while their own character is played.
+            if not is_jack and (other_mod() if callable(other_mod) else bool(other_mod)):
+                m = live[1] if live[1] > 0 else 1.0
+                _baseline = (5, m, -4.0 * m)
+            else:
+                _baseline = live
+            _gate_applied = None
+        elif live is not None and _last_written is not None and live != _last_written:
+            other = other_mod() if callable(other_mod) else bool(other_mod)
+            if is_jack:
+                _gate_applied = None         # ours to write again; whatever is there is not a baseline
+            elif other:
+                foreign = True               # that character's mod owns the gate now: leave it alone
+                _gate_applied = None
+            else:
+                # a stock character and a text mod's change (Limitless): the baseline now, for the other
+                # characters and as Jack's multiplier
+                unrealsdk.logging.info(f"{TAG} skill point formulas changed by another mod: {live} (was {_baseline}); "
+                                       "following it")
+                _baseline = live
+                _gate_applied = None
+    if _baseline is None or foreign:
+        return                               # not resident yet, or another character mod's gate
+    want = ("jack", first_point_level(), _baseline) if is_jack else ("base", _baseline)
     if _gate_applied == want:
         return
-    r = _write_gate(want)
+    if is_jack:
+        r = _write_gate(first_point_level())
+    else:
+        live = _read_gate()
+        if live is not None and _last_written is not None and live != _last_written:
+            # not what we left there: either a stock character's text-mod value (adopted above) or another
+            # character mod's gate; never overwrite another mod's write
+            _gate_applied = want
+            return
+        r = _write_gate(int(_baseline[0]), offset=_baseline[2])
     _gate_applied = want
-    unrealsdk.logging.info(f"{TAG} {r} ({why}, {'Jack' if is_jack else 'another character'})")
+    unrealsdk.logging.info(f"{TAG} {r} ({why}, {'Jack' if is_jack else 'another character'}; "
+                           f"{points_per_level():g} point(s) a level)")
 
 
 def _first_point_changed(value: str) -> None:
@@ -164,7 +273,7 @@ def _first_point_changed(value: str) -> None:
     before = first_point_level()
     _level_forced = str(value)
     _gate_applied = None          # the next tick rewrites the condition
-    if first_point_level() > before:
+    if _settings_ready and first_point_level() > before:
         _refund_owed = True
         # ...and wake tick() up. It drains the refund, but it returns at its first line once the
         # single-point row is synced, and this setting does not touch that state - so the flag was
@@ -382,7 +491,7 @@ def _tiers_changed(value: str) -> None:
     """The option's own change: the branches are often not resident yet (a flip at the main menu
     logged "0 of 3 trees"), so this is a first attempt and the tick is what makes it stick."""
     global _tiers_applied, _synced, _refund_owed
-    if tier_points(value) > tier_points(_tiers_applied):
+    if _settings_ready and tier_points(value) > tier_points(_tiers_applied):
         _refund_owed = True          # the build may now sit in rows the stricter rule keeps shut
     _tiers_applied = None
     _synced = None
@@ -661,6 +770,16 @@ def refund_tree(pc: UObject) -> str:
         pc.ResetSkillTree(bIgnoreProficiencies=True, bIsCharacterLoad=False)
     except Exception:  # noqa: BLE001
         return "refund failed: " + traceback.format_exc().splitlines()[-1][:110]
+    if _on_client(pc):
+        # the tree that counts is the host's copy: reset it there too, with the points this copy works out under
+        # its own settings (the host kept his old grades and refused the action skill's point, user 2026-10-06)
+        try:
+            level = int(pc.PlayerReplicationInfo.ExpLevel)
+        except Exception:  # noqa: BLE001
+            level = 0
+        sent = _coop_points(True, earned_points(level))
+        unrealsdk.logging.info(f"{TAG} joined Jack: tree reset on the host too ("
+                               + ("sent" if sent else "NOT sent: no networking") + ")")
     # ResetSkillTree clears the grades but does not hand the points back: after refunding 12 of a
     # level 80 character's 76, GeneralSkillPoints still read 64 (user, 2026-09-22). The count that
     # is now correct is the one recount_points works out, since nothing is spent any more.
@@ -678,9 +797,122 @@ _recount_at = 0.0
 _last_recount: tuple | None = None
 
 
+def _on_client(pc) -> bool:
+    try:
+        return int(pc.WorldInfo.NetMode) == 3
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _coop_points(reset: bool, points: int) -> bool:
+    try:
+        from . import coopnet
+        return coopnet.send_points(reset, points)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def remote_points(pc, reset: bool, points: int) -> None:
+    """On the host, from a joined Jack's copy (coopnet.doppel_coop_points): his tree reset here (ResetSkillTree is
+    native and server-side; BL2's own ServerPurchaseSkillTreeReset charges the respec price) and his unspent points
+    set to what his copy worked out under his own settings. Replicates back through his PRI."""
+    if pc is None or not _ours(pc) or points < 0:
+        return
+    try:
+        if reset:
+            pc.ResetSkillTree(bIgnoreProficiencies=True, bIsCharacterLoad=False)
+        pri = pc.PlayerReplicationInfo
+        before = int(pri.GeneralSkillPoints)
+        pri.GeneralSkillPoints = int(points)
+        pri.bForceNetUpdate = True
+        unrealsdk.logging.info(f"{TAG} joined Jack {pc.Name}: " + ("tree reset, " if reset else "")
+                               + f"unspent {before} -> {points}")
+    except Exception:  # noqa: BLE001
+        unrealsdk.logging.error(f"{TAG} joined Jack's points: " + traceback.format_exc().splitlines()[-1])
+
+
+# --- skill caps raised by another mod (compat, 2026-10-06) -----------------------------------------------------------
+# Limitless raises every skill's MaxGrade to 100 (or 10) with hotfixes keyed to each vanilla class's own package, so
+# Jack's copies stayed at 5/5 while his points went up tenfold (user, 2026-10-06). The running hotfix list says what
+# the other classes get: the most common MaxGrade it sets on skills that are not ours. Jack's tree skills (the action
+# skill's branch excluded) follow it, and go back to their own grades when no such hotfix is running.
+MAX_GRADE_SCAN_SECONDS = 10.0
+MAX_GRADE_MIN_ENTRIES = 10                # a handful of one-off fixes is not a cap mod
+_max_grade_next = 0.0
+_max_grade_target: int | None = None
+_max_grade_orig: dict = {}                # skill path -> its own MaxGrade
+
+
+def _hotfix_max_grade() -> int | None:
+    counts: dict = {}
+    try:
+        services = unrealsdk.find_all("SparkServiceConfiguration", exact=False)
+    except Exception:  # noqa: BLE001
+        return None
+    for svc in services:
+        try:
+            values = list(svc.Values)
+        except Exception:  # noqa: BLE001
+            continue
+        for v in values:
+            v = str(v)
+            if ",MaxGrade," not in v:
+                continue
+            parts = v.split(",")
+            try:
+                i = parts.index("MaxGrade")
+                obj = parts[i - 1]
+                grade = int(float(parts[-1]))
+            except (ValueError, IndexError):
+                continue
+            if obj.startswith(("Quince_Doppel", "GD_Doppelganger")) or grade <= 0:
+                continue
+            counts[grade] = counts.get(grade, 0) + 1
+    if not counts:
+        return None
+    grade, n = max(counts.items(), key=lambda kv: kv[1])
+    return grade if n >= MAX_GRADE_MIN_ENTRIES and grade != 5 else None
+
+
+def max_grade_tick() -> None:
+    """From every player tick (any character: a host's skill definitions also judge a joined Jack's spends)."""
+    global _max_grade_next, _max_grade_target
+    now = time.monotonic()
+    if now < _max_grade_next:
+        return
+    _max_grade_next = now + MAX_GRADE_SCAN_SECONDS
+    target = _hotfix_max_grade()
+    changed = 0
+    found = 0
+    for path in BRANCHES:
+        branch = _find("SkillTreeBranchDefinition", path)
+        if branch is None:
+            continue
+        try:
+            for tier in branch.Tiers:
+                for sk in tier.Skills:
+                    if sk is None:
+                        continue
+                    found += 1
+                    key = sk._path_name()
+                    orig = _max_grade_orig.setdefault(key, int(sk.MaxGrade))
+                    # one-point skills (capstones, Hero Pose's kind) stay one point, as Limitless plays them (user)
+                    want = target if target is not None and orig > 1 else orig
+                    if int(sk.MaxGrade) != want:
+                        sk.MaxGrade = want
+                        changed += 1
+        except Exception:  # noqa: BLE001
+            continue
+    if found and (changed or target != _max_grade_target):
+        unrealsdk.logging.info(f"{TAG} skill caps: " + (f"another mod sets skills to {target} points; Jack's follow"
+                               if target is not None else "back to Jack's own") + f" ({changed} of {found} changed)")
+    if found:
+        _max_grade_target = target
+
+
 def earned_points(level: int) -> int:
     first = first_point_level()
-    n = max(0, level - first + 1)
+    n = max(0, int(round(points_per_level() * (level - first + 1))))
     cap = total_cap()
     return min(n, cap) if cap is not None else n
 
@@ -721,6 +953,8 @@ def recount_points(pc: UObject, why: str, force: bool = False) -> str:
         pri.GeneralSkillPoints = want
     except Exception:  # noqa: BLE001
         return "could not write GeneralSkillPoints: " + traceback.format_exc().splitlines()[-1]
+    if _on_client(pc):
+        _coop_points(False, want)              # the count that is spent from is the host's (see remote_points)
     _last_recount = key
     cap = total_cap()
     msg = (f"{why}: level {level}, {spent} spent, {earned_points(level)} earned under Jack's rules "
